@@ -50,10 +50,15 @@ info = f"{module}-{version}.dist-info/"
 files = {f"{module}/__init__.py": f"VERSION = {version!r}\n"}
 for i in range(int(count)):
     files[f"{module}/m{i}.py"] = f"X = {i}\n" * 200
+if name == "broken":
+    # Cannot be written: the folder's name is taken by a file.
+    files[f"{module}/__init__.py/x.py"] = ""
 files[info + "METADATA"] = f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n" + "".join(
     f"Requires-Dist: {n}\n" for n in needs)
+files[info + "entry_points.txt"] = f"[console_scripts]\n{name} = {module}:main\n"
 files[info + "WHEEL"] = "Wheel-Version: 1.0\nGenerator: t\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
-record = ""
+# As badly made wheels do: pip installs them all the same.
+record = f"{module}/gone.py,sha256=AAAA,1\n" if name == "sloppy" else ""
 path = f"{folder}/{module}-{version}-py3-none-any.whl"
 with zipfile.ZipFile(path, "w") as z:
     for file, text in files.items():
@@ -101,6 +106,16 @@ impl Place {
         self.store
             .apply(&plan, &mut OpCtx::default())
             .expect("apply");
+    }
+
+    fn site(&self, env: &str) -> PathBuf {
+        let lib = self.dir.path().join("envs").join(env).join("lib");
+        let mut versions = fs::read_dir(lib).expect("lib").flatten();
+        versions
+            .next()
+            .expect("python3")
+            .path()
+            .join("site-packages")
     }
 
     fn own(&self, env: &str) -> BTreeMap<String, String> {
@@ -223,6 +238,18 @@ fn plan_then_apply() {
     };
     let plan = p.plan("etl", &request).expect("plan");
     assert!(plan.add[0].hides_base && plan.add[0].from.is_some());
+    let bases = plan.add[0].from.clone().expect("version");
+    p.store.apply(&plan, &mut OpCtx::default()).expect("apply");
+    assert_eq!(p.own("etl")["pygments"], "99.0");
+    p.change("etl", &uninstall(&["pygments"]));
+    let seen = p.store.packages("etl").expect("packages");
+    let seen = seen
+        .iter()
+        .find(|x| x.name.eq_ignore_ascii_case("pygments"));
+    assert_eq!(
+        seen.map(|x| (x.version.clone(), x.local)),
+        Some((bases, false))
+    );
 
     // Removing.
     let plan = p.plan("etl", &uninstall(&["BB"])).expect("plan");
@@ -327,6 +354,107 @@ fn cancel_leaves_the_environment_unchanged() {
         .expect_err("cancelled");
     assert!(matches!(e, KernelError::Cancelled), "{e:?}");
     assert!(!p.dir.path().join("envs/other").exists());
+}
+
+/// pip leaves what it had written of a new package when it fails. The
+/// environment is not as it was, and says so.
+#[test]
+fn a_failed_installation_that_left_files_is_reported_and_repaired() {
+    let Some(p) = place() else { return };
+    p.wheel("broken", "1.0", &[]);
+    p.store.create("etl", &p.python, true).expect("create");
+    let plan = p.plan("etl", &install(&["broken"])).expect("plan");
+    let e = p
+        .store
+        .apply(&plan, &mut OpCtx::default())
+        .expect_err("cannot be written");
+    assert!(e.to_string().contains("repair the environment"), "{e}");
+    assert_eq!(p.state("etl"), EnvState::Interrupted);
+    p.change("etl", &Request::Repair);
+    assert_eq!(p.state("etl"), EnvState::Ready);
+    assert!(!p.site("etl").join("broken").exists());
+}
+
+/// Some wheels list files they do not have. pip does not mind, and neither
+/// is the environment broken.
+#[test]
+fn a_badly_made_wheel_can_be_installed() {
+    let Some(p) = place() else { return };
+    p.wheel("sloppy", "1.0", &[]);
+    p.store.create("etl", &p.python, true).expect("create");
+    p.change("etl", &install(&["sloppy"]));
+    assert_eq!(p.state("etl"), EnvState::Ready);
+}
+
+/// A repair deletes what its plan named, and nothing when it cannot know
+/// what was there before.
+#[test]
+fn a_repair_deletes_only_what_it_said() {
+    let Some(p) = place() else { return };
+    p.wheel("aa", "1.0", &[]);
+    p.store.create("etl", &p.python, true).expect("create");
+    p.change("etl", &install(&["aa"]));
+    let (env, site) = (p.dir.path().join("envs/etl"), p.site("etl"));
+    let list = |d: &PathBuf| -> Vec<String> {
+        let names = fs::read_dir(d).expect("dir").flatten();
+        names
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect()
+    };
+    let packages = p.store.packages("etl").expect("packages");
+    let local = packages.iter().filter(|x| x.local);
+    let whole = serde_json::json!({
+        "op": "uninstall", "started_at": "2026-12-26T00:00:00Z", "touched": ["aa"],
+        "before": local.map(|x| format!("{}=={}", x.name, x.version)).collect::<Vec<_>>(),
+        "folders": {"aa": ["aa", "aa-1.0.dist-info"], "pip": ["pip"]},
+        "entries": list(&site), "programs": list(&env.join("bin")),
+    });
+    let interrupt = |change: &serde_json::Value| {
+        let file = env.join("hds-env.json");
+        let text = fs::read_to_string(&file).expect("record");
+        let mut record: serde_json::Value = serde_json::from_str(&text).expect("json");
+        record["change"] = change.clone();
+        fs::write(&file, record.to_string()).expect("write");
+    };
+
+    // As another version may write it.
+    for missing in ["before", "folders", "entries", "programs"] {
+        let mut change = whole.clone();
+        change.as_object_mut().expect("object").remove(missing);
+        interrupt(&change);
+        let e = p.plan("etl", &Request::Repair).expect_err(missing);
+        assert!(e.to_string().contains("recreate"), "{missing}: {e}");
+    }
+
+    // A module that is gone, and nothing else.
+    interrupt(&whole);
+    let module = site.join("aa/__init__.py");
+    let text = fs::read(&module).expect("module");
+    fs::remove_file(&module).expect("the module of aa");
+    let plan = p.plan("etl", &Request::Repair).expect("plan");
+    assert_eq!(names(&plan.change), ["aa 1.0 1.0"]);
+    fs::write(&module, text).expect("back");
+
+    // The program is the first thing pip takes away.
+    interrupt(&whole);
+    fs::remove_file(env.join("bin/aa")).expect("the program of aa");
+    fs::write(site.join("left"), "").expect("left");
+    let plan = p.plan("etl", &Request::Repair).expect("plan");
+    assert_eq!(names(&plan.change), ["aa 1.0 1.0"]);
+    // Of `aa` nothing stays either: it is installed anew.
+    let named = plan.warnings[0].rsplit(": ").next().expect("names");
+    assert_eq!(named, "aa, aa-1.0.dist-info, left");
+    fs::write(site.join("mine.py"), "").expect("a file of the person");
+    let e = p
+        .store
+        .apply(&plan, &mut OpCtx::default())
+        .expect_err("it was not named");
+    assert!(matches!(e, KernelError::Stale(_)), "{e:?}");
+    assert!(site.join("mine.py").is_file() && site.join("left").is_file());
+    fs::remove_file(site.join("mine.py")).expect("rm");
+    p.store.apply(&plan, &mut OpCtx::default()).expect("repair");
+    assert_eq!(p.state("etl"), EnvState::Ready);
+    assert!(env.join("bin/aa").is_file() && !site.join("left").exists());
 }
 
 const CHILD: &str = "HDS_TEST_CHILD_ENVS";

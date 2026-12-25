@@ -79,6 +79,11 @@ pub fn ensure(runtime: &Path, copies: &Path, ctx: &mut OpCtx) -> KernelResult<Pa
         // A damaged copy makes way: the new one has the same files.
         let old = copies.join(format!(".{}.old.part", manifest.id));
         let damaged = fs::symlink_metadata(&copy).is_ok();
+        let _in_use = if damaged {
+            Some(lock_one(&copy)?)
+        } else {
+            None
+        };
         if damaged {
             fs::rename(&copy, &old).map_err(|e| KernelError::io(&copy, e))?;
         }
@@ -94,6 +99,20 @@ fn lock(copies: &Path) -> KernelResult<EnvLock> {
     EnvLock::exclusive(copies, COPIES).map_err(|e| match e {
         KernelError::Busy(_) => KernelError::Busy(
             "the bundled Python is being copied; try again when that has finished.".into(),
+        ),
+        other => other,
+    })
+}
+
+/// Hold one copy for its removal or replacement: no kernel runs on it, and
+/// no environment is being made from it.
+pub(crate) fn lock_one(copy: &Path) -> KernelResult<EnvLock> {
+    let (Some(copies), Some(id)) = (copy.parent(), copy.file_name()) else {
+        return Err(KernelError::NotFound(copy.display().to_string()));
+    };
+    EnvLock::exclusive(copies, &id.to_string_lossy()).map_err(|e| match e {
+        KernelError::Busy(_) => KernelError::Busy(
+            "this copy of Python is in use. Stop the kernels that run on it and try again.".into(),
         ),
         other => other,
     })

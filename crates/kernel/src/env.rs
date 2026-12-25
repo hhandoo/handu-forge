@@ -745,6 +745,9 @@ impl EnvStore {
     /// Make the environment's folder and what is in it. `lock` is held.
     fn make(&self, name: &str, new: &Making, ctx: &mut OpCtx) -> KernelResult<()> {
         let dir = self.path(name)?;
+        // A private copy of Python is not removed before the environment
+        // that needs it is there.
+        let _base = lock::for_kernel(&new.base)?;
         ctx.phase(Phase::Creating);
         // Made here, so that whatever is in it is this call's.
         fs::create_dir(&dir).map_err(|e| match e.kind() {
@@ -1165,7 +1168,14 @@ impl EnvStore {
         };
         let mut environments = Vec::new();
         for folder in [self.root.clone(), self.root.join(DELETED)] {
-            for e in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let entries = match fs::read_dir(&folder) {
+                Ok(e) => e,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                // They may need a copy that would look unused.
+                Err(e) => return Err(KernelError::io(&folder, e)),
+            };
+            for e in entries {
+                let e = e.map_err(|e| KernelError::io(&folder, e))?;
                 environments.push((e.file_name().to_string_lossy().into_owned(), e.path()));
             }
         }
@@ -1175,11 +1185,15 @@ impl EnvStore {
     /// Delete a private copy of the bundled Python that no environment
     /// needs. Returns the bytes that are free now.
     pub fn remove_runtime_copy(&self, id: &str) -> KernelResult<u64> {
-        let copy = self
-            .runtime_copies()?
-            .into_iter()
-            .find(|c| c.id == id)
-            .ok_or_else(|| KernelError::NotFound(format!("the copy {id:?} of Python")))?;
+        let find = || {
+            self.runtime_copies()?
+                .into_iter()
+                .find(|c| c.id == id)
+                .ok_or_else(|| KernelError::NotFound(format!("the copy {id:?} of Python")))
+        };
+        let _lock = runtime_copy::lock_one(&find()?.path)?;
+        // Who needs it may have changed before the lock was taken.
+        let copy = find()?;
         if !copy.used_by.is_empty() {
             return Err(KernelError::Busy(format!(
                 "environments still need this Python: {}",
@@ -1194,6 +1208,40 @@ impl EnvStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_runtime_copy_in_use_is_not_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let copy = dir.path().join("runtimes/python/0a1b");
+        let python = copy.join("bin/python3");
+        fs::create_dir_all(copy.join("bin")).expect("bin");
+        fs::write(&python, "").expect("python");
+        let envs = dir.path().join("python-envs");
+        fs::create_dir_all(envs.join("etl")).expect("env");
+        let home = format!("home = {}\n", copy.join("bin").display());
+        fs::write(envs.join("etl/pyvenv.cfg"), home).expect("cfg");
+        let store = EnvStore::new(&envs, Protected::new(None, dir.path()));
+
+        // Who needs it cannot be seen.
+        fs::set_permissions(&envs, fs::Permissions::from_mode(0o000)).expect("mode");
+        let hidden = store.remove_runtime_copy("0a1b");
+        fs::set_permissions(&envs, fs::Permissions::from_mode(0o700)).expect("mode");
+        hidden.expect_err("the environments cannot be read");
+        assert!(python.is_file());
+
+        // A kernel, or an environment being made, runs on the copy itself.
+        fs::remove_dir_all(envs.join("etl")).expect("rm");
+        lock::prepare(&dir.path().join("runtimes/python")).expect("locks");
+        let lease = lock::for_kernel(&python).expect("lock");
+        let e = store.remove_runtime_copy("0a1b").expect_err("in use");
+        assert!(matches!(e, KernelError::Busy(_)), "{e:?}");
+        assert!(python.is_file());
+        drop(lease);
+        store.remove_runtime_copy("0a1b").expect("free");
+        assert!(!copy.exists());
+    }
 
     #[test]
     fn names_are_plain_folder_names() {

@@ -14,6 +14,8 @@ use std::process::Stdio;
 use std::thread;
 use std::time::Duration;
 
+use parking_lot::Mutex;
+
 use crate::error::{KernelError, KernelResult};
 
 /// The folder of the lock files, below the environments' own.
@@ -129,6 +131,9 @@ pub(crate) fn prepare(root: &Path) -> KernelResult<()> {
 /// Whether someone holds the lock, without making a file. What cannot be
 /// found out counts as free.
 pub(crate) fn state(root: &Path, name: &str) -> LockState {
+    // One look at a time: another one would be taken for a kernel.
+    static LOOKING: Mutex<()> = Mutex::new(());
+    let _one = LOOKING.lock();
     let path = lock_file(root, name);
     let Ok(file) = OpenOptions::new().read(true).write(true).open(path) else {
         return LockState::Free;
@@ -154,12 +159,15 @@ pub(crate) fn check_not_changing(root: &Path, name: &str) -> KernelResult<()> {
 }
 
 /// The lock a kernel on `python` holds, when `python` belongs to one of the
-/// app's environments (its folder's neighbour is `.locks`). Taken where
-/// kernels start, so that no caller can forget it.
+/// app's environments or is a private copy of the bundled Python (its
+/// folder's neighbour is `.locks`). Taken where kernels start, so that no
+/// caller can forget it.
 pub(crate) fn for_kernel(python: &Path) -> KernelResult<Option<EnvLock>> {
-    let Some(env) =
-        crate::target::venv_config(python).and_then(|c| c.parent().map(Path::to_path_buf))
-    else {
+    let folder = match crate::target::venv_config(python) {
+        Some(config) => config.parent().map(Path::to_path_buf),
+        None => python.ancestors().nth(2).map(Path::to_path_buf),
+    };
+    let Some(env) = folder else {
         return Ok(None);
     };
     let (Some(root), Some(name)) = (env.parent(), env.file_name().and_then(|n| n.to_str())) else {
@@ -211,6 +219,23 @@ mod tests {
         drop(change);
         assert_eq!(state(root, "etl"), LockState::Free);
         assert!(lock_file(root, "etl").is_file(), "the file stays");
+    }
+
+    /// Two looks at the same time do not take each other for a kernel.
+    #[test]
+    fn looking_is_not_using() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        drop(EnvLock::exclusive(root, "etl").expect("lock"));
+        thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    for _ in 0..500 {
+                        assert_eq!(state(root, "etl"), LockState::Free);
+                    }
+                });
+            }
+        });
     }
 
     /// pip goes on when the app is ended, and so does the lock.

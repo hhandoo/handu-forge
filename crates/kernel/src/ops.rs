@@ -76,9 +76,14 @@ pub struct Plan {
 
 #[derive(Debug, Clone)]
 enum Kind {
-    Install { requirements: Vec<String> },
+    Install {
+        requirements: Vec<String>,
+    },
     Uninstall,
-    Repair,
+    /// The unfinished files that go: the ones the person was told of.
+    Repair {
+        leftovers: Vec<PathBuf>,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -390,27 +395,38 @@ print(json.dumps(out))
 /// `site-packages`, and which of the packages named as arguments lost a
 /// file or have one that was changed.
 const FILES: &str = r#"# hds: files
-import base64, hashlib, json, os, re, sys
+import base64, csv, hashlib, json, os, re, sys
 from importlib import metadata
 def canonical(name):
     return re.sub(r"[-_.]+", "-", name).lower()
 own = os.path.realpath(sys.prefix) + os.sep
 asked = set(sys.argv[1:])
 folders, damaged = {}, []
-def sound(files):
-    for f in files:
-        name = str(f)
+def listed(d):
+    # Not `d.files`: since Python 3.12 it leaves out the files that are gone.
+    text = d.read_text("RECORD")
+    if text is None:
+        return None
+    return [(row + [""])[:2] for row in csv.reader(text.splitlines()) if row]
+def sound(d, files):
+    for name, checksum in files:
+        path = d.locate_file(name)
+        if os.path.isabs(name) or name.endswith(".pyc"):
+            continue
         # Programs outside site-packages are written anew for the folder.
-        if name.startswith("..") or os.path.isabs(name) or name.endswith(".pyc"):
+        if name.startswith(".."):
+            if not os.path.lexists(path):
+                return False
             continue
         try:
-            with open(f.locate(), "rb") as h:
+            with open(path, "rb") as h:
                 data = h.read()
         except OSError:
             return False
-        if f.hash and f.hash.mode == "sha256":
+        mode, _, value = checksum.partition("=")
+        if mode == "sha256":
             digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest())
-            if digest.rstrip(b"=").decode() != f.hash.value:
+            if digest.rstrip(b"=").decode() != value.rstrip("="):
                 return False
     return True
 for d in metadata.distributions():
@@ -422,10 +438,10 @@ for d in metadata.distributions():
         key = canonical(d.metadata["Name"])
     except Exception:
         continue
-    files = d.files
-    tops = {str(f).replace("\\", "/").split("/")[0] for f in files or []}
+    files = listed(d)
+    tops = {name.replace("\\", "/").split("/")[0] for name, _ in files or []}
     folders[key] = sorted((tops | {top}) - {"..", "__pycache__", ""})
-    if key in asked and (files is None or not sound(files)):
+    if key in asked and (files is None or not sound(d, files)):
         damaged.append(key)
 print(json.dumps({"folders": folders, "damaged": damaged}))
 "#;
@@ -836,10 +852,23 @@ fn plan_repair(
     plan: &mut Plan,
     ctx: &mut OpCtx,
 ) -> KernelResult<()> {
-    plan.kind = Kind::Repair;
+    plan.kind = Kind::Repair { leftovers: vec![] };
     let Some(change) = &record.change else {
         return Ok(());
     };
+    // Every environment has pip and Python, so none of these is ever empty.
+    // Without them everything would look like a leftover.
+    if change.before.is_empty()
+        || change.folders.is_empty()
+        || change.entries.is_empty()
+        || change.programs.is_empty()
+    {
+        return Err(KernelError::Invalid(format!(
+            "the record of the interrupted change of {:?} does not say what was there before: \
+             recreate the environment",
+            env.name
+        )));
+    }
     let now = own(packages);
     let touched: Vec<&str> = change.touched.iter().map(String::as_str).collect();
     let damaged = ask::<Files>(&env.python, FILES, &touched)?.damaged;
@@ -901,6 +930,7 @@ fn plan_repair(
                 .join(", ")
         ));
     }
+    plan.kind = Kind::Repair { leftovers: left };
     Ok(())
 }
 
@@ -1065,7 +1095,7 @@ pub(crate) fn apply_in(
     stage: Option<&Path>,
     ctx: &mut OpCtx,
 ) -> KernelResult<Applied> {
-    let repair = matches!(plan.kind, Kind::Repair);
+    let repair = matches!(plan.kind, Kind::Repair { .. });
     if record.change.is_some() != repair && !(repair && plan.is_empty()) {
         return Err(changed_meanwhile(&env.name));
     }
@@ -1076,6 +1106,13 @@ pub(crate) fn apply_in(
     let done = |packages, problems| Applied { packages, problems };
     if plan.is_empty() && !repair {
         return Ok(done(before, vec![]));
+    }
+    if let (Kind::Repair { leftovers: named }, Some(change)) = (&plan.kind, &record.change) {
+        let lost = plan.installs().map(|i| canonical(&i.name)).collect();
+        // Only what the plan named is deleted.
+        if leftovers(env, change, &lost)? != *named {
+            return Err(changed_meanwhile(&env.name));
+        }
     }
     let work = private_folder(stage)?;
     let files = private_folder(stage)?;
@@ -1115,12 +1152,9 @@ pub(crate) fn apply_in(
             cmd.args(plan.remove.iter().map(|i| &i.name));
             ctx.run_to_its_end(cmd, lock, "pip uninstall")
         }
-        Kind::Repair => {
-            if let Some(change) = &record.change {
-                let lost = plan.installs().map(|i| canonical(&i.name)).collect();
-                for path in leftovers(env, change, &lost)? {
-                    remove_entry(&path)?;
-                }
+        Kind::Repair { leftovers } => {
+            for path in leftovers {
+                remove_entry(path)?;
             }
             if plan.installs().next().is_some() {
                 install(env, lock, plan, work.path(), files.path(), ctx)
@@ -1141,14 +1175,21 @@ pub(crate) fn apply_in(
     };
     let asked: Vec<&str> = touched.iter().map(String::as_str).collect();
     let after = list_packages(&env.python)?;
-    let damaged = ask::<Files>(&env.python, FILES, &asked)?.damaged;
     if let Some(why) = failed {
-        // pip undoes what it began when something goes wrong.
-        if !repair && state_of(&after) == plan.before && damaged.is_empty() {
+        let damaged = ask::<Files>(&env.python, FILES, &asked)?.damaged;
+        // pip brings back what it had set aside when something goes wrong,
+        // but it leaves what it had written of new packages.
+        let left = match &record.change {
+            Some(change) => leftovers(env, change, &BTreeSet::new())?,
+            None => vec![],
+        };
+        let unchanged = state_of(&after) == plan.before && damaged.is_empty() && left.is_empty();
+        if !repair && unchanged {
             record.change = None;
             record.write(&env.dir)?;
             return Err(KernelError::Python(format!(
-                "pip could not make the change, and the environment is as it was: {why}"
+                "pip could not make the change, and the environment has the same packages as \
+                 before: {why}"
             )));
         }
         return Err(KernelError::Python(format!(
@@ -1157,7 +1198,7 @@ pub(crate) fn apply_in(
         )));
     }
     let as_planned = match (&plan.kind, &record.change) {
-        (Kind::Repair, Some(change)) => {
+        (Kind::Repair { .. }, Some(change)) => {
             let (now, then) = (pinned(&after), &change.before);
             now.len() == then.len() && now.iter().all(|p| then.contains(p))
         }
@@ -1172,7 +1213,9 @@ pub(crate) fn apply_in(
                 .all(|i| !now.contains_key(&canonical(&i.name)))
         }
     };
-    if !as_planned || !damaged.is_empty() {
+    // The files themselves are not compared: some wheels list files they do
+    // not have, and pip installs those all the same.
+    if !as_planned {
         return Err(KernelError::Python(format!(
             "pip ended without an error, but {:?} does not have the planned packages: repair the \
              environment",
@@ -1202,7 +1245,7 @@ pub(crate) fn apply_in(
                 record.remove_requested(&canonical(&i.name));
             }
         }
-        Kind::Repair => {}
+        Kind::Repair { .. } => {}
     }
     record.change = None;
     record.write(&env.dir)?;

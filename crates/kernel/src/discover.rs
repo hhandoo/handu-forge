@@ -160,18 +160,30 @@ fn opens_a_dialog(program: &Path) -> bool {
 }
 
 /// Whether nobody but the owners can change `program` or put another one in
-/// its place: neither it nor a folder above it can be written to by every
-/// user. In a sticky folder, such as `/tmp`, others cannot replace what is
+/// its place: neither it, nor a folder above it, nor one that holds a link
+/// it leads through can be written to by every user. In a sticky folder, such as `/tmp`, others cannot replace what is
 /// there.
 #[cfg(unix)]
 fn only_trusted_users_write(program: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     const STICKY: u32 = 0o1000;
     const EVERYONE: u32 = 0o002;
-    program.ancestors().all(|p| {
-        fs::metadata(p)
-            .is_ok_and(|m| m.mode() & EVERYONE == 0 || (m.is_dir() && m.mode() & STICKY != 0))
-    })
+    const MAX_LINKS: usize = 40;
+    let mut at = program.to_path_buf();
+    for _ in 0..MAX_LINKS {
+        let safe = at.ancestors().all(|p| {
+            fs::metadata(p)
+                .is_ok_and(|m| m.mode() & EVERYONE == 0 || (m.is_dir() && m.mode() & STICKY != 0))
+        });
+        if !safe {
+            return false;
+        }
+        match (fs::read_link(&at), at.parent()) {
+            (Ok(to), Some(folder)) => at = folder.join(to),
+            _ => return true,
+        }
+    }
+    false
 }
 
 /// The places on Windows are the user's own or the system's.
@@ -355,6 +367,11 @@ mod tests {
             ]
         );
         assert!(!ran.exists(), "looking runs nothing");
+        // Safe at both ends, but the link between them can be replaced.
+        let via = home.join("open/via");
+        symlink(&tools, &via).expect("link");
+        symlink(&via, home.join("tools/python3.13")).expect("link");
+        assert!(!only_trusted_users_write(&home.join("tools/python3.13")));
         // A sticky folder is fine: what is in it cannot be replaced.
         fs::set_permissions(home.join("open"), fs::Permissions::from_mode(0o1777)).expect("mode");
         assert!(only_trusted_users_write(&open));
