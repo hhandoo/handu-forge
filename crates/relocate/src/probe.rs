@@ -1,0 +1,164 @@
+//! Whether anything uses the old folder. Earlier versions know nothing of a
+//! move, so what is looked at are the locks they hold anyway.
+
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use hds_core::AppPaths;
+use hds_service::RuntimeDir;
+
+use crate::error::{Blocked, RelocateError, Result, at};
+use crate::files::make_dirs;
+
+/// A lock file of ours in the state folder.
+pub(crate) struct StateLock(#[expect(dead_code, reason = "held, not read")] File);
+
+fn state_lock(to: &AppPaths, name: &str, shared: bool) -> Result<Option<StateLock>> {
+    make_dirs(&to.state_dir).map_err(at(&to.state_dir))?;
+    let path = to.state_dir.join(name);
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(at(&path))?;
+    let taken = if shared {
+        file.try_lock_shared()
+    } else {
+        file.try_lock()
+    };
+    match taken {
+        Ok(()) => Ok(Some(StateLock(file))),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(RelocateError::io(&path, e)),
+    }
+}
+
+/// Held by the process that moves the data. `None`: another one does.
+pub(crate) fn moving(to: &AppPaths) -> Result<Option<StateLock>> {
+    state_lock(to, "relocation.lock", false)
+}
+
+/// Held by every window that uses the old folder, together.
+pub(crate) fn old_folder(to: &AppPaths, shared: bool) -> Result<Option<StateLock>> {
+    state_lock(to, "old-folder-in-use.lock", shared)
+}
+
+fn app_open(pid: Option<u32>) -> RelocateError {
+    RelocateError::Blocked(Blocked::AppOpen { pid })
+}
+
+/// Look for a process that uses the data in `old`: first the lock each run
+/// host holds, then the databases themselves, because the app opens
+/// `app.sqlite` well before it becomes a run host. `databases` are the
+/// others to look at.
+pub(crate) fn nobody_uses(old: &Path, databases: &[PathBuf], runtime_too: bool) -> Result<()> {
+    nobody_hosts_runs(old, runtime_too)?;
+    let own = ["app.sqlite", "runtime.sqlite"].map(|n| old.join(n));
+    for db in own.iter().chain(databases) {
+        let mut shm = db.clone().into_os_string();
+        shm.push("-shm");
+        let shm = PathBuf::from(shm);
+        if let Some(pid) = connected(&shm).map_err(at(&shm))? {
+            return Err(app_open(pid));
+        }
+    }
+    Ok(())
+}
+
+/// Look for a process that holds the lock of a run host. The background
+/// runtime is one too.
+pub(crate) fn nobody_hosts_runs(old: &Path, runtime_too: bool) -> Result<()> {
+    let hosts = old.join("hosts");
+    let entries = match std::fs::read_dir(&hosts) {
+        Ok(e) => e.collect::<std::io::Result<Vec<_>>>().map_err(at(&hosts))?,
+        Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(RelocateError::io(&hosts, e)),
+    };
+    for path in entries.iter().map(std::fs::DirEntry::path) {
+        if path.extension().is_none_or(|e| e != "lock") {
+            continue;
+        }
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let mut parts = name.split('-');
+        if parts.next() == Some("runtime") && !runtime_too {
+            continue;
+        }
+        let held = match OpenOptions::new().read(true).write(true).open(&path) {
+            // Given back when the file closes. The file stays.
+            Ok(f) => f.try_lock().is_err(),
+            Err(e) if e.kind() == ErrorKind::NotFound => false,
+            // What cannot be checked counts as held.
+            Err(_) => true,
+        };
+        if held {
+            return Err(app_open(parts.next().and_then(|p| p.parse().ok())));
+        }
+    }
+    Ok(())
+}
+
+/// Whether another process has the database of the shared memory file `shm`
+/// open, and which. Every connection in WAL mode holds a lock on byte 128
+/// (`UNIX_SHM_DMS`) as long as it is open; the lock of a process that died
+/// is gone. Connections of this process are not seen, so the caller has
+/// none.
+#[cfg(unix)]
+fn connected(shm: &Path) -> std::io::Result<Option<Option<u32>>> {
+    use rustix::process::{Flock, FlockOffsetType, FlockType, fcntl_getlk};
+    let file = match File::open(shm) {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let wanted = Flock {
+        start: 128,
+        length: 1,
+        pid: None,
+        typ: FlockType::WriteLock,
+        offset_type: FlockOffsetType::Set,
+    };
+    let holder = fcntl_getlk(&file, &wanted)?;
+    Ok(holder.filter(|l| l.typ != FlockType::Unlocked).map(|l| {
+        l.pid
+            .and_then(|p| u32::try_from(p.as_raw_nonzero().get()).ok())
+    }))
+}
+
+/// SQLite holds the file open; asking for it alone is then refused.
+#[cfg(windows)]
+fn connected(shm: &Path) -> std::io::Result<Option<Option<u32>>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SHARING_VIOLATION: i32 = 32;
+    match OpenOptions::new().read(true).share_mode(0).open(shm) {
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => Ok(Some(None)),
+        Err(e) => Err(e),
+    }
+}
+
+/// The lock a background runtime holds on its data folder.
+pub(crate) enum RuntimeLock {
+    /// No runtime ever ran here. The file is not made.
+    Never,
+    /// Taken: a runtime started now stops before it touches the data.
+    Ours(#[expect(dead_code, reason = "held, not read")] File),
+    Held,
+}
+
+pub(crate) fn runtime_lock(old: &Path) -> Result<RuntimeLock> {
+    let path = RuntimeDir::new(old).lock();
+    let file = match OpenOptions::new().read(true).write(true).open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(RuntimeLock::Never),
+        Err(e) => return Err(RelocateError::io(&path, e)),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(RuntimeLock::Ours(file)),
+        Err(TryLockError::WouldBlock) => Ok(RuntimeLock::Held),
+        Err(TryLockError::Error(e)) => Err(RelocateError::io(&path, e)),
+    }
+}
