@@ -19,6 +19,25 @@ void main() {
     expect(SqlDialect.forDriver('other'), SqlDialect.generic);
   });
 
+  test('dialect from the lexer the engine names', () {
+    for (final dialect in SqlDialect.values) {
+      expect(SqlDialect.forToken(dialect.name), dialect);
+    }
+    expect(SqlDialect.forToken(null), SqlDialect.generic);
+    expect(SqlDialect.forToken(''), SqlDialect.generic);
+    expect(SqlDialect.forToken('a lexer of a newer engine'), SqlDialect.generic);
+    // A driver token is not a lexer token.
+    expect(SqlDialect.forToken('mariadb'), SqlDialect.generic);
+  });
+
+  test('built-in functions follow the dialect', () {
+    List<String> names(String? driver) => <String>[for (final f in builtinSqlFunctions(driver)) f.name];
+    expect(names('mariadb'), names('mysql'));
+    expect(names('mysql'), contains('date_format'));
+    expect(names('postgres'), isNot(contains('date_format')));
+    expect(names('other'), names(null));
+  });
+
   test('F57: MySQL -- is a comment only before whitespace, and # is a comment', () {
     expect(_split('SELECT 1 --1; DELETE FROM t', SqlDialect.mysql), <String>['SELECT 1 --1', 'DELETE FROM t']);
     expect(_split('SELECT 1 --1; DELETE FROM t', SqlDialect.postgres), <String>['SELECT 1 --1; DELETE FROM t']);

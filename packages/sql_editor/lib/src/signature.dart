@@ -227,11 +227,11 @@ const List<SqlFunctionSignature> _sqlite = <SqlFunctionSignature>[
 /// set of frequently used functions, not every function of the engine.
 List<SqlFunctionSignature> builtinSqlFunctions(String? driver) => <SqlFunctionSignature>[
   ..._common,
-  ...switch (driver) {
-    'postgres' => <SqlFunctionSignature>[..._postgresAndDuckDb, ..._postgres],
-    'duckdb' => <SqlFunctionSignature>[..._postgresAndDuckDb, ..._duckDb],
-    'mysql' || 'mariadb' => _mysql,
-    'sqlite' => _sqlite,
-    _ => const <SqlFunctionSignature>[],
+  ...switch (SqlDialect.forDriver(driver)) {
+    SqlDialect.postgres => <SqlFunctionSignature>[..._postgresAndDuckDb, ..._postgres],
+    SqlDialect.duckdb => <SqlFunctionSignature>[..._postgresAndDuckDb, ..._duckDb],
+    SqlDialect.mysql => _mysql,
+    SqlDialect.sqlite => _sqlite,
+    SqlDialect.generic => const <SqlFunctionSignature>[],
   },
 ];
