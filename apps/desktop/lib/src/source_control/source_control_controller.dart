@@ -5,6 +5,9 @@ import 'package:material_ui/material_ui.dart';
 import '../app/app_controller.dart';
 import '../engine/engine.dart';
 
+/// "1 file", "3 files".
+String countOf(int n, String noun) => '$n $noun${n == 1 ? '' : 's'}';
+
 /// Which list the Source Control workspace shows.
 enum ScmView { changes, history, branches, stashes, remotes }
 
@@ -372,7 +375,7 @@ class SourceControlController extends ChangeNotifier {
         app.notify('$what: merged');
       case 'conflicts':
         view = ScmView.changes;
-        app.notify('$what stopped with ${r.conflicts.length} conflict(s); resolve them, then commit', isError: true);
+        app.notify('$what stopped with ${countOf(r.conflicts.length, 'conflict')}; resolve, then commit', isError: true);
     }
   }
 

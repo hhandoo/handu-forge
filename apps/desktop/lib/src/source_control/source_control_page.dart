@@ -55,11 +55,11 @@ class _SourceControlPageState extends State<SourceControlPage> {
               title: 'Source control works on a project',
               message: 'Open a project to version its models, queries, recipes, pipelines and notebooks with Git, or clone a shared one.',
               actions: <Widget>[
-                FilledButton(onPressed: a.openProject, child: const Text('Open Project')),
+                FilledButton(onPressed: a.openProject, child: const Text('Open project')),
                 OutlinedButton(
                   key: const ValueKey<String>('scm-clone'),
                   onPressed: ctl.busy == null ? () => cloneFlow(context, ctl) : null,
-                  child: const Text('Clone Repository'),
+                  child: const Text('Clone repository'),
                 ),
               ],
             ),
@@ -81,7 +81,7 @@ class _SourceControlPageState extends State<SourceControlPage> {
                 FilledButton(
                   key: const ValueKey<String>('scm-init'),
                   onPressed: ctl.busy == null ? () => ctl.init('main') : null,
-                  child: const Text('Start Version Control'),
+                  child: const Text('Start version control'),
                 ),
               ],
             ),
@@ -105,7 +105,7 @@ Future<void> cloneFlow(BuildContext context, SourceControlController ctl) async 
     initial: <String>['', base],
     message:
         'An https:// address or a folder on this computer. The copy goes into a new folder inside the one given. '
-        'Add a token for the host in Source Control → Remotes afterwards if pushing needs one.',
+        'Add a token for the host in Source control, under Remotes, afterwards if pushing needs one.',
   );
   if (v == null) {
     return;
@@ -175,63 +175,21 @@ class _Workspace extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.hds;
     final ctl = controller;
-    final st = ctl.status!;
     final idle = ctl.busy == null;
-    final remote = ctl.defaultRemote;
     return Material(
       color: c.canvas,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          HdsToolbar(
-            children: <Widget>[
-              TextButton.icon(
-                key: const ValueKey<String>('scm-branch-button'),
-                onPressed: () => ctl.setView(ScmView.branches),
-                icon: const Icon(Icons.call_split, size: 16),
-                label: Text(st.branch ?? 'detached HEAD'),
-              ),
-              if (st.upstream != null) ...<Widget>[
-                const SizedBox(width: HdsSpace.sm),
-                StatusBadge(
-                  key: const ValueKey<String>('scm-ahead-behind'),
-                  label: '↑${st.ahead} ↓${st.behind}',
-                  tone: st.behind > 0 ? HdsTone.warning : HdsTone.neutral,
-                ),
-              ],
-              const ToolbarSeparator(),
-              ToolbarIconButton(
-                key: const ValueKey<String>('scm-fetch'),
-                icon: Icons.cloud_sync_outlined,
-                tooltip: remote == null ? 'Add a remote to fetch' : 'Fetch from ${remote.name}',
-                onPressed: idle && remote != null ? () => ctl.fetch(remote.name) : null,
-              ),
-              ToolbarIconButton(
-                key: const ValueKey<String>('scm-pull'),
-                icon: Icons.download_outlined,
-                tooltip: remote == null ? 'Add a remote to pull' : 'Pull from ${remote.name}',
-                onPressed: idle && remote != null && !ctl.merging ? () => ctl.pull(remote.name) : null,
-              ),
-              ToolbarIconButton(
-                key: const ValueKey<String>('scm-push'),
-                icon: Icons.upload_outlined,
-                tooltip: remote == null ? 'Add a remote to push' : 'Review and push to ${remote.name}',
-                onPressed: idle && remote != null && st.branch != null ? () => pushFlow(context, ctl, remote.name) : null,
-              ),
-              const ToolbarSeparator(),
-              ToolbarIconButton(icon: Icons.refresh, tooltip: 'Refresh', onPressed: ctl.loading ? null : ctl.refresh),
-              const Spacer(),
-              if (ctl.busy != null) Text(ctl.busy!, style: TextStyle(color: c.textMuted)),
-            ],
-          ),
-          if (ctl.busy != null || ctl.loading) const HdsActivityBar() else const SizedBox(height: 2),
+          _SyncBar(controller: ctl),
+          if (ctl.busy != null || ctl.loading) const HdsActivityBar() else const SizedBox(height: HdsSpace.xxs),
           if (ctl.merging)
             _Banner(
               key: const ValueKey<String>('scm-merge-banner'),
               tone: HdsTone.warning,
               text: ctl.conflicted.isEmpty
                   ? 'Merge in progress: all conflicts are resolved. Commit to finish it.'
-                  : 'Merge in progress: resolve ${ctl.conflicted.length} conflicted file(s), then commit.',
+                  : 'Merge in progress: resolve ${countOf(ctl.conflicted.length, 'conflicted file')}, then commit.',
               action: TextButton(
                 key: const ValueKey<String>('scm-abort-merge'),
                 onPressed: idle
@@ -240,14 +198,14 @@ class _Workspace extends StatelessWidget {
                           context,
                           title: 'Abort the merge?',
                           message: 'Files go back to how they were before the merge. Conflict resolutions made so far are lost.',
-                          confirm: 'Abort Merge',
+                          confirm: 'Abort merge',
                         );
                         if (ok) {
                           await ctl.abortMerge();
                         }
                       }
                     : null,
-                child: const Text('Abort Merge'),
+                child: const Text('Abort merge'),
               ),
             ),
           if (!ctl.hasIdentity)
@@ -258,14 +216,20 @@ class _Workspace extends StatelessWidget {
               action: TextButton(
                 key: const ValueKey<String>('scm-set-identity'),
                 onPressed: idle ? () => _identityFlow(context, ctl) : null,
-                child: const Text('Set Name and Email'),
+                child: const Text('Set name and email'),
               ),
             ),
+          // Above both panes: the list alone is too narrow for five tabs in a
+          // small window.
+          ColoredBox(
+            color: c.panel,
+            child: _ViewTabs(controller: ctl),
+          ),
           Expanded(
             child: LayoutBuilder(
               builder: (BuildContext context, BoxConstraints box) => ResizableSplit(
                 axis: Axis.horizontal,
-                initialExtent: box.maxWidth < 900 ? 300 : 380,
+                initialExtent: box.maxWidth < 900 ? 300 : 400,
                 minFirst: 260,
                 minSecond: 320,
                 first: Material(
@@ -274,21 +238,13 @@ class _Workspace extends StatelessWidget {
                     decoration: BoxDecoration(
                       border: Border(right: BorderSide(color: c.border)),
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        _ViewTabs(controller: ctl),
-                        Expanded(
-                          child: switch (ctl.view) {
-                            ScmView.changes => _ChangesList(controller: ctl),
-                            ScmView.history => _HistoryList(controller: ctl),
-                            ScmView.branches => _BranchesList(controller: ctl),
-                            ScmView.stashes => _StashList(controller: ctl),
-                            ScmView.remotes => _RemotesList(controller: ctl),
-                          },
-                        ),
-                      ],
-                    ),
+                    child: switch (ctl.view) {
+                      ScmView.changes => _ChangesList(controller: ctl),
+                      ScmView.history => _HistoryList(controller: ctl),
+                      ScmView.branches => _BranchesList(controller: ctl),
+                      ScmView.stashes => _StashList(controller: ctl),
+                      ScmView.remotes => _RemotesList(controller: ctl),
+                    },
                   ),
                 ),
                 second: ctl.view == ScmView.history ? _CommitDetail(controller: ctl) : _ChangeDetail(controller: ctl),
@@ -321,12 +277,93 @@ class _Banner extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.xs),
       child: Row(
         children: <Widget>[
-          Icon(Icons.info_outline, size: 16, color: color),
+          Icon(tone == HdsTone.info ? Icons.info_outline : Icons.warning_amber_rounded, size: HdsSize.iconMd, color: color),
           const SizedBox(width: HdsSpace.sm),
           Expanded(child: Text(text)),
           action,
         ],
       ),
+    );
+  }
+}
+
+/// The branch, and the operations with the default remote.
+class _SyncBar extends StatelessWidget {
+  const _SyncBar({required this.controller});
+
+  final SourceControlController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final ctl = controller;
+    final st = ctl.status!;
+    final idle = ctl.busy == null;
+    final remote = ctl.defaultRemote;
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints box) {
+        final labels = box.maxWidth >= 720;
+        return HdsToolbar(
+          children: <Widget>[
+            Flexible(
+              child: TextButton.icon(
+                key: const ValueKey<String>('scm-branch-button'),
+                onPressed: () => ctl.setView(ScmView.branches),
+                icon: const Icon(Icons.call_split, size: HdsSize.iconMd),
+                label: Text(st.branch ?? 'Detached HEAD', maxLines: 1, overflow: TextOverflow.ellipsis),
+              ),
+            ),
+            if (st.upstream != null) ...<Widget>[
+              const SizedBox(width: HdsSpace.sm),
+              Tooltip(
+                message: '${countOf(st.ahead, 'commit')} to push, ${st.behind} to pull',
+                child: StatusBadge(
+                  key: const ValueKey<String>('scm-ahead-behind'),
+                  label: '↑${st.ahead} ↓${st.behind}',
+                  tone: st.behind > 0 ? HdsTone.warning : HdsTone.neutral,
+                ),
+              ),
+            ],
+            const ToolbarSeparator(),
+            ToolbarButton(
+              key: const ValueKey<String>('scm-fetch'),
+              icon: Icons.cloud_sync_outlined,
+              label: 'Fetch',
+              showLabel: labels,
+              tooltip: remote == null ? 'Add a remote to fetch' : 'Fetch from ${remote.name}',
+              onPressed: idle && remote != null ? () => ctl.fetch(remote.name) : null,
+            ),
+            ToolbarButton(
+              key: const ValueKey<String>('scm-pull'),
+              icon: Icons.download_outlined,
+              label: 'Pull',
+              showLabel: labels,
+              tooltip: remote == null ? 'Add a remote to pull' : 'Pull from ${remote.name}',
+              onPressed: idle && remote != null && !ctl.merging ? () => ctl.pull(remote.name) : null,
+            ),
+            ToolbarButton(
+              key: const ValueKey<String>('scm-push'),
+              icon: Icons.upload_outlined,
+              label: 'Push…',
+              showLabel: labels,
+              tooltip: remote == null ? 'Add a remote to push' : 'Review and push to ${remote.name}',
+              onPressed: idle && remote != null && st.branch != null ? () => pushFlow(context, ctl, remote.name) : null,
+            ),
+            const ToolbarSeparator(),
+            ToolbarIconButton(icon: Icons.refresh, tooltip: 'Refresh', onPressed: ctl.loading ? null : ctl.refresh),
+            const SizedBox(width: HdsSpace.md),
+            Expanded(
+              child: Text(
+                ctl.busy ?? '',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.end,
+                style: context.text.bodySmall?.copyWith(color: context.hds.textMuted),
+              ),
+            ),
+            const SizedBox(width: HdsSpace.sm),
+          ],
+        );
+      },
     );
   }
 }
@@ -338,39 +375,30 @@ class _ViewTabs extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = context.hds;
     final ctl = controller;
-    String label(ScmView v) => switch (v) {
-      ScmView.changes => ctl.files.isEmpty ? 'Changes' : 'Changes ${ctl.files.length}',
-      ScmView.history => 'History',
-      ScmView.branches => 'Branches',
-      ScmView.stashes => ctl.stashes.isEmpty ? 'Stashes' : 'Stashes ${ctl.stashes.length}',
-      ScmView.remotes => 'Remotes',
-    };
-    return Container(
-      decoration: BoxDecoration(
-        color: c.panelAlt,
-        border: Border(bottom: BorderSide(color: c.border)),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.xs, vertical: HdsSpace.xs),
-      child: Wrap(
-        spacing: HdsSpace.xxs,
-        runSpacing: HdsSpace.xxs,
-        children: <Widget>[
-          for (final v in ScmView.values)
-            TextButton(
-              key: ValueKey<String>('scm-view-${v.name}'),
-              style: TextButton.styleFrom(
-                backgroundColor: ctl.view == v ? c.accentSoft : null,
-                foregroundColor: ctl.view == v ? c.accent : c.textMuted,
-                padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md),
-                minimumSize: const Size(0, 28),
-              ),
-              onPressed: () => ctl.setView(v),
-              child: Text(label(v)),
-            ),
-        ],
-      ),
+    int? some(int n) => n == 0 ? null : n;
+    return HdsViewTabs(
+      key: const ValueKey<String>('scm-views'),
+      labels: <String>[
+        for (final v in ScmView.values)
+          switch (v) {
+            ScmView.changes => 'Changes',
+            ScmView.history => 'History',
+            ScmView.branches => 'Branches',
+            ScmView.stashes => 'Stashes',
+            ScmView.remotes => 'Remotes',
+          },
+      ],
+      counts: <int?>[
+        for (final v in ScmView.values)
+          switch (v) {
+            ScmView.changes => some(ctl.files.length),
+            ScmView.stashes => some(ctl.stashes.length),
+            _ => null,
+          },
+      ],
+      selected: ctl.view.index,
+      onChanged: (int i) => ctl.setView(ScmView.values[i]),
     );
   }
 }
@@ -434,25 +462,61 @@ class _ChangesList extends StatelessWidget {
 }
 
 class _SectionHeader extends StatelessWidget {
-  const _SectionHeader({required this.title, required this.count, this.action});
+  const _SectionHeader({required this.title, this.count, this.action});
 
   final String title;
-  final int count;
+  final int? count;
   final Widget? action;
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(left: HdsSpace.md, right: HdsSpace.xs, top: HdsSpace.sm),
-    child: Row(
-      children: <Widget>[
-        Text(title.toUpperCase(), style: context.text.labelSmall?.copyWith(color: context.hds.textMuted, letterSpacing: 0.6)),
-        const SizedBox(width: HdsSpace.sm),
-        Text('$count', style: context.text.labelSmall?.copyWith(color: context.hds.textSubtle)),
-        const Spacer(),
-        ?action,
-      ],
-    ),
+    padding: const EdgeInsets.only(left: HdsSpace.lg, right: HdsSpace.xs, top: HdsSpace.sm, bottom: HdsSpace.xxs),
+    child: HdsSectionLabel(title, count: count, trailing: action),
   );
+}
+
+/// The one action of a list, above it. The selected tab already names the
+/// list.
+class _ListAction extends StatelessWidget {
+  const _ListAction({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: HdsSpace.xs, vertical: HdsSpace.xs),
+    alignment: AlignmentDirectional.centerStart,
+    decoration: BoxDecoration(
+      border: Border(bottom: BorderSide(color: context.hds.border)),
+    ),
+    child: child,
+  );
+}
+
+/// A file's name, then its folder, which is cut off first.
+class _PathText extends StatelessWidget {
+  const _PathText(this.path);
+
+  final String path;
+
+  @override
+  Widget build(BuildContext context) {
+    final slash = path.lastIndexOf('/');
+    return Text.rich(
+      TextSpan(
+        children: <InlineSpan>[
+          TextSpan(text: path.substring(slash + 1)),
+          if (slash > 0)
+            TextSpan(
+              text: '  ${path.substring(0, slash)}',
+              style: TextStyle(color: context.hds.textSubtle),
+            ),
+        ],
+      ),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
+  }
 }
 
 class _FileRow extends StatelessWidget {
@@ -464,79 +528,45 @@ class _FileRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = context.hds;
     final ctl = controller;
     final idle = ctl.busy == null;
     final change = file.conflicted ? 'conflict' : (staged ? file.staged : file.unstaged);
-    final selected = ctl.selectedPath == file.path && (file.conflicted || ctl.selectedStaged == staged);
-    final color = switch (change) {
-      'added' || 'untracked' => c.success,
-      'deleted' => c.danger,
-      'conflict' => c.danger,
-      _ => c.warning,
-    };
-    final slash = file.path.lastIndexOf('/');
-    final name = slash < 0 ? file.path : file.path.substring(slash + 1);
-    final dir = slash < 0 ? '' : file.path.substring(0, slash);
-    return Material(
-      color: selected ? c.selection : Colors.transparent,
-      child: InkWell(
-        key: ValueKey<String>('scm-file-${staged ? 'staged' : 'work'}-${file.path}'),
-        onTap: () => ctl.select(file.path, staged: staged),
-        child: Padding(
-          padding: const EdgeInsets.only(left: HdsSpace.md, right: HdsSpace.xs),
-          child: SizedBox(
-            height: 28,
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text.rich(
-                    TextSpan(
-                      children: <InlineSpan>[
-                        TextSpan(text: name),
-                        if (dir.isNotEmpty)
-                          TextSpan(
-                            text: '  $dir',
-                            style: TextStyle(color: c.textSubtle),
-                          ),
-                      ],
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                if (!file.conflicted && staged)
-                  ToolbarIconButton(
-                    key: ValueKey<String>('scm-unstage-${file.path}'),
-                    icon: Icons.remove,
-                    tooltip: 'Unstage',
-                    onPressed: idle ? () => ctl.unstage(<String>[file.path]) : null,
-                  ),
-                if (!file.conflicted && !staged && file.unstaged != 'untracked')
-                  ToolbarIconButton(
-                    key: ValueKey<String>('scm-discard-${file.path}'),
-                    icon: Icons.undo,
-                    tooltip: 'Discard changes',
-                    onPressed: idle ? () => _discard(context, ctl, file.path) : null,
-                  ),
-                if (!file.conflicted && !staged)
-                  ToolbarIconButton(
-                    key: ValueKey<String>('scm-stage-${file.path}'),
-                    icon: Icons.add,
-                    tooltip: 'Stage',
-                    onPressed: idle ? () => ctl.stage(<String>[file.path]) : null,
-                  ),
-                SizedBox(
-                  width: 18,
-                  child: Text(
-                    file.conflicted ? '!' : changeLetter(change),
-                    textAlign: TextAlign.center,
-                    style: context.mono.copyWith(color: color, fontWeight: FontWeight.w600),
-                  ),
-                ),
-              ],
-            ),
-          ),
+    return HdsPressable(
+      key: ValueKey<String>('scm-file-${staged ? 'staged' : 'work'}-${file.path}'),
+      onPressed: () => ctl.select(file.path, staged: staged),
+      selected: ctl.selectedPath == file.path && (file.conflicted || ctl.selectedStaged == staged),
+      marker: true,
+      radius: 0,
+      padding: const EdgeInsets.only(left: HdsSpace.lg, right: HdsSpace.xs),
+      child: SizedBox(
+        height: HdsSize.rowHeight,
+        child: Row(
+          children: <Widget>[
+            Expanded(child: _PathText(file.path)),
+            if (!file.conflicted && staged)
+              ToolbarIconButton(
+                key: ValueKey<String>('scm-unstage-${file.path}'),
+                icon: Icons.remove,
+                tooltip: 'Unstage',
+                onPressed: idle ? () => ctl.unstage(<String>[file.path]) : null,
+              ),
+            if (!file.conflicted && !staged && file.unstaged != 'untracked')
+              ToolbarIconButton(
+                key: ValueKey<String>('scm-discard-${file.path}'),
+                icon: Icons.undo,
+                tooltip: 'Discard changes',
+                onPressed: idle ? () => _discard(context, ctl, file.path) : null,
+              ),
+            if (!file.conflicted && !staged)
+              ToolbarIconButton(
+                key: ValueKey<String>('scm-stage-${file.path}'),
+                icon: Icons.add,
+                tooltip: 'Stage',
+                onPressed: idle ? () => ctl.stage(<String>[file.path]) : null,
+              ),
+            const SizedBox(width: HdsSpace.xs),
+            ChangeMark(change),
+          ],
         ),
       ),
     );
@@ -593,7 +623,7 @@ class _CommitBoxState extends State<_CommitBox> {
         ? 'Stage changes, then write a message'
         : 'Message (Ctrl+Enter to commit)';
     return Container(
-      padding: const EdgeInsets.all(HdsSpace.md),
+      padding: const EdgeInsets.all(HdsSpace.lg),
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: c.border)),
       ),
@@ -619,15 +649,19 @@ class _CommitBoxState extends State<_CommitBox> {
               minLines: 2,
               maxLines: 6,
               onChanged: ctl.setMessage,
-              decoration: InputDecoration(hintText: hint, isDense: true),
+              decoration: InputDecoration(hintText: hint),
             ),
           ),
           const SizedBox(height: HdsSpace.sm),
           FilledButton.icon(
             key: const ValueKey<String>('scm-commit'),
             onPressed: ctl.canCommit ? () => _commitFlow(context, ctl) : null,
-            icon: const Icon(Icons.check, size: 16),
-            label: Text(ctl.merging ? 'Commit Merge' : 'Commit ${ctl.staged.length} file(s) to ${ctl.status?.branch ?? 'HEAD'}'),
+            icon: const Icon(Icons.check, size: HdsSize.iconMd),
+            label: Text(
+              ctl.merging ? 'Commit merge' : 'Commit ${countOf(ctl.staged.length, 'file')} to ${ctl.status?.branch ?? 'HEAD'}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
         ],
       ),
@@ -659,30 +693,54 @@ class _ChangeDetail extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           PanelHeader(
-            title: conflict != null ? '$path — conflict' : '$path — ${ctl.selectedStaged ? 'staged' : 'working copy'}',
+            title: path,
             actions: <Widget>[
-              if (conflict != null) ...<Widget>[
-                TextButton(
-                  key: const ValueKey<String>('scm-resolve-ours'),
-                  onPressed: idle ? () => _confirmResolve(context, ctl, path, 'ours') : null,
-                  child: const Text('Keep Ours'),
-                ),
-                TextButton(
-                  key: const ValueKey<String>('scm-resolve-theirs'),
-                  onPressed: idle ? () => _confirmResolve(context, ctl, path, 'theirs') : null,
-                  child: const Text('Take Theirs'),
-                ),
-                Tooltip(
-                  message: 'Edit the file to remove the conflict markers, then mark it resolved',
-                  child: TextButton(
-                    key: const ValueKey<String>('scm-resolve-working'),
-                    onPressed: idle ? () => ctl.resolve(path, 'working') : null,
-                    child: const Text('Mark Resolved'),
-                  ),
-                ),
-              ],
+              const SizedBox(width: HdsSpace.md),
+              if (conflict != null)
+                const StatusBadge(label: 'Conflict', tone: HdsTone.danger)
+              else
+                StatusBadge(label: ctl.selectedStaged ? 'Staged' : 'Working copy'),
+              const SizedBox(width: HdsSpace.sm),
             ],
           ),
+          if (conflict != null)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.md),
+              decoration: BoxDecoration(
+                border: Border(bottom: BorderSide(color: c.border)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    'Keep one side, or edit the file to remove the conflict markers and then mark it resolved.',
+                    style: TextStyle(color: c.textMuted),
+                  ),
+                  const SizedBox(height: HdsSpace.md),
+                  Wrap(
+                    spacing: HdsSpace.md,
+                    runSpacing: HdsSpace.md,
+                    children: <Widget>[
+                      OutlinedButton(
+                        key: const ValueKey<String>('scm-resolve-ours'),
+                        onPressed: idle ? () => _confirmResolve(context, ctl, path, 'ours') : null,
+                        child: const Text('Keep ours'),
+                      ),
+                      OutlinedButton(
+                        key: const ValueKey<String>('scm-resolve-theirs'),
+                        onPressed: idle ? () => _confirmResolve(context, ctl, path, 'theirs') : null,
+                        child: const Text('Take theirs'),
+                      ),
+                      OutlinedButton(
+                        key: const ValueKey<String>('scm-resolve-working'),
+                        onPressed: idle ? () => ctl.resolve(path, 'working') : null,
+                        child: const Text('Mark resolved'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
           if (ctl.diffLoading) const HdsActivityBar(),
           Expanded(
             child: conflict != null
@@ -718,30 +776,42 @@ class _HistoryList extends StatelessWidget {
       itemCount: ctl.log.length + (ctl.logComplete ? 0 : 1),
       itemBuilder: (BuildContext context, int i) {
         if (i == ctl.log.length) {
-          return TextButton(onPressed: () => ctl.loadLog(more: true), child: const Text('Load More'));
+          return TextButton(onPressed: () => ctl.loadLog(more: true), child: const Text('Load more'));
         }
         final cm = ctl.log[i];
-        final selected = ctl.selectedCommit == cm.id;
-        return Material(
-          color: selected ? c.selection : Colors.transparent,
-          child: InkWell(
-            key: ValueKey<String>('scm-commit-${cm.shortId}'),
-            onTap: () => ctl.selectCommit(cm.id),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md, vertical: HdsSpace.xs),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+        final quiet = context.text.bodySmall?.copyWith(color: c.textMuted);
+        return HdsPressable(
+          key: ValueKey<String>('scm-commit-${cm.shortId}'),
+          onPressed: () => ctl.selectCommit(cm.id),
+          selected: ctl.selectedCommit == cm.id,
+          marker: true,
+          radius: 0,
+          padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.sm),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Row(
                 children: <Widget>[
-                  Text(cm.summary, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  Expanded(child: Text(cm.summary, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                  if (cm.parents.length > 1) ...<Widget>[const SizedBox(width: HdsSpace.md), const StatusBadge(label: 'Merge')],
+                  const SizedBox(width: HdsSpace.md),
                   Text(
-                    '${cm.shortId} · ${cm.author} · ${describeTime(cm.time)}${cm.parents.length > 1 ? ' · merge' : ''}',
-                    style: context.text.bodySmall?.copyWith(color: c.textMuted),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    cm.shortId,
+                    style: context.mono.copyWith(fontSize: HdsType.small, color: c.textMuted),
                   ),
                 ],
               ),
-            ),
+              const SizedBox(height: HdsSpace.xxs),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(cm.author, style: quiet, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  ),
+                  const SizedBox(width: HdsSpace.md),
+                  Text(describeTime(cm.time), style: quiet),
+                ],
+              ),
+            ],
           ),
         );
       },
@@ -765,6 +835,8 @@ class _CommitDetail extends StatelessWidget {
         child: const EmptyState(icon: Icons.history, title: 'Select a commit to see what it changed'),
       );
     }
+    final message = cm.message.trim().split('\n');
+    final quiet = context.text.bodySmall?.copyWith(color: c.textMuted);
     return ColoredBox(
       color: c.panel,
       child: Column(
@@ -775,41 +847,75 @@ class _CommitDetail extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                SelectableText(cm.message.trim(), style: context.text.titleSmall),
-                const SizedBox(height: HdsSpace.xs),
-                SelectableText(
-                  '${cm.author} <${cm.email}> · ${describeTime(cm.time)} · ${cm.id}',
-                  style: context.text.bodySmall?.copyWith(color: c.textMuted),
+                // A long message scrolls and leaves room for the changes.
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 140),
+                  child: SingleChildScrollView(
+                    primary: false,
+                    child: SelectableText.rich(
+                      key: const ValueKey<String>('scm-commit-text'),
+                      TextSpan(
+                        children: <InlineSpan>[
+                          TextSpan(text: message.first, style: context.text.titleSmall),
+                          if (message.length > 1) TextSpan(text: '\n${message.skip(1).join('\n')}'),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: HdsSpace.sm),
+                Wrap(
+                  spacing: HdsSpace.xl,
+                  runSpacing: HdsSpace.xxs,
+                  children: <Widget>[
+                    SelectableText('${cm.author} <${cm.email}>', style: quiet),
+                    SelectableText(describeTime(cm.time), style: quiet),
+                    SelectableText(
+                      cm.id,
+                      style: context.mono.copyWith(fontSize: HdsType.small, color: c.textMuted),
+                    ),
+                  ],
                 ),
               ],
             ),
           ),
           Divider(height: 1, color: c.border),
           Expanded(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                SizedBox(
-                  width: 240,
-                  child: ListView(
-                    children: <Widget>[
-                      for (final f in ctl.commitFiles)
-                        Material(
-                          color: ctl.selectedCommitFile == f.path ? c.selection : Colors.transparent,
-                          child: InkWell(
-                            onTap: () => ctl.selectCommitFile(f.path),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md, vertical: HdsSpace.xs),
-                              child: Text('${changeLetter(f.change)}  ${f.path}', style: context.mono, overflow: TextOverflow.ellipsis),
+            child: LayoutBuilder(
+              builder: (BuildContext context, BoxConstraints box) => Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  SizedBox(
+                    width: (box.maxWidth * 0.4).clamp(0.0, 240.0),
+                    child: ListView(
+                      children: <Widget>[
+                        for (final f in ctl.commitFiles)
+                          HdsPressable(
+                            key: ValueKey<String>('scm-commit-file-${f.path}'),
+                            onPressed: () => ctl.selectCommitFile(f.path),
+                            selected: ctl.selectedCommitFile == f.path,
+                            marker: true,
+                            radius: 0,
+                            tooltip: f.path,
+                            padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md),
+                            child: SizedBox(
+                              height: HdsSize.rowHeight,
+                              child: Row(
+                                children: <Widget>[
+                                  ChangeMark(f.change),
+                                  const SizedBox(width: HdsSpace.sm),
+                                  Expanded(child: _PathText(f.path)),
+                                ],
+                              ),
                             ),
                           ),
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-                VerticalDivider(width: 1, color: c.border),
-                Expanded(child: ctl.commitDiff == null ? const SizedBox.shrink() : DiffView(diff: ctl.commitDiff!)),
-              ],
+                  VerticalDivider(width: 1, color: c.border),
+                  Expanded(child: ctl.commitDiff == null ? const SizedBox.shrink() : DiffView(diff: ctl.commitDiff!)),
+                ],
+              ),
             ),
           ),
         ],
@@ -829,7 +935,7 @@ class _BranchesList extends StatelessWidget {
     final v = await askFields(
       context,
       title: 'New branch',
-      confirm: 'Create and Switch',
+      confirm: 'Create and switch',
       fields: const <String>['Name'],
       message: 'The branch starts from the current commit. Uncommitted changes come along.',
     );
@@ -861,9 +967,23 @@ class _BranchesList extends StatelessWidget {
       key: ValueKey<String>('scm-branch-${b.name}'),
       dense: true,
       selected: b.current,
-      leading: Icon(b.current ? Icons.check : (b.remote ? Icons.cloud_outlined : Icons.call_split), size: 18),
-      title: Text(b.name),
-      subtitle: Text('${b.summary} · ${describeTime(b.time)}', maxLines: 1, overflow: TextOverflow.ellipsis),
+      leading: Icon(b.current ? Icons.check : (b.remote ? Icons.cloud_outlined : Icons.call_split), size: HdsSize.iconSm),
+      title: Text(b.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints box) {
+          final summary = Text(b.summary, maxLines: 1, overflow: TextOverflow.ellipsis);
+          final time = Text(describeTime(b.time), maxLines: 1, overflow: TextOverflow.ellipsis);
+          return box.maxWidth < 220
+              ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[summary, time])
+              : Row(
+                  children: <Widget>[
+                    Expanded(child: summary),
+                    const SizedBox(width: HdsSpace.md),
+                    time,
+                  ],
+                );
+        },
+      ),
       trailing: b.current
           ? null
           : PopupMenuButton<String>(
@@ -883,7 +1003,7 @@ class _BranchesList extends StatelessWidget {
                 }
               },
               itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
-                PopupMenuItem<String>(value: 'checkout', child: Text(b.remote ? 'Check Out as Local Branch' : 'Switch To')),
+                PopupMenuItem<String>(value: 'checkout', child: Text(b.remote ? 'Check out as local branch' : 'Switch to')),
                 PopupMenuItem<String>(value: 'merge', child: Text('Merge into ${ctl.status?.branch ?? 'current'}')),
                 if (!b.remote) const PopupMenuItem<String>(value: 'delete', child: Text('Delete…')),
               ],
@@ -892,16 +1012,13 @@ class _BranchesList extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        PanelHeader(
-          title: 'Branches',
-          actions: <Widget>[
-            ToolbarIconButton(
-              key: const ValueKey<String>('scm-new-branch'),
-              icon: Icons.add,
-              tooltip: 'New branch',
-              onPressed: idle && ctl.status?.headCommit != null ? () => _new(context) : null,
-            ),
-          ],
+        _ListAction(
+          child: ToolbarButton(
+            key: const ValueKey<String>('scm-new-branch'),
+            icon: Icons.add,
+            label: 'New branch',
+            onPressed: idle && ctl.status?.headCommit != null ? () => _new(context) : null,
+          ),
         ),
         Expanded(
           child: ListView(
@@ -915,7 +1032,10 @@ class _BranchesList extends StatelessWidget {
                   ),
                 ),
               for (final b in local) row(b),
-              if (remote.isNotEmpty) ...<Widget>[const _SectionHeader(title: 'Remote branches', count: 0), for (final b in remote) row(b)],
+              if (remote.isNotEmpty) ...<Widget>[
+                _SectionHeader(title: 'Remote branches', count: remote.length),
+                for (final b in remote) row(b),
+              ],
             ],
           ),
         ),
@@ -938,30 +1058,28 @@ class _StashList extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        PanelHeader(
-          title: 'Stashes',
-          actions: <Widget>[
-            ToolbarIconButton(
-              key: const ValueKey<String>('scm-stash-save'),
-              icon: Icons.archive_outlined,
-              tooltip: 'Stash all changes, including new files',
-              onPressed: idle && ctl.files.isNotEmpty && !ctl.merging
-                  ? () async {
-                      final v = await askFields(
-                        context,
-                        title: 'Stash changes',
-                        confirm: 'Stash',
-                        fields: const <String>['Description'],
-                        initial: const <String>['Work in progress'],
-                        message: 'Your changes, including new files, are put aside and the project goes back to the last commit.',
-                      );
-                      if (v != null) {
-                        await ctl.stashSave(v.single);
-                      }
+        _ListAction(
+          child: ToolbarButton(
+            key: const ValueKey<String>('scm-stash-save'),
+            icon: Icons.archive_outlined,
+            label: 'Stash changes',
+            tooltip: 'Stash all changes, including new files',
+            onPressed: idle && ctl.files.isNotEmpty && !ctl.merging
+                ? () async {
+                    final v = await askFields(
+                      context,
+                      title: 'Stash changes',
+                      confirm: 'Stash',
+                      fields: const <String>['Description'],
+                      initial: const <String>['Work in progress'],
+                      message: 'Your changes, including new files, are put aside and the project goes back to the last commit.',
+                    );
+                    if (v != null) {
+                      await ctl.stashSave(v.single);
                     }
-                  : null,
-            ),
-          ],
+                  }
+                : null,
+          ),
         ),
         Expanded(
           child: ctl.stashes.isEmpty
@@ -976,7 +1094,7 @@ class _StashList extends StatelessWidget {
                       ListTile(
                         key: ValueKey<String>('scm-stash-${s.index}'),
                         dense: true,
-                        leading: const Icon(Icons.archive_outlined, size: 18),
+                        leading: const Icon(Icons.archive_outlined, size: HdsSize.iconSm),
                         title: Text(s.message, maxLines: 1, overflow: TextOverflow.ellipsis),
                         subtitle: Text('stash@{${s.index}}'),
                         trailing: Row(
@@ -1054,16 +1172,13 @@ class _RemotesList extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        PanelHeader(
-          title: 'Remotes',
-          actions: <Widget>[
-            ToolbarIconButton(
-              key: const ValueKey<String>('scm-add-remote'),
-              icon: Icons.add,
-              tooltip: 'Add remote',
-              onPressed: idle ? () => _add(context) : null,
-            ),
-          ],
+        _ListAction(
+          child: ToolbarButton(
+            key: const ValueKey<String>('scm-add-remote'),
+            icon: Icons.add,
+            label: 'Add remote',
+            onPressed: idle ? () => _add(context) : null,
+          ),
         ),
         Expanded(
           child: ctl.remotes.isEmpty
@@ -1075,15 +1190,20 @@ class _RemotesList extends StatelessWidget {
               : ListView(
                   children: <Widget>[
                     for (final r in ctl.remotes)
-                      Padding(
+                      Container(
                         key: ValueKey<String>('scm-remote-${r.name}'),
-                        padding: const EdgeInsets.all(HdsSpace.md),
+                        padding: const EdgeInsets.all(HdsSpace.lg),
+                        decoration: BoxDecoration(
+                          border: Border(bottom: BorderSide(color: c.border)),
+                        ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: <Widget>[
                             Row(
                               children: <Widget>[
-                                Text(r.name, style: context.text.titleSmall),
+                                Flexible(
+                                  child: Text(r.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: context.text.titleSmall),
+                                ),
                                 const SizedBox(width: HdsSpace.sm),
                                 StatusBadge(label: r.local ? 'Folder' : 'HTTPS', tone: HdsTone.neutral),
                                 if (!r.local) ...<Widget>[
@@ -1095,7 +1215,9 @@ class _RemotesList extends StatelessWidget {
                                 ],
                               ],
                             ),
+                            const SizedBox(height: HdsSpace.xs),
                             SelectableText(r.url, style: context.mono.copyWith(color: c.textMuted)),
+                            const SizedBox(height: HdsSpace.xs),
                             Wrap(
                               spacing: HdsSpace.xs,
                               children: <Widget>[
@@ -1117,7 +1239,7 @@ class _RemotesList extends StatelessWidget {
                                             }
                                           }
                                         : null,
-                                    child: Text(r.hasToken ? 'Replace Token' : 'Add Token'),
+                                    child: Text(r.hasToken ? 'Replace token' : 'Add token'),
                                   ),
                                 if (isGithubRemote(r.url))
                                   Tooltip(
@@ -1133,11 +1255,11 @@ class _RemotesList extends StatelessWidget {
                                               }
                                             }
                                           : null,
-                                      child: const Text('Sign In with GitHub'),
+                                      child: const Text('Sign in with GitHub'),
                                     ),
                                   ),
                                 if (r.hasToken)
-                                  TextButton(onPressed: idle ? () => ctl.forgetToken(r.url) : null, child: const Text('Forget Token')),
+                                  TextButton(onPressed: idle ? () => ctl.forgetToken(r.url) : null, child: const Text('Forget token')),
                                 TextButton(
                                   onPressed: idle
                                       ? () async {
@@ -1167,7 +1289,7 @@ class _RemotesList extends StatelessWidget {
   }
 }
 
-/// Keep Ours and Take Theirs replace the file in the working folder,
+/// Keep ours and Take theirs replace the file in the working folder,
 /// discarding the other side's changes and any edits made to the file.
 Future<void> _confirmResolve(BuildContext context, SourceControlController ctl, String path, String side) async {
   final ours = side == 'ours';
@@ -1177,7 +1299,7 @@ Future<void> _confirmResolve(BuildContext context, SourceControlController ctl, 
     message: ours
         ? '"$path" is replaced with your version. Their changes to it, and any edits you made while resolving, are discarded.'
         : '"$path" is replaced with their version. Your changes to it, and any edits you made while resolving, are discarded.',
-    confirm: ours ? 'Keep Ours' : 'Take Theirs',
+    confirm: ours ? 'Keep ours' : 'Take theirs',
   );
   if (ok && context.mounted) {
     await ctl.resolve(path, side);

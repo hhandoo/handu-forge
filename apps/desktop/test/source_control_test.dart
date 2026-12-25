@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/app.dart';
@@ -55,7 +58,22 @@ Future<void> fill(WidgetTester tester, String field, String text) async {
   await tester.pump();
 }
 
+/// A tab of the workspace, and the count beside its label.
+Finder view(String label) => find.descendant(of: find.byKey(key('scm-views')), matching: find.text(label));
+
 bool noticed(AppScope scope, String part) => scope.app.notifications.records.any((r) => r.notice.message.contains(part));
+
+/// GitHub answers when the test says so.
+class LateGithub extends FakeEngine {
+  final Completer<GithubSignInPollDto> answer = Completer<GithubSignInPollDto>();
+  bool asked = false;
+
+  @override
+  Future<GithubSignInPollDto> gitGithubPollSignIn(String store) {
+    asked = true;
+    return answer.future;
+  }
+}
 
 void main() {
   testWidgets('source control needs a project, then offers to start version control', (WidgetTester tester) async {
@@ -90,7 +108,8 @@ void main() {
     engine.gitWork['project.json'] = '{"name": "Sales"}';
     engine.gitWork['queries/top.sql'] = 'select 1;';
     final scope = await pumpScm(tester, engine);
-    expect(find.text('Changes 2'), findsOneWidget);
+    expect(view('Changes'), findsOneWidget);
+    expect(view('2'), findsOneWidget);
 
     // Select a file: its working-copy diff shows.
     await tester.tap(find.byKey(key('scm-file-work-project.json')));
@@ -209,7 +228,7 @@ void main() {
     engine.gitLocalBranches.add('conflicting');
     final scope = await pumpScm(tester, engine);
 
-    await tester.tap(find.byKey(key('scm-view-branches')));
+    await tester.tap(view('Branches'));
     await settle(tester);
     await tester.tap(find.byKey(key('scm-branch-menu-conflicting')));
     await settle(tester);
@@ -238,7 +257,7 @@ void main() {
     expect(engine.calls, isNot(contains('gitResolve:models/sales.json:theirs')));
     await tester.tap(find.byKey(key('scm-resolve-theirs')));
     await settle(tester);
-    await tester.tap(find.text('Take Theirs').last);
+    await tester.tap(find.text('Take theirs').last);
     await settle(tester);
     expect(engine.calls, contains('gitResolve:models/sales.json:theirs'));
     expect(find.textContaining('all conflicts are resolved'), findsOneWidget);
@@ -253,7 +272,7 @@ void main() {
     await tester.tap(find.byKey(key('scm-abort-merge')));
     await settle(tester);
     expect(find.text('Abort the merge?'), findsOneWidget);
-    await tester.tap(find.text('Abort Merge').last);
+    await tester.tap(find.text('Abort merge').last);
     await settle(tester);
     expect(engine.calls, contains('gitAbortMerge'));
     expect(find.byKey(key('scm-merge-banner')), findsNothing);
@@ -263,13 +282,13 @@ void main() {
     final engine = versioned();
     engine.gitHead['notebooks/explore.ipynb'] = 'df.tail()';
     final scope = await pumpScm(tester, engine);
-    await tester.tap(find.byKey(key('scm-view-history')));
+    await tester.tap(view('History'));
     await settle(tester);
     expect(find.byKey(key('scm-commit-aaaaaaa')), findsOneWidget);
     await tester.tap(find.byKey(key('scm-commit-aaaaaaa')));
     await settle(tester);
     expect(scope.sourceControl.commitFiles.length, 2);
-    await tester.tap(find.textContaining('notebooks/explore.ipynb'));
+    await tester.tap(find.byKey(key('scm-commit-file-notebooks/explore.ipynb')));
     await settle(tester);
     expect(find.byKey(key('notebook-diff')), findsOneWidget);
     expect(find.text('1 of 2 cells changed'), findsOneWidget);
@@ -282,7 +301,7 @@ void main() {
     final scope = await pumpScm(tester, engine);
 
     // New branch.
-    await tester.tap(find.byKey(key('scm-view-branches')));
+    await tester.tap(view('Branches'));
     await settle(tester);
     await tester.tap(find.byKey(key('scm-new-branch')));
     await settle(tester);
@@ -301,7 +320,7 @@ void main() {
     expect(engine.calls, contains('gitDeleteBranch:main:false'));
 
     // Stash and drop.
-    await tester.tap(find.byKey(key('scm-view-stashes')));
+    await tester.tap(view('Stashes'));
     await settle(tester);
     await tester.tap(find.byKey(key('scm-stash-save')));
     await settle(tester);
@@ -316,7 +335,7 @@ void main() {
     expect(find.byKey(key('scm-stash-0')), findsNothing);
 
     // Remotes: http:// is refused; a token goes to the vault and is not shown.
-    await tester.tap(find.byKey(key('scm-view-remotes')));
+    await tester.tap(view('Remotes'));
     await settle(tester);
     await tester.tap(find.byKey(key('scm-add-remote')));
     await settle(tester);
@@ -338,7 +357,8 @@ void main() {
     await settle(tester);
     expect(engine.calls.any((String c) => c.startsWith('gitSetToken:')), isTrue);
     expect(engine.calls.any((String c) => c.contains('ghp_secretvalue')), isFalse);
-    expect(find.text('Token saved'), findsOneWidget);
+    final origin = find.byKey(key('scm-remote-origin'));
+    expect(find.descendant(of: origin, matching: find.text('Token saved')), findsOneWidget);
     expect(find.textContaining('ghp_secretvalue'), findsNothing);
   });
 
@@ -349,7 +369,7 @@ void main() {
       GitRemoteDto(name: 'mirror', url: 'https://git.example.com/demo.git', local: false, hasToken: false),
     ]);
     final scope = await pumpScm(tester, engine);
-    await tester.tap(find.byKey(key('scm-view-remotes')));
+    await tester.tap(view('Remotes'));
     await settle(tester);
     // Only the GitHub remote offers it.
     expect(find.byKey(key('scm-gh-sign-in-origin')), findsOneWidget);
@@ -412,6 +432,90 @@ void main() {
     await scope.sourceControl.refresh();
     await settle(tester);
     expect(tester.widget<TextButton>(find.byKey(key('scm-gh-sign-in-origin'))).onPressed, isNull);
+  });
+
+  testWidgets('an answer from GitHub after closing does not close the page behind it', (WidgetTester tester) async {
+    final engine = LateGithub()
+      ..gitRepo = true
+      ..gitName = 'Ada'
+      ..gitEmail = 'ada@example.com';
+    engine.gitRemoteRows.add(const GitRemoteDto(name: 'origin', url: 'https://github.com/example/demo.git', local: false, hasToken: false));
+    await pumpScm(tester, engine);
+    await tester.tap(view('Remotes'));
+    await settle(tester);
+    await tester.tap(find.byKey(key('scm-gh-sign-in-origin')));
+    await settle(tester);
+    await tester.pump(const Duration(seconds: 30));
+    expect(engine.asked, isTrue);
+    await tester.tap(find.byKey(key('scm-gh-cancel')));
+    await tester.pump();
+    // The dialog is still fading out when the answer comes.
+    engine.answer.complete(const GithubSignInPollDto(state: 'signed_in', intervalSecs: 0));
+    await settle(tester);
+    expect(find.byKey(key('scm-gh-cancel')), findsNothing);
+    expect(find.byType(Shell), findsOneWidget);
+  });
+
+  testWidgets('a form names the empty field and keeps what was typed', (WidgetTester tester) async {
+    final engine = versioned();
+    await pumpScm(tester, engine);
+    await tester.tap(view('Remotes'));
+    await settle(tester);
+    await tester.tap(find.byKey(key('scm-add-remote')));
+    await settle(tester);
+    expect(find.text('This field cannot be empty.'), findsNothing);
+    await tester.tap(find.byKey(key('fields-confirm')));
+    await settle(tester);
+    // "origin" is filled in; the address is missing and takes the focus.
+    expect(find.text('This field cannot be empty.'), findsOneWidget);
+    expect(tester.widget<TextField>(find.byKey(key('field-Address'))).focusNode!.hasFocus, isTrue);
+    expect(tester.widget<TextField>(find.byKey(key('field-Name'))).controller!.text, 'origin');
+    await fill(tester, 'Address', '/srv/demo.git');
+    expect(find.text('This field cannot be empty.'), findsNothing);
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await settle(tester);
+    expect(find.byType(HdsDialog), findsNothing);
+    expect(engine.gitRemoteRows.single.url, '/srv/demo.git');
+  });
+
+  testWidgets('every view and a conflict fit the smallest window, and a long commit message scrolls', (WidgetTester tester) async {
+    final engine = versioned();
+    engine.gitLocalBranches
+      ..add('conflicting')
+      ..add('feature/a-branch-with-a-name-that-is-much-longer-than-the-list-is-wide');
+    engine.gitRemoteRows.add(
+      const GitRemoteDto(name: 'a-remote-with-a-very-long-name', url: 'https://github.com/example/demo.git', local: false, hasToken: true),
+    );
+    engine.gitCommits.insert(
+      0,
+      GitCommitDto(
+        id: 'b' * 40,
+        shortId: 'bbbbbbb',
+        summary: 'A long one',
+        message: 'A long one\n\n${List<String>.generate(60, (int i) => 'Line $i').join('\n')}',
+        author: 'An author with a rather long name',
+        email: 'author@example.com',
+        time: '2026-12-20T09:00:00Z',
+        parents: const <String>['a', 'c'],
+      ),
+    );
+    final scope = await pumpScm(tester, engine);
+    tester.view.physicalSize = const Size(800, 560);
+    for (final v in ScmView.values) {
+      scope.sourceControl.setView(v);
+      await settle(tester);
+    }
+    scope.sourceControl.setView(ScmView.history);
+    await settle(tester);
+    await tester.tap(find.byKey(key('scm-commit-bbbbbbb')));
+    await settle(tester);
+    expect(find.byKey(key('scm-commit-text')), findsOneWidget);
+    await scope.sourceControl.merge('conflicting');
+    await settle(tester);
+    await tester.tap(find.byKey(key('scm-file-work-models/sales.json')));
+    await settle(tester);
+    expect(find.byKey(key('scm-resolve-working')), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('Ctrl+7 opens Source Control', (WidgetTester tester) async {
