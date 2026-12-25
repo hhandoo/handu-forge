@@ -458,8 +458,10 @@ bool isGithubRemote(String url) {
 }
 
 /// Sign in to GitHub with the device flow (ADR-0050). Returns true once a
-/// token for github.com is saved.
-Future<bool> signInWithGithub(BuildContext context, Engine engine) async {
+/// token for github.com is saved. If GitHub confirms while the person cancels,
+/// the engine has saved the token all the same: the answer is false, and
+/// [onLate] is called so that the app can say so.
+Future<bool> signInWithGithub(BuildContext context, Engine engine, {VoidCallback? onLate}) async {
   final store = await tokenStore(context, engine);
   if (store == null || !context.mounted) {
     return false;
@@ -467,16 +469,17 @@ Future<bool> signInWithGithub(BuildContext context, Engine engine) async {
   final ok = await showDialog<bool>(
     context: context,
     barrierDismissible: false,
-    builder: (BuildContext ctx) => _GithubSignInDialog(engine: engine, store: store),
+    builder: (BuildContext ctx) => _GithubSignInDialog(engine: engine, store: store, onLate: onLate),
   );
   return ok ?? false;
 }
 
 class _GithubSignInDialog extends StatefulWidget {
-  const _GithubSignInDialog({required this.engine, required this.store});
+  const _GithubSignInDialog({required this.engine, required this.store, this.onLate});
 
   final Engine engine;
   final String store;
+  final VoidCallback? onLate;
 
   @override
   State<_GithubSignInDialog> createState() => _GithubSignInDialogState();
@@ -540,8 +543,12 @@ class _GithubSignInDialogState extends State<_GithubSignInDialog> {
 
   Future<void> _poll() async {
     try {
+      final onLate = widget.onLate;
       final r = await widget.engine.gitGithubPollSignIn(widget.store);
       if (!mounted || _closed) {
+        if (r.state == 'signed_in') {
+          onLate?.call();
+        }
         return;
       }
       switch (r.state) {

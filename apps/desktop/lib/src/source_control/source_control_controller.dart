@@ -59,6 +59,7 @@ class SourceControlController extends ChangeNotifier {
 
   String? _projectPath;
   int _diffSeq = 0;
+  int _logSeq = 0;
   bool _disposed = false;
 
   bool get hasProject => app.project != null;
@@ -96,6 +97,7 @@ class SourceControlController extends ChangeNotifier {
 
   void _clear() {
     status = null;
+    loading = false;
     loaded = false;
     selectedPath = null;
     diff = null;
@@ -110,7 +112,9 @@ class SourceControlController extends ChangeNotifier {
     commitDiff = null;
     branches = <GitBranchDto>[];
     stashes = <GitStashDto>[];
+    diffLoading = false;
     _diffSeq++;
+    _logSeq++;
   }
 
   void setView(ScmView v) {
@@ -138,16 +142,25 @@ class SourceControlController extends ChangeNotifier {
       _notify();
       return;
     }
+    // Another project may be opened meanwhile. Its own refresh answers then.
+    final project = _projectPath;
+    bool stale() => _disposed || _projectPath != project;
     loading = true;
     _notify();
     try {
-      status = await engine.gitStatus();
-      if (_disposed) {
+      final st = await engine.gitStatus();
+      if (stale()) {
         return;
       }
-      if (status!.isRepository) {
-        branches = await engine.gitBranches();
-        stashes = await engine.gitStashes();
+      status = st;
+      if (st.isRepository) {
+        final b = await engine.gitBranches();
+        final s = await engine.gitStashes();
+        if (stale()) {
+          return;
+        }
+        branches = b;
+        stashes = s;
       }
       // Keep the selection only while the file still has changes.
       final sel = selectedPath;
@@ -158,15 +171,19 @@ class SourceControlController extends ChangeNotifier {
       } else if (sel != null) {
         unawaited(_loadDiff());
       }
-      if (logLoaded) {
+      if (logLoaded || (view == ScmView.history && isRepository)) {
         unawaited(loadLog());
       }
     } catch (e) {
-      app.notify('Could not read the source control state: ${describeError(e)}', isError: true);
+      if (!stale()) {
+        app.notify('Could not read the source control state: ${describeError(e)}', isError: true);
+      }
     } finally {
-      loading = false;
-      loaded = true;
-      _notify();
+      if (!stale()) {
+        loading = false;
+        loaded = true;
+        _notify();
+      }
     }
   }
 
@@ -281,10 +298,12 @@ class SourceControlController extends ChangeNotifier {
 
   // ---- history -------------------------------------------------------------------------
 
+  /// The latest call wins, so a page is never added twice.
   Future<void> loadLog({bool more = false}) async {
+    final seq = ++_logSeq;
     try {
       final page = await engine.gitLog(skip: more ? log.length : 0, limit: logPage);
-      if (_disposed) {
+      if (_disposed || seq != _logSeq) {
         return;
       }
       log = more ? <GitCommitDto>[...log, ...page] : page;
@@ -297,6 +316,9 @@ class SourceControlController extends ChangeNotifier {
         commitDiff = null;
       }
     } catch (e) {
+      if (_disposed || seq != _logSeq) {
+        return;
+      }
       logLoaded = true;
       app.notify('Could not read the history: ${describeError(e)}', isError: true);
     }

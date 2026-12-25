@@ -110,7 +110,7 @@ Future<void> cloneFlow(BuildContext context, SourceControlController ctl) async 
   if (v == null) {
     return;
   }
-  final name = v[0].split('/').where((String s) => s.isNotEmpty).lastOrNull?.replaceAll(RegExp(r'\.git$'), '') ?? 'repository';
+  final name = v[0].split(RegExp(r'[/\\]')).where((String s) => s.isNotEmpty).lastOrNull?.replaceAll(RegExp(r'\.git$'), '') ?? 'repository';
   final sep = v[1].contains('\\') && !v[1].contains('/') ? '\\' : '/';
   final dest = '${v[1].replaceAll(RegExp(r'[\\/]+$'), '')}$sep$name';
   final path = await ctl.cloneInto(v[0], dest);
@@ -160,6 +160,7 @@ Future<void> _discard(BuildContext context, SourceControlController ctl, String 
     title: 'Discard changes to $path?',
     message: 'The file goes back to its last staged or committed version. Your unstaged edits to it are lost.',
     confirm: 'Discard',
+    destructive: true,
   );
   if (ok) {
     await ctl.discard(<String>[path]);
@@ -199,6 +200,7 @@ class _Workspace extends StatelessWidget {
                           title: 'Abort the merge?',
                           message: 'Files go back to how they were before the merge. Conflict resolutions made so far are lost.',
                           confirm: 'Abort merge',
+                          destructive: true,
                         );
                         if (ok) {
                           await ctl.abortMerge();
@@ -1122,6 +1124,7 @@ class _StashList extends StatelessWidget {
                                         title: 'Drop this stash?',
                                         message: 'The stashed changes are deleted and cannot be applied again.',
                                         confirm: 'Drop',
+                                        destructive: true,
                                       );
                                       if (ok) {
                                         await ctl.stashDrop(s.index);
@@ -1250,7 +1253,7 @@ class _RemotesList extends StatelessWidget {
                                       key: ValueKey<String>('scm-gh-sign-in-${r.name}'),
                                       onPressed: idle && engine.gitGithubSignInAvailable()
                                           ? () async {
-                                              if (await signInWithGithub(context, engine)) {
+                                              if (await signInWithGithub(context, engine, onLate: ctl.signedInToGithub)) {
                                                 await ctl.signedInToGithub();
                                               }
                                             }
@@ -1300,6 +1303,7 @@ Future<void> _confirmResolve(BuildContext context, SourceControlController ctl, 
         ? '"$path" is replaced with your version. Their changes to it, and any edits you made while resolving, are discarded.'
         : '"$path" is replaced with their version. Your changes to it, and any edits you made while resolving, are discarded.',
     confirm: ours ? 'Keep ours' : 'Take theirs',
+    destructive: true,
   );
   if (ok && context.mounted) {
     await ctl.resolve(path, side);

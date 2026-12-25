@@ -75,6 +75,19 @@ class LateGithub extends FakeEngine {
   }
 }
 
+/// Holds the status of the first project until the test lets it go.
+class SlowStatus extends FakeEngine {
+  Completer<void>? gate;
+
+  @override
+  Future<GitStatusDto> gitStatus() async {
+    final held = gate;
+    final s = await super.gitStatus();
+    await held?.future;
+    return s;
+  }
+}
+
 void main() {
   testWidgets('source control needs a project, then offers to start version control', (WidgetTester tester) async {
     final engine = FakeEngine();
@@ -121,6 +134,8 @@ void main() {
     await tester.tap(find.byKey(key('scm-discard-project.json')));
     await settle(tester);
     expect(find.text('Discard changes to project.json?'), findsOneWidget);
+    final confirm = find.widgetWithText(FilledButton, 'Discard');
+    expect(tester.widget<FilledButton>(confirm).style, isNotNull, reason: 'drawn as an action that loses something');
     await tester.tap(find.text('Cancel'));
     await settle(tester);
     expect(engine.calls.where((String c) => c.startsWith('gitDiscard')), isEmpty);
@@ -440,7 +455,7 @@ void main() {
       ..gitName = 'Ada'
       ..gitEmail = 'ada@example.com';
     engine.gitRemoteRows.add(const GitRemoteDto(name: 'origin', url: 'https://github.com/example/demo.git', local: false, hasToken: false));
-    await pumpScm(tester, engine);
+    final scope = await pumpScm(tester, engine);
     await tester.tap(view('Remotes'));
     await settle(tester);
     await tester.tap(find.byKey(key('scm-gh-sign-in-origin')));
@@ -454,6 +469,8 @@ void main() {
     await settle(tester);
     expect(find.byKey(key('scm-gh-cancel')), findsNothing);
     expect(find.byType(Shell), findsOneWidget);
+    // The engine had saved the token by then: the person is told.
+    expect(noticed(scope, 'Signed in to GitHub'), isTrue);
   });
 
   testWidgets('a form names the empty field and keeps what was typed', (WidgetTester tester) async {
@@ -516,6 +533,49 @@ void main() {
     await settle(tester);
     expect(find.byKey(key('scm-resolve-working')), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the history follows a change of project', (WidgetTester tester) async {
+    final scope = await pumpScm(tester, versioned());
+    await tester.tap(view('History'));
+    await settle(tester);
+    expect(find.byKey(key('scm-commit-aaaaaaa')), findsOneWidget);
+    await scope.app.createProject('/home/projects', 'Second');
+    await settle(tester);
+    expect(scope.sourceControl.view, ScmView.history);
+    expect(find.byKey(key('scm-commit-aaaaaaa')), findsOneWidget);
+  });
+
+  testWidgets('a late answer about the project before is not shown for the open one', (WidgetTester tester) async {
+    final engine = SlowStatus()..gitRepo = true;
+    final scope = await pumpScm(tester, engine);
+    final gate = engine.gate = Completer<void>();
+    final late = scope.sourceControl.refresh();
+    engine.gate = null;
+    await scope.app.createProject('/home/projects', 'Second');
+    await settle(tester);
+    expect(scope.sourceControl.status!.root, endsWith('Second.hdw'));
+    gate.complete();
+    await late;
+    await settle(tester);
+    expect(scope.sourceControl.status!.root, endsWith('Second.hdw'));
+    expect(scope.sourceControl.loading, isFalse);
+  });
+
+  testWidgets('a clone of a Windows folder is named after its last part', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    await pumpScm(tester, engine, project: false);
+    Future<void> clone(String address, String folder) async {
+      await tester.tap(find.byKey(key('scm-clone')));
+      await settle(tester);
+      await fill(tester, 'Address', address);
+      await fill(tester, 'Folder', folder);
+      await tester.tap(find.byKey(key('fields-confirm')));
+      await settle(tester);
+    }
+
+    await clone(r'D:\shared\sales.git', r'C:\Users\ada\Projects');
+    expect(engine.calls, contains(r'gitClone:D:\shared\sales.git:C:\Users\ada\Projects\sales'));
   });
 
   testWidgets('Ctrl+7 opens Source Control', (WidgetTester tester) async {
