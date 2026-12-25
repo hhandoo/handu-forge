@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{GovernanceError, GovernanceResult};
 use crate::quality::check::{RuleRun, Status};
-use crate::quality::rules::{Check, Rule, Severity};
+use crate::quality::rules::{Check, QualityFiles, Rule, Severity};
 
 /// Older runs are removed past this many.
 pub const KEEP_RUNS: i64 = 500;
@@ -212,6 +212,12 @@ pub fn set_approval_key(key: [u8; 32]) {
     let _ = APPROVAL_KEY.set(key);
 }
 
+/// Whether marks are made with `key` in this process: it was set
+/// ([`set_approval_key`]) before any other was used.
+pub fn approval_key_is(key: &[u8; 32]) -> bool {
+    APPROVAL_KEY.get() == Some(key)
+}
+
 fn approval_key() -> &'static [u8; 32] {
     APPROVAL_KEY.get_or_init(|| {
         let mut k = [0u8; 32];
@@ -225,26 +231,29 @@ fn approval_key() -> &'static [u8; 32] {
     })
 }
 
-/// An HMAC, under this computer's key, of the project's database path and
-/// `parts`, each with its length. A `metadata.sqlite` that arrives with a
-/// project (a copy, an old commit, a pull) carries marks made under another
-/// key or for another place, which never match here.
-fn mac(db: &Connection, parts: &[&str]) -> String {
-    use hmac::{KeyInit, Mac};
-    let place = db
-        .path()
+/// Where a project database is, as its marks name it.
+fn place_of(db: &Connection) -> String {
+    db.path()
         .map(|p| {
             std::fs::canonicalize(p)
                 .map(|c| c.display().to_string())
                 .unwrap_or_else(|_| p.to_string())
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// An HMAC, under this computer's key, of the project's database path
+/// (`place`) and `parts`, each with its length. A `metadata.sqlite` that
+/// arrives with a project (a copy, an old commit, a pull) carries marks made
+/// under another key or for another place, which never match here.
+fn mac(place: &str, parts: &[&str]) -> String {
+    use hmac::{KeyInit, Mac};
     // HMAC pads a short key with zeros to the block size: the same MAC as
     // the 32-byte key, without a fallible constructor.
     let mut block = [0u8; 64];
     block[..32].copy_from_slice(approval_key());
     let mut m = <hmac::Hmac<Sha256> as KeyInit>::new(&block.into());
-    for part in std::iter::once(place.as_str()).chain(parts.iter().copied()) {
+    for part in std::iter::once(place).chain(parts.iter().copied()) {
         m.update(&(part.len() as u64).to_le_bytes());
         m.update(part.as_bytes());
     }
@@ -257,7 +266,7 @@ fn mac(db: &Connection, parts: &[&str]) -> String {
 /// approval does not follow the rule to another table. Marks written by
 /// earlier versions (`v2:`, of the id and the text only) no longer count:
 /// such a rule asks for approval once more.
-fn approval_mark(db: &Connection, rule: &Rule, code: &str) -> String {
+fn approval_mark(place: &str, rule: &Rule, code: &str) -> String {
     let kind = rule.kind();
     let parts = [
         "quality approval",
@@ -266,7 +275,7 @@ fn approval_mark(db: &Connection, rule: &Rule, code: &str) -> String {
         rule.asset.as_str(),
         code.trim(),
     ];
-    format!("v3:{}", mac(db, &parts))
+    format!("v3:{}", mac(place, &parts))
 }
 
 /// Approves the custom SQL or Python of `rule`, as the rule is now, on
@@ -280,7 +289,7 @@ pub fn approve(db: &Connection, rule: &Rule, now: DateTime<Utc>) -> GovernanceRe
     db.execute(
         "INSERT INTO quality_approvals (rule_id, sql_sha256, approved_at) VALUES (?1, ?2, ?3) \
          ON CONFLICT (rule_id) DO UPDATE SET sql_sha256 = excluded.sql_sha256, approved_at = excluded.approved_at",
-        params![rule.id, approval_mark(db, rule, code), now.to_rfc3339_opts(SecondsFormat::Secs, true)],
+        params![rule.id, approval_mark(&place_of(db), rule, code), now.to_rfc3339_opts(SecondsFormat::Secs, true)],
     )?;
     Ok(())
 }
@@ -331,7 +340,7 @@ pub fn is_approved(db: &Connection, rule: &Rule) -> GovernanceResult<bool> {
             |r| r.get(0),
         )
         .optional()?;
-    Ok(stored.is_some_and(|h| h == approval_mark(db, rule, code)))
+    Ok(stored.is_some_and(|h| h == approval_mark(&place_of(db), rule, code)))
 }
 
 /// The ids of the custom SQL and Python rules among `rules` that, as they
@@ -367,6 +376,11 @@ pub(crate) fn broken_in_run(
 /// `metadata.sqlite` from a pull or a shared folder), or changed since,
 /// start nothing.
 pub(crate) fn run_mark(db: &Connection, run_id: i64) -> rusqlite::Result<String> {
+    run_mark_at(db, &place_of(db), run_id)
+}
+
+/// [`run_mark`] for the database at `place`.
+fn run_mark_at(db: &Connection, place: &str, run_id: i64) -> rusqlite::Result<String> {
     let (started, finished, by, rules): (String, String, String, i64) = db.query_row(
         "SELECT started_at, finished_at, started_by, rules FROM quality_runs WHERE id = ?1",
         [run_id],
@@ -379,7 +393,97 @@ pub(crate) fn run_mark(db: &Connection, run_id: i64) -> rusqlite::Result<String>
         parts.push(asset);
         parts.push(status);
     }
-    Ok(format!("v1:{}", mac(db, &parts)))
+    Ok(format!("v1:{}", mac(place, &parts)))
+}
+
+/// What [`rebind_marks`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Rebound {
+    /// Quality runs marked for the new place.
+    pub runs: usize,
+    /// Approvals that count at the new place.
+    pub approvals: usize,
+    /// Why no approval could be looked at: the project's rules cannot be
+    /// read. Its rules ask for approval once more.
+    pub rules_unreadable: Option<String>,
+}
+
+/// Re-sign the marks of a project database that this computer moved from
+/// `old_db` to `new_db` (both as [`std::fs::canonicalize`] gives them). A
+/// mark is re-signed only if it is valid for `old_db` under this computer's
+/// key; anything else is left as it is. `db` may still be at a third place,
+/// with the project's rules beside it. The key must be set
+/// ([`approval_key_is`]), or nothing is valid.
+///
+/// Works in the caller's transaction, if there is one. A database from
+/// before migration 5 has no marks of its own runs, and none are made.
+pub fn rebind_marks(
+    db: &Connection,
+    old_db: &std::path::Path,
+    new_db: &std::path::Path,
+) -> GovernanceResult<Rebound> {
+    let (old, new) = (old_db.display().to_string(), new_db.display().to_string());
+    let has_column = |table: &str, column: &str| -> rusqlite::Result<bool> {
+        db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+            params![table, column],
+            |r| r.get(0),
+        )
+    };
+    let mut out = Rebound::default();
+    if has_column("quality_runs", "mark")? {
+        let marked: Vec<(i64, String)> = db
+            .prepare("SELECT id, mark FROM quality_runs WHERE mark LIKE 'v1:%'")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        for (id, mark) in marked {
+            if run_mark_at(db, &old, id)? == mark {
+                db.execute(
+                    "UPDATE quality_runs SET mark = ?2 WHERE id = ?1",
+                    params![id, run_mark_at(db, &new, id)?],
+                )?;
+                out.runs += 1;
+            }
+        }
+    }
+    if has_column("quality_approvals", "sql_sha256")? {
+        let approved: BTreeMap<String, String> = db
+            .prepare(
+                "SELECT rule_id, sql_sha256 FROM quality_approvals WHERE sql_sha256 LIKE 'v3:%'",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        if approved.is_empty() {
+            return Ok(out);
+        }
+        let root = db
+            .path()
+            .and_then(|p| std::path::Path::new(p).parent())
+            .unwrap_or(std::path::Path::new(""));
+        let rules = match QualityFiles::new(root).rules() {
+            Ok(rules) => rules,
+            Err(e) => {
+                out.rules_unreadable = Some(e.to_string());
+                return Ok(out);
+            }
+        };
+        for rule in &rules {
+            let (Some(mark), Some(code)) = (
+                approved.get(&rule.id),
+                rule.check.as_ref().ok().and_then(Check::custom_code),
+            ) else {
+                continue;
+            };
+            if *mark == approval_mark(&old, rule, code) {
+                db.execute(
+                    "UPDATE quality_approvals SET sql_sha256 = ?2 WHERE rule_id = ?1",
+                    params![rule.id, approval_mark(&new, rule, code)],
+                )?;
+                out.approvals += 1;
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Removes what this computer recorded about a removed rule: its results
