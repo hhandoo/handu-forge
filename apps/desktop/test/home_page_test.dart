@@ -1,4 +1,6 @@
 // The start page: its actions, the project's name and the recent projects.
+import 'dart:async';
+
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,6 +27,28 @@ class _Engine extends FakeEngine {
     ];
   }
 }
+
+/// Holds back or refuses what the project contains, or refuses the
+/// connections, and counts how often it is asked.
+class _TroubledEngine extends FakeEngine {
+  Future<List<DatasetRefDto>> Function() datasets = () async => const <DatasetRefDto>[];
+  bool connectionsFail = false;
+  int connectionReads = 0;
+
+  @override
+  Future<List<DatasetRefDto>> projectDatasets() => datasets();
+
+  @override
+  Future<ConnectionTreeDto> connectionTree() async {
+    connectionReads++;
+    if (connectionsFail) {
+      throw Exception('the metadata is locked');
+    }
+    return super.connectionTree();
+  }
+}
+
+const DatasetRefDto _dataset = DatasetRefDto(id: 'd1', name: 'people.csv', sourcePath: '/data/people.csv', format: 'csv');
 
 Future<AppScope> _open(WidgetTester tester, FakeEngine engine, {Size size = const Size(1440, 1200)}) async {
   tester.view.physicalSize = size;
@@ -116,5 +140,61 @@ void main() {
     await scope.app.createProject('/home/projects', 'Demo');
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('connections that cannot be read are asked for once, not on every frame', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1440, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final engine = _TroubledEngine()..connectionsFail = true;
+    await tester.pumpWidget(HanduForgeApp(engine: engine, checkUpdatesOnLaunch: false, healthCheckInterval: null));
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    final reads = engine.connectionReads;
+    expect(reads, greaterThan(0));
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(engine.connectionReads, reads);
+  });
+
+  testWidgets('the contents show no number before they are read, and a failed read can be tried again', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await _open(tester, engine);
+    final first = Completer<List<DatasetRefDto>>();
+    engine.datasets = () => first.future;
+    await scope.app.createProject('/home/projects', 'Demo');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(_home(find.text('Datasets')), findsOneWidget);
+    expect(_home(find.text('Datasets (0)')), findsNothing);
+
+    first.completeError(Exception('the project is locked'));
+    await tester.pumpAndSettle();
+    expect(_home(find.text('the project is locked')), findsOneWidget);
+
+    engine.datasets = () async => const <DatasetRefDto>[_dataset];
+    await tester.tap(_home(find.byTooltip('Refresh')));
+    await tester.pumpAndSettle();
+    expect(_home(find.text('the project is locked')), findsNothing);
+    expect(_home(find.text('Datasets (1)')), findsOneWidget);
+    expect(_home(find.text('people.csv')), findsOneWidget);
+  });
+
+  testWidgets('another project never shows the datasets of the one before', (WidgetTester tester) async {
+    final engine = _TroubledEngine()..datasets = () async => const <DatasetRefDto>[_dataset];
+    final scope = await _open(tester, engine);
+    await scope.app.createProject('/home/projects', 'Demo');
+    await tester.pumpAndSettle();
+    expect(_home(find.text('people.csv')), findsOneWidget);
+
+    final next = Completer<List<DatasetRefDto>>();
+    engine.datasets = () => next.future;
+    await scope.app.createProject('/home/projects', 'Other');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(_home(find.text('people.csv')), findsNothing);
+    next.complete(const <DatasetRefDto>[]);
+    await tester.pumpAndSettle();
+    expect(_home(find.text('Datasets (0)')), findsOneWidget);
   });
 }

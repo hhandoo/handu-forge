@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app/app_controller.dart';
 import '../app/scope.dart';
+import '../connections/connections_controller.dart';
 import '../connections/connections_page.dart';
 import '../engine/engine.dart';
 import '../modeler/modeler_dialogs.dart';
@@ -31,11 +32,14 @@ class HomePage extends StatelessWidget {
     final scope = AppScope.of(context);
     final app = scope.app;
     final c = context.hds;
-    if (!scope.connections.loaded && !scope.connections.loading) {
+    // Not again after a failure: that notifies too, and would ask once a frame.
+    // The Connections page tries again.
+    bool needed(ConnectionsController conns) => !conns.loaded && !conns.loading && conns.loadError == null;
+    if (needed(scope.connections)) {
       // Loading notifies listeners, which must not happen during a build.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         final conns = scope.connections;
-        if (!conns.loaded && !conns.loading) {
+        if (needed(conns)) {
           unawaited(conns.load());
         }
       });
@@ -92,7 +96,10 @@ class HomePage extends StatelessWidget {
   Widget _mainColumn(ProjectSummary? project) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: <Widget>[
-      if (project != null) ...<Widget>[_ProjectContents(project: project), const SizedBox(height: HdsSpace.xl)],
+      if (project != null) ...<Widget>[
+        // Another project starts anew: it never shows the one before.
+        _ProjectContents(key: ValueKey<String>(project.path)), const SizedBox(height: HdsSpace.xl),
+      ],
       const _RecentProjects(),
     ],
   );
@@ -316,9 +323,13 @@ class _ProjectStats extends StatelessWidget {
       ),
       StatTile(
         label: 'Saved connections',
-        value: count(conns.connections.length, conns.loaded),
+        value: conns.loadError != null && !conns.loaded ? '—' : count(conns.connections.length, conns.loaded),
         icon: Icons.storage_outlined,
-        caption: conns.sessions.isEmpty ? 'None open' : '${conns.sessions.length} open now',
+        caption: conns.loadError != null && !conns.loaded
+            ? 'Could not be read'
+            : conns.sessions.isEmpty
+            ? 'None open'
+            : '${conns.sessions.length} open now',
         onTap: () => app.setWorkspace(Workspace.connections),
       ),
       StatTile(
@@ -479,9 +490,7 @@ class _ActionCard extends StatelessWidget {
 
 /// The open project's datasets and saved queries.
 class _ProjectContents extends StatefulWidget {
-  const _ProjectContents({required this.project});
-
-  final ProjectSummary project;
+  const _ProjectContents({super.key});
 
   @override
   State<_ProjectContents> createState() => _ProjectContentsState();
@@ -494,14 +503,6 @@ class _ProjectContentsState extends State<_ProjectContents> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _reload();
-  }
-
-  @override
-  void didUpdateWidget(_ProjectContents old) {
-    super.didUpdateWidget(old);
-    if (old.project.path != widget.project.path) {
-      _reload();
-    }
   }
 
   void _reload() {
@@ -517,17 +518,20 @@ class _ProjectContentsState extends State<_ProjectContents> {
     return FutureBuilder<(List<DatasetRefDto>, List<SavedQueryDto>)>(
       future: _contents,
       builder: (BuildContext context, AsyncSnapshot<(List<DatasetRefDto>, List<SavedQueryDto>)> snap) {
+        final refresh = ToolbarIconButton(icon: Icons.refresh, tooltip: 'Refresh', onPressed: () => setState(_reload));
         if (snap.hasError) {
           return SectionCard(
             framed: true,
             title: 'Project contents',
+            trailing: <Widget>[refresh],
             child: Text(describeError(snap.error!), style: TextStyle(color: c.danger)),
           );
         }
         final data = snap.data;
         final datasets = data?.$1 ?? const <DatasetRefDto>[];
         final queries = data?.$2 ?? const <SavedQueryDto>[];
-        final refresh = ToolbarIconButton(icon: Icons.refresh, tooltip: 'Refresh', onPressed: () => setState(_reload));
+        // No number until it is known.
+        String counted(String title, int n) => data == null ? title : '$title ($n)';
         Widget body(List<Widget> rows, String empty) {
           if (data == null) {
             return const Padding(padding: EdgeInsets.all(HdsSpace.xl), child: HdsActivityBar());
@@ -546,7 +550,7 @@ class _ProjectContentsState extends State<_ProjectContents> {
           children: <Widget>[
             SectionCard(
               framed: true,
-              title: 'Datasets (${datasets.length})',
+              title: counted('Datasets', datasets.length),
               description: 'Files opened while this project is open',
               icon: Icons.table_chart_outlined,
               trailing: <Widget>[refresh],
@@ -568,7 +572,7 @@ class _ProjectContentsState extends State<_ProjectContents> {
             const SizedBox(height: HdsSpace.xl),
             SectionCard(
               framed: true,
-              title: 'Saved queries (${queries.length})',
+              title: counted('Saved queries', queries.length),
               description: 'Queries kept with the project',
               icon: Icons.bookmark_border,
               padding: EdgeInsets.zero,
@@ -757,7 +761,14 @@ class _EnvironmentCard extends StatelessWidget {
               ('Analytical engine', 'DuckDB ${info.duckdbVersion}'),
               ('Remote databases', app.network.blockDatabaseConnections ? 'Blocked' : 'Allowed'),
               ('Update checks', offline || !app.network.updateChecksEnabled ? 'Off' : 'GitHub Releases only'),
-              ('Credential store', creds == null ? 'Checking…' : _credentialText(creds)),
+              (
+                'Credential store',
+                creds != null
+                    ? _credentialText(creds)
+                    : scope.connections.loadError != null
+                    ? 'Could not be read'
+                    : 'Checking…',
+              ),
             ],
           ),
         ],

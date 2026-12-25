@@ -104,6 +104,17 @@ void main() {
     expect(selected(tester, 'appearance'), isTrue);
   });
 
+  testWidgets('a chosen section stays marked although a tall window cannot scroll it to the top', (WidgetTester tester) async {
+    for (final height in <double>[1300, 1600, 2000]) {
+      await openSettings(tester, Size(1440, height));
+      for (final id in <String>['network', 'runtime', 'updates', 'audit', 'about']) {
+        await tester.tap(find.byKey(key('settings-index-$id')));
+        await prep.settle(tester);
+        expect(selected(tester, id), isTrue, reason: '$id at a height of $height');
+      }
+    }
+  });
+
   testWidgets('a narrow window shows the sections without the index', (WidgetTester tester) async {
     await openSettings(tester, const Size(800, 600));
     expect(find.byKey(key('settings-index')), findsNothing);

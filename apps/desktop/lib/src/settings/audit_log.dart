@@ -37,6 +37,10 @@ class AuditLogController extends ChangeNotifier {
   bool loading = false;
   bool hasMore = false;
   String? error;
+
+  /// The entries could not be read; an empty list then does not mean that
+  /// there are none.
+  bool loadFailed = false;
   AuditVerificationDto? verification;
   bool _disposed = false;
   int _generation = 0;
@@ -57,6 +61,7 @@ class AuditLogController extends ChangeNotifier {
 
   Future<void> _load(int gen, int? beforeId) async {
     loading = true;
+    loadFailed = false;
     error = null;
     _notify();
     try {
@@ -75,6 +80,7 @@ class AuditLogController extends ChangeNotifier {
       if (_disposed || gen != _generation) {
         return;
       }
+      loadFailed = true;
       error = describeError(e);
     } finally {
       if (!_disposed && gen == _generation) {
@@ -308,7 +314,13 @@ class _AuditLogViewState extends State<AuditLogView> {
         if (ctl.error != null) ...<Widget>[const SizedBox(height: HdsSpace.sm), Text(ctl.error!, style: TextStyle(color: c.danger))],
         const SizedBox(height: HdsSpace.md),
         Expanded(
-          child: ctl.entries.isEmpty && !ctl.loading
+          child: ctl.entries.isEmpty && ctl.loadFailed
+              ? EmptyState(
+                  icon: Icons.error_outline,
+                  title: 'The audit log could not be read',
+                  actions: <Widget>[OutlinedButton(onPressed: ctl.refresh, child: const Text('Try again'))],
+                )
+              : ctl.entries.isEmpty && !ctl.loading
               ? const EmptyState(
                   icon: Icons.fact_check_outlined,
                   title: 'No entries',

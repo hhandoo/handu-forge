@@ -47,6 +47,9 @@ class _SettingsPageState extends State<SettingsPage> {
   final Map<String, GlobalKey> _keys = <String, GlobalKey>{for (final s in _sections) s.id: GlobalKey(debugLabel: s.id)};
   String _current = _sections.first.id;
 
+  /// The jump that is under way, if any: it has marked its own target.
+  Object? _jumping;
+
   @override
   void initState() {
     super.initState();
@@ -63,6 +66,9 @@ class _SettingsPageState extends State<SettingsPage> {
 
   /// The section whose top is nearest above the top of the view is current.
   void _track() {
+    if (_jumping != null) {
+      return;
+    }
     final view = context.findRenderObject();
     if (view is! RenderBox || !view.attached) {
       return;
@@ -89,7 +95,13 @@ class _SettingsPageState extends State<SettingsPage> {
     if (target == null) {
       return;
     }
+    // The last sections cannot be scrolled to the top of a tall window. The
+    // chosen one stays marked until the list is scrolled again.
+    final jump = _jumping = Object();
     await Scrollable.ensureVisible(target, duration: HdsMotion.of(context, HdsMotion.medium), curve: HdsMotion.standard);
+    if (identical(_jumping, jump)) {
+      _jumping = null;
+    }
   }
 
   @override
