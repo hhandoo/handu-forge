@@ -1,6 +1,6 @@
 # Privacy
 
-handuFORGE is a desktop program that runs on your computer. It has no accounts, no sign-up, no telemetry, no analytics, no crash reporting and no usage tracking. Handu Corporation receives nothing from the app.
+handuFORGE is a desktop program that runs on your computer. It has no accounts, no sign-up, no telemetry, no analytics, no crash reporting and no usage tracking. The project's contributors receive nothing from the app.
 
 This page describes what the app stores and what it sends. The rules are enforced in code by one network gate (`docs/architecture/network-policy.md`) and checked by a test that records every connection the app makes (Scenario G).
 

@@ -1,4 +1,4 @@
-# Implementation plan: Enterprise Local Data Studio
+# Implementation plan: handuFORGE
 
 _Created 2026-12-16 after the Phase 0 audit. This is the dependency-aware roadmap from the current product (Data Explorer + Connection Manager, v0.1.0-alpha.1) to the full local data platform. Progress is tracked in [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md), defects in [ISSUE_REGISTER.md](ISSUE_REGISTER.md), and test evidence in [TEST_REPORT.md](TEST_REPORT.md)._
 

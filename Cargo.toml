@@ -25,8 +25,8 @@ version = "0.2.1"
 edition = "2024"
 rust-version = "1.89"
 license = "Apache-2.0"
-authors = ["Handu Corporation and handuFORGE contributors"]
-repository = "https://github.com/GITHUB_OWNER/GITHUB_REPOSITORY"
+authors = ["handuFORGE contributors"]
+repository = "https://github.com/hhandoo/handu-forge"
 publish = false
 
 [workspace.dependencies]
