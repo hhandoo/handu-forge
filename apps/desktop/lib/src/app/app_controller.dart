@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine.dart';
 import 'layout_prefs.dart';
 import 'notifications.dart';
+import 'startup_trace.dart';
 
 enum Workspace {
   home,
@@ -31,26 +32,59 @@ class Notice {
   final bool isError;
 }
 
+/// How far the start of the app is.
+enum StartPhase {
+  /// The native library is being loaded: the engine cannot be asked anything.
+  loading,
+
+  /// The engine starts and the settings are read.
+  starting,
+  ready,
+  failed,
+}
+
+/// Thrown by a handler of [AppController.addBeforeProjectChange] when the
+/// person chose to stay: the project then stays open as it is.
+class ProjectChangeCancelled implements Exception {
+  const ProjectChangeCancelled();
+}
+
 /// Application-wide state: engine status, theme, workspace, project.
 class AppController extends ChangeNotifier {
-  AppController(this.engine);
+  AppController(this.engine, {this.trace});
 
   final Engine engine;
+  final StartupTrace? trace;
   final StreamController<Notice> _notices = StreamController<Notice>.broadcast();
   final NotificationCentre notifications = NotificationCentre();
 
+  StartPhase phase = StartPhase.loading;
   EngineStatus? status;
+
+  /// Why the start failed; only in [StartPhase.failed].
   Object? startupError;
+
+  /// The engine's folders after a failed start, when it could name them.
+  StartupPathsDto? startupPaths;
+
+  /// Null until the native library is loaded.
+  String? version;
+
+  /// What the start is doing now, for the splash.
+  String startupStatus = _startingText;
   ThemeMode themeMode = ThemeMode.system;
   Workspace workspace = Workspace.home;
   ProjectSummary? project;
   List<RecentProjectDto> recentProjects = <RecentProjectDto>[];
   NetworkSettingsDto network = const NetworkSettingsDto(offlineMode: false, blockDatabaseConnections: false, updateChecksEnabled: true);
-  bool busy = false;
+
+  /// Whether a project or settings change is running.
+  bool get busy => _guarded > 0;
+  int _guarded = 0;
   LayoutPrefs layout = const LayoutPrefs();
 
   Stream<Notice> get notices => _notices.stream;
-  bool get ready => status != null;
+  bool get ready => phase == StartPhase.ready;
 
   void notify(String message, {bool isError = false}) {
     if (_notices.isClosed) {
@@ -61,23 +95,144 @@ class AppController extends ChangeNotifier {
     _notices.add(notice);
   }
 
-  /// Initialise the native engine and load persisted settings.
-  Future<void> start({String? dataDirOverride}) async {
+  // ---- start-up --------------------------------------------------------
+
+  static const String _startingText = 'Starting…';
+  static const Duration _progressInterval = Duration(milliseconds: 100);
+  static const Duration _longStart = Duration(seconds: 10);
+
+  bool _disposed = false;
+  bool _starting = false;
+  Timer? _progress;
+  Future<String?> Function() _dataDir = _noDataDir;
+  static Future<String?> _noDataDir() async => null;
+
+  /// Loads the native library, starts the engine and reads the settings.
+  /// Never throws: a failure is [startupError], and [retry] tries again.
+  ///
+  /// [findDataDir] is asked for the data folder where the engine cannot find
+  /// it by itself; [dataDirOverride] wins over it.
+  Future<void> start({String? dataDirOverride, Future<String?> Function()? findDataDir}) {
+    _dataDir = dataDirOverride == null ? findDataDir ?? _noDataDir : () async => dataDirOverride;
+    return _start();
+  }
+
+  /// Starts again after a failure; does nothing otherwise.
+  Future<void> retry() async {
+    if (phase == StartPhase.failed) {
+      await _start();
+    }
+  }
+
+  Future<void> _start() async {
+    if (_starting) {
+      return;
+    }
+    _starting = true;
+    phase = StartPhase.loading;
+    startupError = null;
+    startupPaths = null;
+    startupStatus = _startingText;
+    notifyListeners();
+    String? dataDir;
+    var loaded = false;
     try {
-      status = await engine.init(dataDirOverride: dataDirOverride);
-      themeMode = _parseTheme(await engine.themeMode());
-      network = await engine.networkSettings();
-      recentProjects = await engine.recentProjects();
-      layout = await _loadLayout();
-      workspace = layout.workspace;
-      final s = status!;
-      if (s.migrationSummary.isNotEmpty) {
-        notify('${s.migrationSummary}. A backup was kept at ${s.migrationBackup ?? 'the backups folder'}.');
+      await engine.load();
+      if (_disposed) {
+        return;
       }
-    } catch (e) {
+      loaded = true;
+      trace?.mark('library_loaded');
+      version = engine.appInfo().version;
+      phase = StartPhase.starting;
+      _progress = Timer.periodic(_progressInterval, (_) => _readProgress());
+      notifyListeners();
+      dataDir = await _dataDir();
+      if (_disposed) {
+        return;
+      }
+      final started = await engine.init(dataDirOverride: dataDir);
+      if (_disposed) {
+        return;
+      }
+      trace?.mark('engine_ready');
+      await _readSettings();
+      if (_disposed) {
+        return;
+      }
+      trace?.mark('preferences_ready');
+      status = started;
+      phase = StartPhase.ready;
+      if (started.migrationSummary.isNotEmpty) {
+        notify('${started.migrationSummary}. A backup was kept at ${started.migrationBackup ?? 'the backups folder'}.');
+      }
+    } on Object catch (e) {
+      if (_disposed) {
+        return;
+      }
+      final paths = loaded ? await _findPaths(dataDir) : null;
+      if (_disposed) {
+        return;
+      }
+      startupPaths = paths;
       startupError = e;
+      phase = StartPhase.failed;
+    } finally {
+      _progress?.cancel();
+      _progress = null;
+      _starting = false;
     }
     notifyListeners();
+  }
+
+  /// The reads do not depend on each other. Nothing is kept unless all of
+  /// them succeeded.
+  Future<void> _readSettings() async {
+    late String theme;
+    late NetworkSettingsDto net;
+    late List<RecentProjectDto> recent;
+    late LayoutPrefs prefs;
+    await Future.wait(<Future<void>>[
+      () async {
+        theme = await engine.themeMode();
+      }(),
+      () async {
+        net = await engine.networkSettings();
+      }(),
+      () async {
+        recent = await engine.recentProjects();
+      }(),
+      () async {
+        prefs = await _loadLayout();
+      }(),
+    ]);
+    themeMode = _parseTheme(theme);
+    network = net;
+    recentProjects = recent;
+    layout = prefs;
+    workspace = prefs.workspace;
+  }
+
+  Future<StartupPathsDto?> _findPaths(String? dataDir) async {
+    try {
+      return await engine.startupPaths(dataDirOverride: dataDir);
+    } on Object {
+      return null; // The failure itself says more.
+    }
+  }
+
+  void _readProgress() {
+    final p = engine.startupProgress();
+    final what = switch (p.stage) {
+      'folders' || 'logging' || 'settings' => 'Starting the engine…',
+      'metadata' => 'Opening your data…',
+      _ => _startingText,
+    };
+    final text = p.elapsedMs < _longStart.inMilliseconds ? what : 'Still working: $what (${p.elapsedMs ~/ 1000} s)';
+    if (text != startupStatus) {
+      startupStatus = text;
+      notifyListeners();
+    }
   }
 
   static ThemeMode _parseTheme(String s) => switch (s) {
@@ -160,17 +315,20 @@ class AppController extends ChangeNotifier {
   final List<Future<void> Function()> _beforeProjectChange = <Future<void> Function()>[];
 
   /// Register work that must finish before the open project is closed,
-  /// replaced or copied, such as saving unsaved edits into it.
+  /// replaced or copied, such as saving unsaved edits into it. A handler
+  /// throws [ProjectChangeCancelled] to keep the project as it is.
   void addBeforeProjectChange(Future<void> Function() handler) => _beforeProjectChange.add(handler);
 
   void removeBeforeProjectChange(Future<void> Function() handler) => _beforeProjectChange.remove(handler);
 
   /// Failures are reported by the handlers themselves; they never block
-  /// the project change.
+  /// the project change. Only [ProjectChangeCancelled] stops it.
   Future<void> _flushProject() async {
     for (final h in List<Future<void> Function()>.of(_beforeProjectChange)) {
       try {
         await h();
+      } on ProjectChangeCancelled {
+        rethrow;
       } catch (e) {
         notify(describeError(e), isError: true);
       }
@@ -247,22 +405,34 @@ class AppController extends ChangeNotifier {
 
   /// Runs [action], reporting failures as notices. Returns success.
   Future<bool> _guard(Future<void> Function() action) async {
-    busy = true;
+    _guarded++;
     notifyListeners();
     try {
       await action();
       return true;
+    } on ProjectChangeCancelled {
+      return false;
     } catch (e) {
       notify(describeError(e), isError: true);
       return false;
     } finally {
-      busy = false;
+      _guarded--;
       notifyListeners();
+    }
+  }
+
+  /// Work that is still running when the app goes away has nobody to tell.
+  @override
+  void notifyListeners() {
+    if (!_disposed) {
+      super.notifyListeners();
     }
   }
 
   @override
   void dispose() {
+    _disposed = true;
+    _progress?.cancel();
     _notices.close();
     notifications.dispose();
     super.dispose();

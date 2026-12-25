@@ -1,8 +1,11 @@
 import 'dart:async';
-import 'dart:ui' show AppExitResponse;
+import 'dart:io';
+import 'dart:ui' show AppExitResponse, AppExitType;
 
 import 'package:design_system/design_system.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../catalog/catalog_controller.dart';
 import '../connections/connections_controller.dart';
@@ -16,6 +19,7 @@ import '../source_control/source_control_controller.dart';
 import '../prep/prep_controller.dart';
 import '../shell/brand.dart';
 import '../shell/shell.dart';
+import '../shell/splash.dart';
 import '../shell/window_frame.dart';
 import '../updates/update_controller.dart';
 import '../notebooks/notebook_controller.dart';
@@ -24,6 +28,9 @@ import '../warehouse/warehouse_controller.dart';
 import 'app_controller.dart';
 import 'open_tabs.dart';
 import 'scope.dart';
+import 'shutdown.dart';
+import 'startup_failure.dart';
+import 'startup_trace.dart';
 
 class HanduForgeApp extends StatefulWidget {
   const HanduForgeApp({
@@ -34,6 +41,7 @@ class HanduForgeApp extends StatefulWidget {
     this.dialogs = const FileDialogs(),
     this.healthCheckInterval = const Duration(seconds: 30),
     this.window,
+    this.trace,
   });
 
   final Engine engine;
@@ -48,12 +56,15 @@ class HanduForgeApp extends StatefulWidget {
   /// stays (tests, mobile).
   final WindowFrame? window;
 
+  /// Times the start; null in tests.
+  final StartupTrace? trace;
+
   @override
   State<HanduForgeApp> createState() => _HanduForgeAppState();
 }
 
 class _HanduForgeAppState extends State<HanduForgeApp> {
-  late final AppController _app = AppController(widget.engine);
+  late final AppController _app = AppController(widget.engine, trace: widget.trace);
   late final UpdateController _updates = UpdateController(widget.engine);
   late final ExplorerController _explorer = ExplorerController(widget.engine, _app);
   late final ConnectionsController _connections = ConnectionsController(widget.engine, _app, healthInterval: widget.healthCheckInterval);
@@ -83,17 +94,72 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
   WindowFrame get _window => widget.window ?? _ownWindow;
   final ModalDepthObserver _modals = ModalDepthObserver();
 
+  final GlobalKey<NavigatorState> _navigator = GlobalKey<NavigatorState>();
+
   @override
   void initState() {
     super.initState();
     _lifecycle = AppLifecycleListener(onExitRequested: _onExitRequested);
-    unawaited(_start());
+    _app.addListener(_onApp);
+    if (widget.trace case final StartupTrace trace) {
+      unawaited(WidgetsBinding.instance.waitUntilFirstFrameRasterized.then((_) => trace.mark('first_frame')));
+    }
+    unawaited(_app.start(dataDirOverride: widget.dataDirOverride, findDataDir: _mobileDataDir));
   }
 
-  /// The window is closing: stop running schedules (cancelling scheduled runs
-  /// in progress) so the scheduler lease is free for the next launch at once.
-  Future<AppExitResponse> _onExitRequested() async {
-    await _scheduler.stop().timeout(const Duration(seconds: 8), onTimeout: () {});
+  /// Desktop: the engine finds the platform's folders itself. Mobile: the
+  /// app's private support folder (sandboxed, kept across updates).
+  static Future<String?> _mobileDataDir() async =>
+      Platform.isAndroid || Platform.isIOS ? (await getApplicationSupportDirectory()).path : null;
+
+  /// Set once the engine is ready and what depends on it was started.
+  bool _workbenchStarted = false;
+
+  void _onApp() {
+    if (_app.ready && !_workbenchStarted) {
+      _workbenchStarted = true;
+      unawaited(_openTabs.restore());
+      // Schedules run while the app is open; a failure to start is shown on
+      // the Schedules page and never blocks startup.
+      unawaited(_scheduler.start());
+      if (widget.checkUpdatesOnLaunch) {
+        // Fire-and-forget: never blocks startup or the UI.
+        unawaited(_updates.checkOnLaunch());
+      }
+      if (widget.trace case final StartupTrace trace) {
+        unawaited(_reportStart(trace));
+      }
+    }
+  }
+
+  Future<void> _reportStart(StartupTrace trace) async {
+    await WidgetsBinding.instance.endOfFrame;
+    trace.mark('workbench_frame');
+    // On a fast start the splash's own frame may still be on its way.
+    await WidgetsBinding.instance.waitUntilFirstFrameRasterized;
+    await trace.report(widget.engine, _app.status?.startupStages ?? const <StartupStageDto>[]);
+  }
+
+  /// Closing the window again while the first request is still being answered
+  /// waits for the same answer.
+  Future<AppExitResponse>? _exit;
+  Future<AppExitResponse> _onExitRequested() => _exit ??= _prepareExit().whenComplete(() => _exit = null);
+
+  /// The window is closing: save what is open, then stop running schedules
+  /// (cancelling scheduled runs in progress) so the scheduler lease is free
+  /// for the next launch at once. Work that cannot be saved keeps the app
+  /// open unless the person gives it up.
+  Future<AppExitResponse> _prepareExit() async {
+    if (_app.ready) {
+      final context = _navigator.currentContext;
+      if (context != null && context.mounted) {
+        final unsaved = await saveOpenWork(AppScope.of(context));
+        if (unsaved.isNotEmpty && context.mounted && !await _quitUnsaved(context, unsaved)) {
+          return AppExitResponse.cancel;
+        }
+      }
+      await _scheduler.stop().timeout(const Duration(seconds: 8), onTimeout: () {});
+    }
     // The window's size, if it changed a moment ago.
     await _window.flush().timeout(const Duration(milliseconds: 250), onTimeout: () {});
     // Stop every animation and let the last frame finish before the engine
@@ -108,24 +174,25 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
     return AppExitResponse.exit;
   }
 
-  Future<void> _start() async {
-    await _app.start(dataDirOverride: widget.dataDirOverride);
-    if (!mounted || !_app.ready) {
-      return;
-    }
-    unawaited(_openTabs.restore());
-    // Schedules run while the app is open; a failure to start is shown on
-    // the Schedules page and never blocks startup.
-    unawaited(_scheduler.start());
-    if (widget.checkUpdatesOnLaunch) {
-      // Fire-and-forget: never blocks startup or the UI.
-      unawaited(_updates.checkOnLaunch());
-    }
+  /// Shows the work that could not be saved and asks what to do. True when
+  /// the person gives it up.
+  Future<bool> _quitUnsaved(BuildContext context, List<UnsavedWork> unsaved) async {
+    _app.setWorkspace(unsaved.first.workspace);
+    final quit = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (BuildContext context) => _UnsavedDialog(unsaved: unsaved),
+    );
+    return quit ?? false;
   }
+
+  /// The way out of the failure screen, where the window may have no buttons.
+  static void _quit() => unawaited(ServicesBinding.instance.exitApplication(AppExitType.cancelable));
 
   @override
   void dispose() {
     _lifecycle?.dispose();
+    _app.removeListener(_onApp);
     _openTabs.dispose();
     _prep.dispose();
     _pipelines.dispose();
@@ -175,6 +242,7 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
           theme: buildHdsTheme(Brightness.light),
           darkTheme: buildHdsTheme(Brightness.dark),
           themeMode: _app.themeMode,
+          navigatorKey: _navigator,
           navigatorObservers: <NavigatorObserver>[_modals],
           builder: (BuildContext context, Widget? child) => TickerMode(
             enabled: !_closing,
@@ -182,65 +250,99 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
               child ?? const SizedBox.shrink(),
               modalDepth: _modals.depth,
               // The splash is dark in both themes, and so are the buttons on it.
-              chromeOverride: _app.ready || _app.startupError != null ? null : Brightness.dark,
+              chromeOverride: _starting ? Brightness.dark : null,
             ),
           ),
-          // The splash fades into the workbench (or the failure screen) as
-          // soon as the engine is ready: it is never held longer for show.
-          home: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 320),
-            switchInCurve: Curves.easeOut,
-            switchOutCurve: Curves.easeIn,
-            child: _app.startupError != null
-                ? _StartupFailure(key: const ValueKey<String>('failed'), error: _app.startupError!)
-                : _app.ready
-                ? const Shell(key: ValueKey<String>('shell'))
-                : const _Splash(key: ValueKey<String>('starting')),
+          home: Builder(
+            builder: (BuildContext context) => AnimatedSwitcher(
+              // What comes next fades in over the splash, which stays as it is
+              // until it is covered: no moment shows less than both.
+              duration: HdsMotion.of(context, _handOver),
+              switchInCurve: Curves.easeOut,
+              switchOutCurve: const Threshold(0),
+              child: switch (_app.phase) {
+                StartPhase.loading || StartPhase.starting => _Splash(key: const ValueKey<String>('starting'), app: _app, window: _window),
+                StartPhase.ready => const Shell(key: ValueKey<String>('shell')),
+                StartPhase.failed => StartupFailure(
+                  key: const ValueKey<String>('failed'),
+                  app: _app,
+                  window: _window,
+                  onQuit: Platform.isAndroid || Platform.isIOS ? null : _quit,
+                ),
+              },
+            ),
           ),
         ),
       ),
     );
   }
+
+  static const Duration _handOver = Duration(milliseconds: 160);
+
+  bool get _starting => _app.phase == StartPhase.loading || _app.phase == StartPhase.starting;
 }
 
+/// The splash in its window: the top of it moves the window, and the window's
+/// buttons are drawn above it ([WindowFrame.frame]).
 class _Splash extends StatelessWidget {
-  const _Splash({super.key});
+  const _Splash({super.key, required this.app, required this.window});
 
-  @override
-  Widget build(BuildContext context) {
-    final scope = AppScope.of(context);
-    return Scaffold(
-      backgroundColor: brandNight,
-      body: SplashView(
-        version: scope.engine.appInfo().version,
-        // The night-blue splash takes the dark title bar in both themes.
-        titleBar: Theme(
-          data: buildHdsTheme(Brightness.dark),
-          child: PlainTitleBar(window: scope.window, title: ''),
-        ),
-      ),
-    );
-  }
-}
-
-class _StartupFailure extends StatelessWidget {
-  const _StartupFailure({super.key, required this.error});
-
-  final Object error;
+  final AppController app;
+  final WindowFrame window;
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    body: Column(
+    backgroundColor: HdsColors.dark.splash,
+    body: Stack(
+      fit: StackFit.expand,
       children: <Widget>[
-        PlainTitleBar(window: AppScope.of(context).window, title: productName),
-        Expanded(
-          child: EmptyState(
-            icon: Icons.error_outline,
-            title: '$productName could not start',
-            message: '${describeError(error)}\n\nNo user data was changed. Details are in the local log folder.',
-          ),
+        SplashView(status: app.startupStatus, version: app.version),
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          height: HdsSize.titleBarHeight,
+          child: WindowDragArea(window: window, child: const SizedBox.expand()),
         ),
       ],
     ),
+  );
+}
+
+/// Asks before the app closes with work that could not be saved.
+class _UnsavedDialog extends StatelessWidget {
+  const _UnsavedDialog({required this.unsaved});
+
+  final List<UnsavedWork> unsaved;
+
+  @override
+  Widget build(BuildContext context) => HdsDialog(
+    key: const ValueKey<String>('exit-unsaved'),
+    title: 'Some changes are not saved',
+    width: HdsSize.dialogSm,
+    content: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        for (final UnsavedWork w in unsaved) ...<Widget>[
+          SelectableText(w.error == null ? '${w.what} could not be saved in time.' : '${w.what} could not be saved: ${w.error}'),
+          const SizedBox(height: HdsSpace.md),
+        ],
+        const Text('If you quit now, these changes are lost.'),
+      ],
+    ),
+    actions: <Widget>[
+      OutlinedButton(
+        key: const ValueKey<String>('exit-anyway'),
+        onPressed: () => Navigator.pop(context, true),
+        child: const Text('Quit without saving'),
+      ),
+      FilledButton(
+        key: const ValueKey<String>('exit-stay'),
+        autofocus: true,
+        onPressed: () => Navigator.pop(context, false),
+        child: const Text('Keep editing'),
+      ),
+    ],
   );
 }
