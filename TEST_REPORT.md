@@ -2614,6 +2614,17 @@ Linux, fake engine. Work of round B by others was in the same folder, uncommitte
 | Format of the changed folders; `flutter analyze`, app and design_system | pass, no issues |
 | `cargo test -p hds-service --lib quality` (wording of one message) | pass: 3 |
 
+Review, 2026-12-26, at `94cd3f8` (others' uncommitted Rust work was in the folder):
+
+| Check | Result |
+| --- | --- |
+| "the project changes only after the engine has started a run of the pipeline", "a cell that never ran is not reported as a lost result when the project changes" | both failed before their fix, pass with it |
+| `flutter test`, app | pass: 682, goldens unchanged |
+| `flutter test`, design_system | pass: 90 |
+| `flutter analyze`, app and design_system; format of the changed folders | pass, no issues |
+| `cargo test -p hds-service --lib quality` | pass: 3 |
+| A picture of a fitted pipeline of 12 boxes, from a widget test | looked at: no box lies under the overview map |
+
 Not run: a project change with the real engine, the release build, the UI tour that makes the pictures in `docs/images`, Windows and macOS.
 
 ### Failures on the way

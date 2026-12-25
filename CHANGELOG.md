@@ -43,7 +43,7 @@ This version changes how the app looks and starts, and closes many ways in which
 ### Fixed
 
 - **Edits are kept.** Notebooks, recipes, pipelines and data models that cannot be saved stay open with their edits, and so does the project; a notice says why. Saves never overlap. Switching projects saves everything into its own project first. Closing the app saves open work, also what is still being typed, and asks when something cannot be saved. An update is not installed over unsaved work (HDS-150 to HDS-152, HDS-169 to HDS-173, HDS-188).
-- **Nothing crosses from one project to the next.** A recipe or pipeline that is still being opened, made, imported or deleted when the project changes is left as it was, and a notice says so. Neither can be edited while the project changes (HDS-200, HDS-201). A notebook cell that ends just before the project changes keeps its result (HDS-202).
+- **Nothing crosses from one project to the next.** A recipe or pipeline that is still being opened, made, imported or deleted when the project changes is left as it was, and a notice says so. Neither can be edited while the project changes (HDS-200, HDS-201). A pipeline run that is just starting uses the recipes of its own project. A notebook cell that ends just before the project changes keeps its result (HDS-202).
 - Pipelines and Data Modeler: fitting the diagram keeps the boxes out from under the overview map (HDS-199). Zooming out goes on below 80 %, and the zoom buttons and the map keep the zoom of a fitted diagram (HDS-203).
 - Building from source with a pinned Rust version no longer needs a network when that version is installed (HDS-198).
 - The start no longer flashes in the desktop's light or dark theme when you chose the other one (HDS-197).
