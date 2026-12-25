@@ -122,11 +122,16 @@ impl Target {
         };
         match self {
             Target::Text => Vec::new(),
-            // DuckDB drops a time of day without a word.
-            Target::Cast("DATE") => vec![failing(format!(
-                "TRY_CAST({c} AS DATE) IS NULL \
-                 OR TRY_CAST({c} AS DATE)::TIMESTAMP IS DISTINCT FROM TRY_CAST({c} AS TIMESTAMP)"
-            ))],
+            // DuckDB drops a time of day without a word. Dates reach further
+            // than TIMESTAMP; there a colon tells.
+            Target::Cast("DATE") => {
+                let midnight = format!("TRY_CAST(TRY_CAST({c} AS DATE) AS TIMESTAMP)");
+                vec![failing(format!(
+                    "TRY_CAST({c} AS DATE) IS NULL \
+                     OR {midnight} IS DISTINCT FROM TRY_CAST({c} AS TIMESTAMP) \
+                     OR ({midnight} IS NULL AND contains({c}, ':'))"
+                ))]
+            }
             // Nor does it say that it cuts fractions of a second, or that
             // it moves a time with an offset to UTC.
             Target::Cast(t @ ("TIMESTAMP" | "TIMESTAMP_NS")) => {
@@ -522,6 +527,16 @@ mod tests {
             &["2024-01-31 00:00:00", "infinity", "0044-03-15 (BC)"],
         );
         assert_eq!(ty, "DATE");
+        // PostgreSQL's last date, which no TIMESTAMP reaches.
+        let (ty, values, _) = load("DATE", &["5874897-12-31", "2024-01-31"]);
+        assert_eq!((ty.as_str(), &*values[0]), ("DATE", "5874897-12-31"));
+        // The same with a time of day, and times that no TIMESTAMP reaches.
+        let (ty, _, _) = load("DATE", &["5874897-12-31 10:00:00"]);
+        assert_eq!(ty, "VARCHAR");
+        for source in ["TIMESTAMP", "DATETIME2"] {
+            let (ty, _, _) = load(source, &["294276-12-31 23:59:59.5", "0044-03-15 10:00:00 BC"]);
+            assert_eq!(ty, "VARCHAR", "{source}");
+        }
         let (ty, values, _) = load("DATETIME2(7)", &["2024-02-01 10:30:00.1234567"]);
         assert_eq!(ty, "TIMESTAMP_NS");
         assert_eq!(values, ["2024-02-01 10:30:00.1234567"]);
