@@ -47,7 +47,6 @@ class DataGridState extends State<DataGrid> {
   CellRef? _selected;
 
   static const double _rowHeight = HdsSize.rowHeight;
-  static const double _headerHeight = 40;
   static const double _minWidth = 48;
 
   List<int> get _visibleColumns => <int>[
@@ -56,6 +55,19 @@ class DataGridState extends State<DataGrid> {
   ];
 
   CellRef? get selection => _selected;
+
+  TextStyle _nameStyle(BuildContext context) => context.text.labelMedium!.copyWith(fontWeight: FontWeight.w600);
+
+  TextStyle _typeStyle(BuildContext context) =>
+      context.text.labelSmall!.copyWith(color: context.hds.textMuted, fontSize: HdsType.chip, fontWeight: FontWeight.w500);
+
+  /// The pinned header: 40 px, or more when the text is larger. It holds two
+  /// lines, their padding and the hairline.
+  double _headerHeight(BuildContext context) {
+    final scaler = MediaQuery.textScalerOf(context);
+    double line(TextStyle s) => scaler.scale(s.fontSize! * (s.height ?? 1)).ceilToDouble();
+    return math.max(40, line(_nameStyle(context)) + line(_typeStyle(context)) + 2 * HdsSpace.xxs + 1);
+  }
 
   @override
   void initState() {
@@ -186,7 +198,7 @@ class DataGridState extends State<DataGrid> {
       return;
     }
     final top = row * _rowHeight;
-    final viewport = _vertical.position.viewportDimension - _headerHeight;
+    final viewport = _vertical.position.viewportDimension - _headerHeight(context);
     if (top < _vertical.offset) {
       _vertical.jumpTo(top);
     } else if (top + _rowHeight > _vertical.offset + viewport) {
@@ -273,28 +285,14 @@ class DataGridState extends State<DataGrid> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: <Widget>[
-                          Text(
-                            col.name,
-                            overflow: TextOverflow.ellipsis,
-                            maxLines: 1,
-                            style: context.text.labelMedium?.copyWith(fontWeight: FontWeight.w600),
-                          ),
+                          Text(col.name, overflow: TextOverflow.ellipsis, maxLines: 1, style: _nameStyle(context)),
                           if (col.dataType.isNotEmpty)
                             Row(
                               children: <Widget>[
                                 Icon(gridTypeIcon(col.dataType), size: HdsType.chip, color: c.textSubtle),
                                 const SizedBox(width: 3),
                                 Expanded(
-                                  child: Text(
-                                    col.dataType,
-                                    overflow: TextOverflow.ellipsis,
-                                    maxLines: 1,
-                                    style: context.text.labelSmall?.copyWith(
-                                      color: c.textMuted,
-                                      fontSize: HdsType.chip,
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
+                                  child: Text(col.dataType, overflow: TextOverflow.ellipsis, maxLines: 1, style: _typeStyle(context)),
                                 ),
                               ],
                             ),
@@ -375,6 +373,7 @@ class DataGridState extends State<DataGrid> {
     final c = context.hds;
     final src = widget.source;
     final cols = _visibleColumns;
+    final headerHeight = _headerHeight(context);
     if (src.columns.isEmpty) {
       return Center(
         child: Text('No columns', style: TextStyle(color: c.textMuted)),
@@ -406,7 +405,7 @@ class DataGridState extends State<DataGrid> {
                 ),
               ),
               rowBuilder: (int index) => TableSpan(
-                extent: FixedTableSpanExtent(index == 0 ? _headerHeight : _rowHeight),
+                extent: FixedTableSpanExtent(index == 0 ? headerHeight : _rowHeight),
                 backgroundDecoration: index > 0 && index.isEven ? TableSpanDecoration(color: c.gridStripe) : null,
               ),
               cellBuilder: (BuildContext context, TableVicinity v) {
