@@ -806,6 +806,30 @@ mod tests {
 
     #[test]
     #[ignore = "needs a MySQL or MariaDB server (HDS_TEST_MYSQL)"]
+    fn a_cut_off_result_keeps_changes_mysql() {
+        let Some((cfg, pw)) = config() else {
+            eprintln!("HDS_TEST_MYSQL not set; MySQL tests need a server");
+            return;
+        };
+        let mut c = MySqlConnector::connect(&cfg, &pw, NetworkPolicy::default()).expect("connect");
+        let table = format!("hds_cut_{}", std::process::id());
+        // MySQL has no `RETURNING`.
+        let returning = c.server == ServerKind::MariaDb;
+        crate::check_cut_off_keeps_changes(&mut c, &table, returning);
+        for i in 0..100 {
+            let cut = c.execute_script(
+                None,
+                "SELECT 1 FROM information_schema.CHARACTER_SETS LIMIT 12",
+                10,
+            );
+            assert!(cut.expect("cut").truncated);
+            c.execute_script(None, "SELECT count(*) FROM information_schema.COLUMNS", 1)
+                .unwrap_or_else(|e| panic!("round {i}: {e}"));
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a MySQL or MariaDB server (HDS_TEST_MYSQL)"]
     fn mysql_decimals_are_kept() {
         let Some((cfg, pw)) = config() else {
             eprintln!("HDS_TEST_MYSQL not set; MySQL tests need a server");

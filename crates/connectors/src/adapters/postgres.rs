@@ -16,7 +16,9 @@ use crate::{
 };
 use futures_util::{StreamExt, pin_mut};
 use hds_core::NetworkPolicy;
-use hds_file_engine::sql_text::{is_row_returning, quote_ident, split_statements_in};
+use hds_file_engine::sql_text::{
+    Dialect, is_row_returning, quote_ident, split_statements_in, words_in,
+};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -542,9 +544,63 @@ async fn stop_query(
     Ok(())
 }
 
+/// Whether a cut-off result of `statement` may be stopped on the server: it
+/// only reads, and takes no row locks. Any other statement must run to its
+/// end, or what it did would be undone. A word that only looks like one of
+/// these costs the transfer of the rest, no more.
+fn may_be_stopped(statement: &str) -> bool {
+    is_row_returning(statement)
+        && !words_in(statement, Dialect::Postgres).iter().any(|w| {
+            matches!(
+                w.as_str(),
+                "insert" | "update" | "delete" | "merge" | "share"
+            )
+        })
+}
+
+/// Whether the person has a transaction open (a `BEGIN` in SQL Studio).
+/// Outside one, a statement and its transaction start at the same time.
+async fn in_transaction(client: &Client) -> Result<bool, tokio_postgres::Error> {
+    let sql = "SELECT transaction_timestamp() <> statement_timestamp()";
+    match client.simple_query(sql).await {
+        Ok(messages) => Ok(messages
+            .iter()
+            .any(|m| matches!(m, SimpleQueryMessage::Row(r) if r.get(0) == Some("t")))),
+        // An open transaction that has failed: the statement will say so.
+        Err(e) if e.as_db_error().is_some() => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// [`run_simple`] on a connection where the person may have a transaction
+/// open. Stopping a query fails the transaction it runs in, and its earlier
+/// changes with it, so there the query gets a savepoint to go back to.
+async fn run_last(
+    client: &Client,
+    tls: &Tls,
+    sql: &str,
+    max_rows: usize,
+) -> Result<(RowSet, bool, Option<u64>), tokio_postgres::Error> {
+    if !may_be_stopped(sql) || !in_transaction(client).await? {
+        return run_simple(client, tls, sql, max_rows).await;
+    }
+    client.batch_execute("SAVEPOINT hds_cut_off").await?;
+    let out = run_simple(client, tls, sql, max_rows).await?;
+    let (_, truncated, _) = &out;
+    client
+        .batch_execute(if *truncated {
+            "ROLLBACK TO SAVEPOINT hds_cut_off; RELEASE SAVEPOINT hds_cut_off"
+        } else {
+            "RELEASE SAVEPOINT hds_cut_off"
+        })
+        .await?;
+    Ok(out)
+}
+
 /// Run one statement over the simple-query protocol, keeping at most
-/// `max_rows` rows. When the limit is hit the server-side query is
-/// cancelled so the rest of the result is not transferred.
+/// `max_rows` rows. When the limit is hit, a query that only reads is
+/// stopped on the server so the rest of the result is not transferred; the
+/// rest of any other result is read and dropped.
 async fn run_simple(
     client: &Client,
     tls: &Tls,
@@ -598,8 +654,13 @@ async fn run_simple(
         }
     }
     if truncated {
-        // The server need not produce the rest.
-        stop_query(client, tls, stream.as_mut()).await?;
+        if may_be_stopped(sql) {
+            stop_query(client, tls, stream.as_mut()).await?;
+        } else {
+            while let Some(msg) = stream.next().await {
+                msg?;
+            }
+        }
         affected = None;
     }
     Ok((out, truncated, affected))
@@ -832,8 +893,11 @@ impl Connector for PgConnector {
                         .batch_execute(s)
                         .await
                         .map(|_| (RowSet::default(), false, None))
-                } else {
+                } else if read_only {
+                    // In the transaction above, which ends with the script.
                     run_simple(client, tls, s, limit).await
+                } else {
+                    run_last(client, tls, s, limit).await
                 };
                 match res {
                     Ok(r) => last = r,
@@ -1382,6 +1446,35 @@ mod tests {
                 .unwrap_or_else(|e| panic!("round {i}: {e}"));
             assert_eq!(next.result.rows.len(), 1);
         }
+    }
+
+    #[test]
+    fn only_reading_queries_are_stopped() {
+        for sql in [
+            "SELECT * FROM t",
+            "with a as (select 1) table a",
+            "VALUES (1)",
+        ] {
+            assert!(may_be_stopped(sql), "{sql}");
+        }
+        for sql in [
+            "INSERT INTO t VALUES (1) RETURNING a",
+            "WITH d AS (DELETE FROM t RETURNING a) SELECT * FROM d",
+            "SELECT * FROM t FOR UPDATE",
+            "SELECT * FROM t FOR KEY SHARE",
+            "FETCH ALL FROM c",
+        ] {
+            assert!(!may_be_stopped(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a PostgreSQL server (HDS_TEST_PG)"]
+    fn a_cut_off_result_keeps_changes_postgres() {
+        let (cfg, pw) = require_server!();
+        let mut c = connect(&cfg, &pw, &NetworkPolicy::default()).expect("connect");
+        let table = format!("hds_cut_{}", std::process::id());
+        crate::check_cut_off_keeps_changes(c.as_mut(), &table, true);
     }
 
     #[test]

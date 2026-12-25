@@ -674,6 +674,14 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_off_result_keeps_changes_duckdb() {
+        let d = tempfile::tempdir().expect("tmp");
+        let cfg = fixture(d.path());
+        let mut c = connect(&cfg, &Password::none(), &NetworkPolicy::default()).expect("open");
+        crate::check_cut_off_keeps_changes(c.as_mut(), "cut", true);
+    }
+
+    #[test]
     fn duckdb_decimals_are_kept() {
         let d = tempfile::tempdir().expect("tmp");
         let cfg = fixture(d.path());

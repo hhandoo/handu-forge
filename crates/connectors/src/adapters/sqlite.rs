@@ -676,6 +676,19 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_off_result_keeps_changes_sqlite() {
+        let d = tempfile::tempdir().expect("tmp");
+        let mut cfg = ConnectionConfig::new(Driver::Sqlite);
+        let p = d.path().join("cut.db");
+        Connection::open(&p)
+            .and_then(|c| c.execute_batch("CREATE TABLE x (a)"))
+            .expect("fixture");
+        cfg.file_path = p.display().to_string();
+        let mut c = connect(&cfg, &Password::none(), &NetworkPolicy::default()).expect("open");
+        crate::check_cut_off_keeps_changes(c.as_mut(), "cut", true);
+    }
+
+    #[test]
     fn sqlite_export_streams_query_results() {
         let d = tempfile::tempdir().expect("tmp");
         let cfg = fixture(d.path());

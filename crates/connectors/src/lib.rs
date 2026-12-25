@@ -1084,6 +1084,55 @@ pub(crate) fn check_decimals_are_kept(
         .expect("drop");
 }
 
+/// A result cut at the row limit costs nothing but its other rows: a
+/// statement that changes data and returns rows has changed all of it, and a
+/// transaction the person has open still commits. Creates and drops `table`.
+#[cfg(test)]
+pub(crate) fn check_cut_off_keeps_changes(c: &mut dyn Connector, table: &str, returning: bool) {
+    let mut run = |sql: String| {
+        c.execute_script(None, &sql, 10)
+            .unwrap_or_else(|e| panic!("{sql:.80}: {e}"))
+    };
+    let count = |out: QueryOutcome| out.result.rows[0][0].clone().expect("count");
+    // More than what a server can have sent before the limit is noticed.
+    let pad = "x".repeat(400);
+    let seed: Vec<String> = (0..300).map(|i| format!("({i}, '{pad}')")).collect();
+    run(format!(
+        "DROP TABLE IF EXISTS {table}; CREATE TABLE {table} (id INT, pad VARCHAR(400)); \
+         INSERT INTO {table} VALUES {}",
+        seed.join(", ")
+    ));
+    let many = format!("SELECT a.id, b.pad FROM {table} a, {table} b");
+    if returning {
+        let out = run(format!("INSERT INTO {table} {many} RETURNING id, pad"));
+        assert!(out.truncated);
+        assert_eq!(out.result.rows.len(), 10);
+        assert_eq!(count(run(format!("SELECT count(*) FROM {table}"))), "90300");
+        let out = run(format!("DELETE FROM {table} RETURNING id, pad"));
+        assert!(out.truncated);
+        assert_eq!(count(run(format!("SELECT count(*) FROM {table}"))), "0");
+        run(format!("INSERT INTO {table} VALUES {}", seed.join(", ")));
+    }
+    let before: u64 = count(run(format!("SELECT count(*) FROM {table}")))
+        .parse()
+        .expect("number");
+    run("BEGIN".into());
+    run(format!("INSERT INTO {table} VALUES (-1, 'kept')"));
+    assert!(run(many).truncated);
+    if returning {
+        let changed = run(format!(
+            "INSERT INTO {table} SELECT -id - 10, pad FROM {table} WHERE id >= 0 RETURNING id, pad"
+        ));
+        assert!(changed.truncated);
+        run(format!("DELETE FROM {table} WHERE id <= -10"));
+    }
+    run(format!("INSERT INTO {table} VALUES (-2, 'kept')"));
+    run("COMMIT".into());
+    let after = count(run(format!("SELECT count(*) FROM {table}")));
+    assert_eq!(after, (before + 2).to_string());
+    run(format!("DROP TABLE {table}"));
+}
+
 /// Shared check of [`export_query`] for every driver's tests. `table` must
 /// exist, be empty and have the columns `id INT, name VARCHAR(40), note
 /// VARCHAR(40) NULL`.
@@ -1302,8 +1351,6 @@ pub(crate) fn check_export(c: &mut dyn Connector, database: Option<&str>, table:
 mod tests {
     use super::*;
 
-    /// HDS-021: the password buffer, and that of every clone, is a `Zeroizing`
-    /// buffer, so it is overwritten when dropped.
     /// Structures kept by an older version have fewer fields.
     #[test]
     fn older_metadata_is_read() {
@@ -1326,6 +1373,8 @@ mod tests {
         );
     }
 
+    /// HDS-021: the password buffer, and that of every clone, is a `Zeroizing`
+    /// buffer, so it is overwritten when dropped.
     #[test]
     fn password_buffers_are_zeroed_on_drop() {
         fn zeroed_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
