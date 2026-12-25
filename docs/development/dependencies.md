@@ -55,10 +55,10 @@ Planned, not yet added: `petgraph` (MIT/Apache-2.0, model graphs, Phase 5), `tan
 
 | Asset | Version | License | Use |
 | --- | --- | --- | --- |
-| Inter (Regular, Medium, SemiBold, Bold TTF) | 4.1 | SIL OFL 1.1 | interface font, `packages/design_system/fonts` |
-| JetBrains Mono (Regular, Medium, Bold TTF) | 2.304 | SIL OFL 1.1 | code and data font, `packages/design_system/fonts` |
+| IBM Plex Sans (Regular, Italic, Medium, SemiBold, Bold TTF) | font version 3.005, IBM Plex release 6.4.0 | SIL OFL 1.1 | interface font, `packages/design_system/fonts` |
+| IBM Plex Mono (Regular, Medium, SemiBold, Bold TTF) | font version 2.004, IBM Plex release 6.4.0 | SIL OFL 1.1 | code and data font, `packages/design_system/fonts` |
 
-Both licences ship next to the fonts and are registered with Flutter's licence page at start-up. The fonts are packaged with the app; nothing is fetched at run time.
+The files are IBM's, unmodified, copied from handuLINK, which records the release number; they were not compared with IBM's download. "Plex" is a reserved font name, so a subset or edited file may not be shipped under it. The licence (`IBMPlex-OFL.txt`) ships next to the fonts and is registered with Flutter's licence page at start-up. The fonts are packaged with the app; nothing is fetched at run time.
 
 ## Policy
 

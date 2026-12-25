@@ -6,7 +6,7 @@ import 'tokens.dart';
 ///
 /// Every Material component the app uses is mapped onto the design tokens:
 /// compact 30 px controls, 4 px corners (no pills), hairline borders, the
-/// bundled Inter typeface, and one accent colour. Screens should rely on
+/// bundled IBM Plex Sans typeface, and one accent colour. Screens should rely on
 /// these themes rather than styling individual widgets.
 ThemeData buildHdsTheme(Brightness brightness) {
   final dark = brightness == Brightness.dark;
@@ -48,8 +48,8 @@ ThemeData buildHdsTheme(Brightness brightness) {
     useMaterial3: true,
     colorScheme: scheme,
     brightness: brightness,
-    fontFamily: HdsFonts.sans,
-    package: HdsFonts.package,
+    fontFamily: HdsFonts.sansFamily,
+    fontFamilyFallback: HdsFonts.sansFallback,
     visualDensity: VisualDensity.compact,
     materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
     splashFactory: NoSplash.splashFactory,
@@ -94,7 +94,12 @@ ThemeData buildHdsTheme(Brightness brightness) {
     tooltipTheme: TooltipThemeData(
       waitDuration: const Duration(milliseconds: 450),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-      textStyle: const TextStyle(fontSize: 12, color: Colors.white, fontFamily: HdsFonts.sans, package: HdsFonts.package),
+      textStyle: const TextStyle(
+        fontSize: 12,
+        color: Colors.white,
+        fontFamily: HdsFonts.sansFamily,
+        fontFamilyFallback: HdsFonts.sansFallback,
+      ),
       decoration: BoxDecoration(color: const Color(0xFF1F2937), borderRadius: radius),
     ),
     inputDecorationTheme: InputDecorationTheme(
@@ -106,9 +111,24 @@ ThemeData buildHdsTheme(Brightness brightness) {
       floatingLabelBehavior: FloatingLabelBehavior.always,
       labelStyle: labelStyle,
       floatingLabelStyle: labelStyle,
-      hintStyle: TextStyle(fontSize: HdsType.body, color: c.textSubtle, fontFamily: HdsFonts.sans, package: HdsFonts.package),
-      helperStyle: TextStyle(fontSize: HdsType.caption, color: c.textMuted, fontFamily: HdsFonts.sans, package: HdsFonts.package),
-      errorStyle: TextStyle(fontSize: HdsType.caption, color: c.danger, fontFamily: HdsFonts.sans, package: HdsFonts.package),
+      hintStyle: TextStyle(
+        fontSize: HdsType.body,
+        color: c.textSubtle,
+        fontFamily: HdsFonts.sansFamily,
+        fontFamilyFallback: HdsFonts.sansFallback,
+      ),
+      helperStyle: TextStyle(
+        fontSize: HdsType.caption,
+        color: c.textMuted,
+        fontFamily: HdsFonts.sansFamily,
+        fontFamilyFallback: HdsFonts.sansFallback,
+      ),
+      errorStyle: TextStyle(
+        fontSize: HdsType.caption,
+        color: c.danger,
+        fontFamily: HdsFonts.sansFamily,
+        fontFamilyFallback: HdsFonts.sansFallback,
+      ),
       prefixIconColor: c.textMuted,
       suffixIconColor: c.textMuted,
       border: outline(c.borderStrong),
@@ -119,7 +139,12 @@ ThemeData buildHdsTheme(Brightness brightness) {
       focusedErrorBorder: outline(c.danger, 1.5),
     ),
     dropdownMenuTheme: DropdownMenuThemeData(
-      textStyle: TextStyle(fontSize: HdsType.body, color: onSurface, fontFamily: HdsFonts.sans, package: HdsFonts.package),
+      textStyle: TextStyle(
+        fontSize: HdsType.body,
+        color: onSurface,
+        fontFamily: HdsFonts.sansFamily,
+        fontFamilyFallback: HdsFonts.sansFallback,
+      ),
       menuStyle: MenuStyle(
         backgroundColor: WidgetStatePropertyAll(c.panel),
         surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
@@ -139,8 +164,8 @@ ThemeData buildHdsTheme(Brightness brightness) {
         textStyle: const TextStyle(
           fontSize: HdsType.body,
           fontWeight: FontWeight.w600,
-          fontFamily: HdsFonts.sans,
-          package: HdsFonts.package,
+          fontFamily: HdsFonts.sansFamily,
+          fontFamilyFallback: HdsFonts.sansFallback,
         ),
       ),
     ),
@@ -165,8 +190,8 @@ ThemeData buildHdsTheme(Brightness brightness) {
         textStyle: const TextStyle(
           fontSize: HdsType.body,
           fontWeight: FontWeight.w500,
-          fontFamily: HdsFonts.sans,
-          package: HdsFonts.package,
+          fontFamily: HdsFonts.sansFamily,
+          fontFamilyFallback: HdsFonts.sansFallback,
         ),
       ),
     ),
@@ -179,8 +204,8 @@ ThemeData buildHdsTheme(Brightness brightness) {
         textStyle: const TextStyle(
           fontSize: HdsType.body,
           fontWeight: FontWeight.w500,
-          fontFamily: HdsFonts.sans,
-          package: HdsFonts.package,
+          fontFamily: HdsFonts.sansFamily,
+          fontFamilyFallback: HdsFonts.sansFallback,
         ),
       ),
     ),
@@ -201,7 +226,12 @@ ThemeData buildHdsTheme(Brightness brightness) {
         shape: WidgetStatePropertyAll(shape),
         side: WidgetStatePropertyAll(BorderSide(color: c.borderStrong)),
         textStyle: const WidgetStatePropertyAll(
-          TextStyle(fontSize: HdsType.body, fontWeight: FontWeight.w500, fontFamily: HdsFonts.sans, package: HdsFonts.package),
+          TextStyle(
+            fontSize: HdsType.body,
+            fontWeight: FontWeight.w500,
+            fontFamily: HdsFonts.sansFamily,
+            fontFamilyFallback: HdsFonts.sansFallback,
+          ),
         ),
         backgroundColor: WidgetStateProperty.resolveWith((Set<WidgetState> s) => s.contains(WidgetState.selected) ? c.accentSoft : c.panel),
         foregroundColor: WidgetStateProperty.resolveWith((Set<WidgetState> s) => s.contains(WidgetState.selected) ? c.accent : onSurface),
@@ -235,7 +265,12 @@ ThemeData buildHdsTheme(Brightness brightness) {
       selectedColor: c.accentSoft,
       side: BorderSide(color: c.border),
       shape: shape,
-      labelStyle: TextStyle(fontSize: HdsType.small, color: onSurface, fontFamily: HdsFonts.sans, package: HdsFonts.package),
+      labelStyle: TextStyle(
+        fontSize: HdsType.small,
+        color: onSurface,
+        fontFamily: HdsFonts.sansFamily,
+        fontFamilyFallback: HdsFonts.sansFallback,
+      ),
       padding: const EdgeInsets.symmetric(horizontal: 4),
       labelPadding: const EdgeInsets.symmetric(horizontal: 4),
     ),
@@ -249,8 +284,18 @@ ThemeData buildHdsTheme(Brightness brightness) {
       selectedColor: onSurface,
       selectedTileColor: c.selection,
       shape: shape,
-      titleTextStyle: TextStyle(fontSize: HdsType.body, color: onSurface, fontFamily: HdsFonts.sans, package: HdsFonts.package),
-      subtitleTextStyle: TextStyle(fontSize: HdsType.small, color: c.textMuted, fontFamily: HdsFonts.sans, package: HdsFonts.package),
+      titleTextStyle: TextStyle(
+        fontSize: HdsType.body,
+        color: onSurface,
+        fontFamily: HdsFonts.sansFamily,
+        fontFamilyFallback: HdsFonts.sansFallback,
+      ),
+      subtitleTextStyle: TextStyle(
+        fontSize: HdsType.small,
+        color: c.textMuted,
+        fontFamily: HdsFonts.sansFamily,
+        fontFamilyFallback: HdsFonts.sansFallback,
+      ),
     ),
     tabBarTheme: TabBarThemeData(
       labelColor: onSurface,
@@ -260,14 +305,14 @@ ThemeData buildHdsTheme(Brightness brightness) {
       labelStyle: const TextStyle(
         fontSize: HdsType.body,
         fontWeight: FontWeight.w600,
-        fontFamily: HdsFonts.sans,
-        package: HdsFonts.package,
+        fontFamily: HdsFonts.sansFamily,
+        fontFamilyFallback: HdsFonts.sansFallback,
       ),
       unselectedLabelStyle: const TextStyle(
         fontSize: HdsType.body,
         fontWeight: FontWeight.w500,
-        fontFamily: HdsFonts.sans,
-        package: HdsFonts.package,
+        fontFamily: HdsFonts.sansFamily,
+        fontFamilyFallback: HdsFonts.sansFallback,
       ),
       indicatorSize: TabBarIndicatorSize.label,
     ),
@@ -290,8 +335,8 @@ ThemeData buildHdsTheme(Brightness brightness) {
         fontSize: HdsType.headline,
         fontWeight: FontWeight.w600,
         color: onSurface,
-        fontFamily: HdsFonts.sans,
-        package: HdsFonts.package,
+        fontFamily: HdsFonts.sansFamily,
+        fontFamilyFallback: HdsFonts.sansFallback,
       ),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(HdsRadius.lg),
@@ -304,7 +349,12 @@ ThemeData buildHdsTheme(Brightness brightness) {
       elevation: 6,
       shadowColor: Colors.black.withValues(alpha: 0.4),
       menuPadding: const EdgeInsets.symmetric(vertical: 4),
-      textStyle: TextStyle(fontSize: HdsType.body, color: onSurface, fontFamily: HdsFonts.sans, package: HdsFonts.package),
+      textStyle: TextStyle(
+        fontSize: HdsType.body,
+        color: onSurface,
+        fontFamily: HdsFonts.sansFamily,
+        fontFamilyFallback: HdsFonts.sansFallback,
+      ),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(HdsRadius.md),
         side: BorderSide(color: c.border),
@@ -326,7 +376,9 @@ ThemeData buildHdsTheme(Brightness brightness) {
         visualDensity: VisualDensity.standard,
         minimumSize: const WidgetStatePropertyAll(Size(180, 30)),
         padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 12)),
-        textStyle: const WidgetStatePropertyAll(TextStyle(fontSize: HdsType.body, fontFamily: HdsFonts.sans, package: HdsFonts.package)),
+        textStyle: const WidgetStatePropertyAll(
+          TextStyle(fontSize: HdsType.body, fontFamily: HdsFonts.sansFamily, fontFamilyFallback: HdsFonts.sansFallback),
+        ),
         shape: WidgetStatePropertyAll(shape),
       ),
     ),
@@ -343,7 +395,12 @@ ThemeData buildHdsTheme(Brightness brightness) {
     badgeTheme: BadgeThemeData(
       backgroundColor: c.accent,
       textColor: c.onAccent,
-      textStyle: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600, fontFamily: HdsFonts.sans, package: HdsFonts.package),
+      textStyle: const TextStyle(
+        fontSize: 10,
+        fontWeight: FontWeight.w600,
+        fontFamily: HdsFonts.sansFamily,
+        fontFamilyFallback: HdsFonts.sansFallback,
+      ),
     ),
     navigationBarTheme: NavigationBarThemeData(
       backgroundColor: c.panel,
@@ -355,7 +412,12 @@ ThemeData buildHdsTheme(Brightness brightness) {
       width: 460,
       elevation: 8,
       backgroundColor: dark ? const Color(0xFF262A31) : const Color(0xFF1F2937),
-      contentTextStyle: const TextStyle(color: Colors.white, fontSize: HdsType.body, fontFamily: HdsFonts.sans, package: HdsFonts.package),
+      contentTextStyle: const TextStyle(
+        color: Colors.white,
+        fontSize: HdsType.body,
+        fontFamily: HdsFonts.sansFamily,
+        fontFamilyFallback: HdsFonts.sansFallback,
+      ),
       actionTextColor: dark ? c.accent : const Color(0xFF93C5FD),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(HdsRadius.md)),
     ),

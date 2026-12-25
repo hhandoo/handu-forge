@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
-/// Loads the bundled Inter and JetBrains Mono fonts, and the Material icon
+/// Loads the bundled IBM Plex Sans and Mono fonts, and the Material icon
 /// font from the Flutter SDK, so golden images show real text and icons
 /// instead of the test font's boxes.
 ///
@@ -22,12 +22,12 @@ Future<void> loadGoldenFonts(String fontsDir) async {
   }
 
   await family(
-    <String>['Inter', 'packages/design_system/Inter'],
-    <String>['Inter-Regular', 'Inter-Medium', 'Inter-SemiBold', 'Inter-Bold'],
+    <String>['packages/design_system/IBM Plex Sans'],
+    <String>['IBMPlexSans-Regular', 'IBMPlexSans-Italic', 'IBMPlexSans-Medium', 'IBMPlexSans-SemiBold', 'IBMPlexSans-Bold'],
   );
   await family(
-    <String>['JetBrains Mono', 'packages/design_system/JetBrains Mono'],
-    <String>['JetBrainsMono-Regular', 'JetBrainsMono-Medium', 'JetBrainsMono-Bold'],
+    <String>['packages/design_system/IBM Plex Mono'],
+    <String>['IBMPlexMono-Regular', 'IBMPlexMono-Medium', 'IBMPlexMono-SemiBold', 'IBMPlexMono-Bold'],
   );
 
   // flutter_tester lives in <sdk>/bin/cache/artifacts/engine/<platform>/.

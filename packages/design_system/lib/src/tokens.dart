@@ -53,21 +53,59 @@ abstract final class HdsType {
 /// inside the application: nothing is downloaded at runtime.
 abstract final class HdsFonts {
   /// Interface text.
-  static const String sans = 'Inter';
+  static const String sans = 'IBM Plex Sans';
 
   /// Code, SQL and data cells.
-  static const String mono = 'JetBrains Mono';
+  static const String mono = 'IBM Plex Mono';
 
   /// The package that declares the fonts.
   static const String package = 'design_system';
 
-  /// Registers the font licences with Flutter's licence page.
+  /// The families as Flutter resolves them. Styles use these instead of
+  /// `package:`, because Flutter puts the package's name before every fallback
+  /// family too, and a system font never has that name.
+  static const String sansFamily = 'packages/$package/$sans';
+  static const String monoFamily = 'packages/$package/$mono';
+
+  /// System fonts (Windows, macOS, Linux) for characters Plex does not have:
+  /// parts of Greek, Cyrillic and Vietnamese, CJK, symbols such as ⌘, emoji.
+  static const List<String> sansFallback = <String>['Segoe UI', '.AppleSystemUIFont', 'Noto Sans', 'DejaVu Sans', 'Noto Color Emoji'];
+  static const List<String> monoFallback = <String>[
+    'Cascadia Mono',
+    'Consolas',
+    'Menlo',
+    'Noto Sans Mono',
+    'DejaVu Sans Mono',
+    'Noto Color Emoji',
+  ];
+
+  /// A style in the interface font. Unset values are inherited.
+  static TextStyle sansStyle({double? size, FontWeight? weight, Color? color, double? height}) => TextStyle(
+    fontFamily: sansFamily,
+    fontFamilyFallback: sansFallback,
+    fontSize: size,
+    fontWeight: weight,
+    color: color,
+    height: height,
+    letterSpacing: 0,
+  );
+
+  /// A style in the code font. Unset values are inherited.
+  static TextStyle monoStyle({double? size, FontWeight? weight, Color? color, double? height}) => TextStyle(
+    fontFamily: monoFamily,
+    fontFamilyFallback: monoFallback,
+    fontSize: size,
+    fontWeight: weight,
+    color: color,
+    height: height,
+    letterSpacing: 0,
+  );
+
+  /// Registers the fonts' licence with Flutter's licence page.
   static void registerLicenses() {
     LicenseRegistry.addLicense(() async* {
-      for (final (font, file) in <(String, String)>[('Inter', 'Inter-OFL.txt'), ('JetBrains Mono', 'JetBrainsMono-OFL.txt')]) {
-        final text = await rootBundle.loadString('packages/$package/fonts/$file');
-        yield LicenseEntryWithLineBreaks(<String>[font], text);
-      }
+      final text = await rootBundle.loadString('packages/$package/fonts/IBMPlex-OFL.txt');
+      yield LicenseEntryWithLineBreaks(const <String>[sans, mono], text);
     });
   }
 }
@@ -105,18 +143,6 @@ abstract final class HdsElevation {
     ),
   ];
 }
-
-/// Monospace stack used for code, SQL and data cells: the bundled font
-/// first, then common system monospace fonts.
-const List<String> hdsMonospaceFallback = <String>[
-  'Cascadia Mono',
-  'SF Mono',
-  'Menlo',
-  'Consolas',
-  'DejaVu Sans Mono',
-  'Liberation Mono',
-  'monospace',
-];
 
 /// Semantic colours not covered by [ColorScheme].
 @immutable
@@ -476,11 +502,5 @@ class HdsColors extends ThemeExtension<HdsColors> {
 extension HdsThemeContext on BuildContext {
   HdsColors get hds => Theme.of(this).extension<HdsColors>() ?? HdsColors.dark;
   TextTheme get text => Theme.of(this).textTheme;
-  TextStyle get mono => Theme.of(this).textTheme.bodySmall!.copyWith(
-    fontFamily: HdsFonts.mono,
-    package: HdsFonts.package,
-    fontFamilyFallback: hdsMonospaceFallback,
-    fontSize: 12.5,
-    height: 1.35,
-  );
+  TextStyle get mono => Theme.of(this).textTheme.bodySmall!.merge(HdsFonts.monoStyle(size: 12.5, height: 1.35));
 }

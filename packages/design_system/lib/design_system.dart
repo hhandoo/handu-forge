@@ -1,7 +1,7 @@
 /// handuFORGE design system.
 ///
 /// Dense, desktop-first styling for an enterprise workbench: the bundled
-/// Inter and JetBrains Mono typefaces, dark chrome around light (or dark)
+/// IBM Plex Sans and Mono typefaces, dark chrome around light (or dark)
 /// work surfaces, flat panels separated by hairline borders, 4 px corners,
 /// one accent colour with semantic tones, and short functional motion that
 /// respects reduced-motion settings. See ADR-0018.
