@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app/app_controller.dart' show describeError, describeTime;
+import '../app/save_problem.dart';
 import '../app/scope.dart';
 import '../connections/connection_dialogs.dart';
 import '../engine/engine.dart';
@@ -64,7 +65,14 @@ class _ModelerPageState extends State<ModelerPage> {
         if (ctl.model == null) {
           return _ModelList(controller: ctl);
         }
-        return _ModelEditorView(controller: ctl);
+        // Edits made while the engine changes the project have nowhere to go.
+        return AbsorbPointer(
+          absorbing: ctl.locked,
+          child: ExcludeFocus(
+            excluding: ctl.locked,
+            child: _ModelEditorView(controller: ctl),
+          ),
+        );
       },
     );
   }
@@ -403,7 +411,15 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
         children: <Widget>[
           _toolbar(context, m, matches),
           if (_ctl.busy) const HdsActivityBar(),
-          if (_ctl.saveError != null) _saveProblem(context, m),
+          if (_ctl.saveError case final String error)
+            SaveProblem(
+              kind: 'model',
+              name: m.name,
+              error: error,
+              onRetry: _ctl.saving ? null : () => unawaited(_ctl.flush()),
+              onExport: _ctl.busy ? null : _export,
+              onDiscard: _ctl.busy ? null : () => unawaited(_ctl.discardAndClose()),
+            ),
           Expanded(
             child: ResizableSplit(
               axis: Axis.horizontal,
@@ -467,59 +483,6 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
             ),
           ),
           if (_issuesOpen) _issuesPanel(context),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _discard(ModelDoc m) async {
-    final ok = await confirmAction(
-      context,
-      title: 'Discard the unsaved changes to "${m.name}"?',
-      message: 'The model closes. Its file keeps what was saved last.',
-      confirm: 'Discard',
-      destructive: true,
-    );
-    if (ok) {
-      await _ctl.discardAndClose();
-    }
-  }
-
-  /// Why the model is not saved, and what can be done with the edits. The
-  /// model stays open and can still be edited.
-  Widget _saveProblem(BuildContext context, ModelDoc m) {
-    final c = context.hds;
-    return Container(
-      key: const ValueKey<String>('model-save-problem'),
-      decoration: BoxDecoration(
-        color: c.panel,
-        border: Border(bottom: BorderSide(color: c.border)),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.sm),
-      child: Row(
-        children: <Widget>[
-          Icon(Icons.error_outline, size: HdsSize.iconMd, color: c.danger),
-          const SizedBox(width: HdsSpace.md),
-          Expanded(
-            child: Text(
-              'This model is not saved: ${_ctl.saveError}. Your changes are still here.',
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          const SizedBox(width: HdsSpace.md),
-          TextButton(
-            key: const ValueKey<String>('model-save-discard'),
-            onPressed: _ctl.busy ? null : () => _discard(m),
-            child: const Text('Discard…'),
-          ),
-          TextButton(onPressed: _ctl.busy ? null : _export, child: const Text('Export…')),
-          const SizedBox(width: HdsSpace.sm),
-          FilledButton(
-            key: const ValueKey<String>('model-save-retry'),
-            onPressed: _ctl.saving ? null : () => unawaited(_ctl.flush()),
-            child: const Text('Retry'),
-          ),
         ],
       ),
     );

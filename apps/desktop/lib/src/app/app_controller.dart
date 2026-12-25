@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine.dart';
+import 'document_saver.dart';
 import 'layout_prefs.dart';
 import 'notifications.dart';
 import 'startup_trace.dart';
@@ -314,31 +315,77 @@ class AppController extends ChangeNotifier {
 
   final List<Future<void> Function()> _beforeProjectChange = <Future<void> Function()>[];
 
+  /// How often documents that are edited again and again are saved before a
+  /// project change is called off.
+  static const int _maxSaveRounds = 10;
+
+  ProjectChange? _change;
+
+  /// Whether the engine is closing, opening or copying a project. What is
+  /// written now could land in either project, so nothing may be.
+  bool get changingProject => _changing;
+  bool _changing = false;
+
   /// Register work that must finish before the open project is closed,
   /// replaced or copied, such as saving unsaved edits into it. A handler
-  /// throws [ProjectChangeCancelled] to keep the project as it is.
+  /// throws [ProjectChangeCancelled] to keep the project as it is. One that
+  /// flushes a [DocumentSaver] runs again when the document was edited since;
+  /// any other must itself keep its work from changing.
   void addBeforeProjectChange(Future<void> Function() handler) => _beforeProjectChange.add(handler);
 
   void removeBeforeProjectChange(Future<void> Function() handler) => _beforeProjectChange.remove(handler);
 
   /// Failures are reported by the handlers themselves; they never block
-  /// the project change. Only [ProjectChangeCancelled] stops it.
-  Future<void> _flushProject() async {
-    for (final h in List<Future<void> Function()>.of(_beforeProjectChange)) {
-      try {
-        await h();
-      } on ProjectChangeCancelled {
-        rethrow;
-      } catch (e) {
-        notify(describeError(e), isError: true);
+  /// the project change. Only [ProjectChangeCancelled] stops it, and edits
+  /// that do not come to an end.
+  Future<void> _flushProject(ProjectChange change) async {
+    var handlers = List<Future<void> Function()>.of(_beforeProjectChange);
+    for (var round = 0; round < _maxSaveRounds; round++) {
+      for (final h in handlers) {
+        try {
+          await change.run(h);
+        } on ProjectChangeCancelled {
+          rethrow;
+        } catch (e) {
+          notify(describeError(e), isError: true);
+        }
       }
+      // One page could be edited while another was saving.
+      await commitFocusedField();
+      handlers = change.unsaved.toList();
+      if (handlers.isEmpty) {
+        return;
+      }
+    }
+    notify('The project stays open: something in it is still being changed. Try again in a moment.', isError: true);
+    throw const ProjectChangeCancelled();
+  }
+
+  /// Saves what is open, then lets [swap] change the engine's project; it
+  /// returns the one that is open afterwards. One change runs at a time.
+  Future<void> _changeProject(Future<ProjectSummary?> Function() swap) async {
+    while (_change != null) {
+      await _change!.over;
+    }
+    final change = _change = ProjectChange();
+    try {
+      await _flushProject(change);
+      change.hold();
+      _changing = true;
+      notifyListeners();
+      project = await swap();
+    } finally {
+      _change = null;
+      _changing = false;
+      // The documents of the old project close before anything is saved again.
+      notifyListeners();
+      change.end();
     }
   }
 
   Future<bool> createProject(String parentDir, String name) async {
     return _guard(() async {
-      await _flushProject();
-      project = await engine.createProject(parentDir, name);
+      await _changeProject(() => engine.createProject(parentDir, name));
       notify('Created project "${project!.name}"');
       await _refreshRecent();
     });
@@ -346,8 +393,7 @@ class AppController extends ChangeNotifier {
 
   Future<bool> openProject(String path) async {
     return _guard(() async {
-      await _flushProject();
-      project = await engine.openProject(path);
+      await _changeProject(() => engine.openProject(path));
       if (project!.migrationNote.isNotEmpty) {
         notify(project!.migrationNote);
       }
@@ -356,11 +402,12 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> closeProject() async {
-    await _guard(() async {
-      await _flushProject();
-      await engine.closeProject();
-      project = null;
-    });
+    await _guard(
+      () => _changeProject(() async {
+        await engine.closeProject();
+        return null;
+      }),
+    );
   }
 
   Future<void> renameProject(String name) async {
@@ -392,8 +439,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> saveProjectAs(String dest) async {
     await _guard(() async {
-      await _flushProject();
-      project = await engine.saveProjectAs(dest);
+      await _changeProject(() => engine.saveProjectAs(dest));
       notify('Project saved as ${project!.path}');
       await _refreshRecent();
     });

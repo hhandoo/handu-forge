@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../app/app_controller.dart';
+import '../app/document_saver.dart';
 import '../engine/engine.dart';
 import 'alignment.dart';
 import 'model_canvas.dart' show CardMetrics;
@@ -15,7 +16,8 @@ import 'model_doc.dart';
 /// save into the open project ([autosaveDelay]); the project is also saved
 /// before it is closed or switched, so edits are not lost. A model that
 /// cannot be saved stays open, and the project with it, until a save works or
-/// the edits are given up ([discardAndClose]).
+/// the edits are given up ([discardAndClose]). While the engine changes the
+/// project the model cannot be edited ([locked]).
 class ModelerController extends ChangeNotifier {
   ModelerController(
     this.engine,
@@ -43,17 +45,21 @@ class ModelerController extends ChangeNotifier {
   final Set<String> selectedEntities = <String>{};
   String? selectedRelationship;
   List<ModelIssueDto> issues = <ModelIssueDto>[];
-  bool saving = false;
   bool busy = false;
-  String? saveError;
 
   final List<String> _undo = <String>[];
   final List<String> _redo = <String>[];
-  String? _savedJson;
-
-  /// The save in progress. Saves never overlap: an older one that ended last
-  /// would put old content into the file.
-  Future<bool>? _running;
+  late final DocumentSaver _saver = DocumentSaver(
+    delay: autosaveDelay,
+    current: () => hasProject ? model?.toJson() : null,
+    write: engine.saveModel,
+    onError: (String why) {
+      if (!_disposed) {
+        app.notify('Could not save the data model: $why', isError: true);
+      }
+    },
+    changed: _notify,
+  );
   String? _dragStart;
   Map<String, Offset> _dragOrigin = <String, Offset>{};
   Offset _dragTotal = Offset.zero;
@@ -63,7 +69,6 @@ class ModelerController extends ChangeNotifier {
   /// Alignment guides to draw while tables are being dragged.
   List<AlignmentGuide> guides = const <AlignmentGuide>[];
   String? _projectPath;
-  Timer? _saveTimer;
   Timer? _validateTimer;
   int _validateSeq = 0;
   bool _disposed = false;
@@ -71,7 +76,14 @@ class ModelerController extends ChangeNotifier {
   bool get hasProject => app.project != null;
   bool get canUndo => _undo.isNotEmpty;
   bool get canRedo => _redo.isNotEmpty;
-  bool get dirty => model != null && model!.toJson() != _savedJson;
+  bool get dirty => _saver.dirty;
+  bool get saving => _saver.saving;
+
+  /// Why the open model is not saved, after a save that failed.
+  String? get saveError => _saver.error;
+
+  /// Whether edits are refused because the engine is changing the project.
+  bool get locked => app.changingProject;
   int get errorCount => issues.where((ModelIssueDto i) => i.severity == 'error').length;
   int get warningCount => issues.length - errorCount;
 
@@ -98,7 +110,6 @@ class ModelerController extends ChangeNotifier {
   }
 
   void _reset() {
-    _saveTimer?.cancel();
     _validateTimer?.cancel();
     model = null;
     selectedEntities.clear();
@@ -106,12 +117,12 @@ class ModelerController extends ChangeNotifier {
     issues = <ModelIssueDto>[];
     _undo.clear();
     _redo.clear();
-    _savedJson = null;
     _dragStart = null;
-    saveError = null;
+    _saver.opened(null);
   }
 
   Future<void> _beforeProjectChange() async {
+    endDrag();
     if (!await flush()) {
       // What can be done about it is on the modeler's page.
       app
@@ -132,8 +143,12 @@ class ModelerController extends ChangeNotifier {
     }
     loadingList = true;
     _notify();
+    final project = _projectPath;
     try {
-      models = await engine.listModels();
+      final found = await engine.listModels();
+      if (project == _projectPath) {
+        models = found;
+      }
     } catch (e) {
       app.notify('Could not list data models: ${describeError(e)}', isError: true);
     } finally {
@@ -144,34 +159,43 @@ class ModelerController extends ChangeNotifier {
   }
 
   Future<bool> create(String name, String dialect) => _run(() async {
-    await _saveOpenModel();
-    await _openInstead(await engine.createModel(name, dialect));
+    await _openInstead(() => engine.createModel(name, dialect));
     await refresh();
   });
 
-  Future<bool> open(String id) => _run(() async {
-    await _saveOpenModel();
-    await _openInstead(await engine.loadModel(id));
-  });
+  Future<bool> open(String id) => _run(() => _openInstead(() => engine.loadModel(id)));
 
   /// Another model may only take the place of a saved one.
   Future<void> _saveOpenModel() async {
+    final project = _projectPath;
     if (!await flush()) {
       throw Exception('"${model?.name}" is not saved, so it stays open.');
     }
+    _checkProject(project);
   }
 
-  Future<void> _openInstead(String json) async {
-    final doc = ModelDoc.fromJson(json);
+  /// What was asked for in one project must not happen in the next.
+  void _checkProject(String? project) {
+    if (locked || project != _projectPath) {
+      throw Exception('The project changed meanwhile, so the data model was left as it was.');
+    }
+  }
+
+  /// Show the model [read] returns in place of the open one.
+  Future<void> _openInstead(Future<String> Function() read) async {
+    final project = _projectPath;
+    await _saveOpenModel();
+    final doc = ModelDoc.fromJson(await read());
     // The open model could still be edited while the engine worked.
     await _saveOpenModel();
+    _checkProject(project);
     _open(doc);
   }
 
   void _open(ModelDoc doc) {
     _reset();
     model = doc;
-    _savedJson = doc.toJson();
+    _saver.opened(doc.toJson());
     _notify();
     _scheduleValidate(immediate: true);
   }
@@ -187,7 +211,7 @@ class ModelerController extends ChangeNotifier {
   /// Give up the unsaved edits and return to the model list; callers confirm
   /// first. The file keeps what was saved last.
   Future<void> discardAndClose() async {
-    await _saveEnded();
+    await _saver.exclusive(() async => _reset());
     await _close();
   }
 
@@ -200,23 +224,18 @@ class ModelerController extends ChangeNotifier {
   /// Move the model's file into the project's history (it can be restored
   /// from there); callers confirm first.
   Future<bool> delete(String id) => _run(() async {
-    final open = model?.id == id;
-    if (open) {
-      // A save that ends after the deletion would bring the file back.
-      _saveTimer?.cancel();
-      await _saveEnded();
+    final project = _projectPath;
+    // The copy in the history is the file, so it must hold the last edits.
+    if (!await flush() && model?.id == id) {
+      throw Exception('"${model?.name}" is not saved, so it was not deleted: the copy in the history would lack your changes.');
     }
-    try {
+    await _saver.exclusive(() async {
+      _checkProject(project);
       await engine.deleteModel(id);
-    } catch (_) {
-      if (open && dirty) {
-        _scheduleSave();
+      if (model?.id == id) {
+        _reset();
       }
-      rethrow;
-    }
-    if (model?.id == id) {
-      _reset();
-    }
+    });
     app.notify('Data model deleted. A copy was kept in the project history.');
     await refresh();
   });
@@ -224,9 +243,8 @@ class ModelerController extends ChangeNotifier {
   /// Copy the model file at [path] into the project and open it. The engine
   /// checks the file before it writes, so a refused one leaves nothing behind.
   Future<bool> importFile(String path) => _run(() async {
-    await _saveOpenModel();
     // The stored model itself, not its id; its id may differ from the file's.
-    await _openInstead(await engine.importModelFile(path));
+    await _openInstead(() => engine.importModelFile(path));
     await refresh();
   });
 
@@ -242,9 +260,7 @@ class ModelerController extends ChangeNotifier {
   Future<ReverseResultDto?> reverseEngineer(String connectionId, String database, String? schema, String name) async {
     ReverseResultDto? result;
     final ok = await _run(() async {
-      await _saveOpenModel();
-      result = await engine.reverseEngineerModel(connectionId, database, schema, name);
-      await _openInstead(result!.modelJson);
+      await _openInstead(() async => (result = await engine.reverseEngineerModel(connectionId, database, schema, name)).modelJson);
       await refresh();
     });
     return ok ? result : null;
@@ -255,7 +271,9 @@ class ModelerController extends ChangeNotifier {
   Future<bool> saveVersion(String label) => _run(() async {
     final m = model;
     if (m != null) {
+      final project = _projectPath;
       await flush();
+      _checkProject(project);
       await engine.saveModelVersion(m.toJson(), label);
       app.notify('Saved version "$label"');
     }
@@ -289,7 +307,7 @@ class ModelerController extends ChangeNotifier {
   /// same value twice (on Enter, then on losing focus) needs one undo.
   void edit(void Function(ModelDoc m) change) {
     final m = model;
-    if (m == null) {
+    if (m == null || locked) {
       return;
     }
     final before = m.toJson();
@@ -311,7 +329,8 @@ class ModelerController extends ChangeNotifier {
 
   void _replace(ModelDoc doc) {
     final m = model;
-    if (m == null) {
+    // The engine worked on a copy; the model may be closed by now.
+    if (m == null || m.id != doc.id || locked) {
       return;
     }
     _pushUndo(m.toJson());
@@ -322,13 +341,13 @@ class ModelerController extends ChangeNotifier {
 
   void _changed() {
     _notify();
-    _scheduleSave();
+    _saver.schedule();
     _scheduleValidate();
   }
 
   void undo() {
     final m = model;
-    if (m == null || _undo.isEmpty) {
+    if (m == null || _undo.isEmpty || locked) {
       return;
     }
     _redo.add(m.toJson());
@@ -339,7 +358,7 @@ class ModelerController extends ChangeNotifier {
 
   void redo() {
     final m = model;
-    if (m == null || _redo.isEmpty) {
+    if (m == null || _redo.isEmpty || locked) {
       return;
     }
     _undo.add(m.toJson());
@@ -403,7 +422,7 @@ class ModelerController extends ChangeNotifier {
 
   void beginDrag(String entityId) {
     final m = model;
-    if (m == null) {
+    if (m == null || locked) {
       return;
     }
     if (!selectedEntities.contains(entityId)) {
@@ -705,64 +724,9 @@ class ModelerController extends ChangeNotifier {
 
   // ---- persistence ----------------------------------------------------------------
 
-  void _scheduleSave() {
-    _saveTimer?.cancel();
-    _saveTimer = Timer(autosaveDelay, () => unawaited(flush()));
-  }
-
   /// Save now until nothing is unsaved, edits made during a save included.
   /// False when a save failed. Never throws.
-  Future<bool> flush() async {
-    _saveTimer?.cancel();
-    while (true) {
-      final running = _running;
-      if (running != null) {
-        await running;
-      } else if (!hasProject || !dirty) {
-        if (saveError != null) {
-          // Undone back to what the file holds.
-          saveError = null;
-          _notify();
-        }
-        return true;
-      } else if (!await _startSave()) {
-        return false;
-      }
-    }
-  }
-
-  Future<void> _saveEnded() async {
-    while (_running != null) {
-      await _running;
-    }
-  }
-
-  Future<bool> _startSave() => _running = _save().whenComplete(() => _running = null);
-
-  Future<bool> _save() async {
-    final m = model!;
-    final json = m.toJson();
-    saving = true;
-    _notify();
-    try {
-      await engine.saveModel(json);
-      if (model?.id == m.id) {
-        _savedJson = json;
-        saveError = null;
-      }
-      return true;
-    } catch (e) {
-      final msg = describeError(e);
-      if (saveError != msg) {
-        app.notify('Could not save the data model: $msg', isError: true);
-      }
-      saveError = msg;
-      return false;
-    } finally {
-      saving = false;
-      _notify();
-    }
-  }
+  Future<bool> flush() => _saver.flush();
 
   void _scheduleValidate({bool immediate = false}) {
     _validateTimer?.cancel();
@@ -807,14 +771,9 @@ class ModelerController extends ChangeNotifier {
     _disposed = true;
     app.removeBeforeProjectChange(_beforeProjectChange);
     app.removeListener(_onApp);
-    _saveTimer?.cancel();
     _validateTimer?.cancel();
-    if (dirty && hasProject) {
-      // Best effort: the engine call does not touch this controller.
-      final json = model!.toJson();
-      final last = _running == null ? engine.saveModel(json) : _running!.then((_) => engine.saveModel(json));
-      unawaited(last.catchError((Object _) {}));
-    }
+    // Best effort: what a save calls back does nothing after this.
+    unawaited(_saver.flush());
     super.dispose();
   }
 }

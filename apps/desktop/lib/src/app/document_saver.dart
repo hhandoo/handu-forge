@@ -38,12 +38,18 @@ class DocumentSaver {
 
   /// While set, no save starts; see [exclusive].
   Future<void>? _held;
+
+  /// The last project change this was flushed for.
+  ProjectChange? _change;
   int _document = 0;
 
   bool get dirty {
     final text = current();
     return text != null && text != _saved;
   }
+
+  /// Whether nothing is unsaved and nothing is being written.
+  bool get _settled => !dirty && _running == null && _held == null;
 
   /// Another document is open, whose file holds [text]; null when none is.
   void opened(String? text) {
@@ -64,10 +70,14 @@ class DocumentSaver {
 
   /// Save now until nothing is unsaved, edits made during a save included.
   /// False when a save failed. Never throws.
+  ///
+  /// While the engine changes the project this waits: the text would go into
+  /// whichever project is open by then.
   Future<bool> flush() async {
     _timer?.cancel();
+    ProjectChange._join(this);
     while (true) {
-      final Future<void>? busy = _held ?? _running;
+      final Future<void>? busy = _held ?? _change?._hold ?? _running;
       if (busy != null) {
         await busy;
         continue;
@@ -128,6 +138,47 @@ class DocumentSaver {
     } finally {
       _held = null;
       done.complete();
+    }
+  }
+}
+
+/// One change of the open project, as the documents in it see it.
+///
+/// The handlers of `AppController.addBeforeProjectChange` run in a zone that
+/// carries the change. Each [DocumentSaver] they flush takes part in it by
+/// that alone: its handler runs again when the document was edited since, and
+/// it writes nothing from [hold] to [end].
+class ProjectChange {
+  final Map<DocumentSaver, Set<Future<void> Function()>> _savers = <DocumentSaver, Set<Future<void> Function()>>{};
+  final Completer<void> _over = Completer<void>();
+  bool _holding = false;
+
+  /// Completes when the change is done, called off or failed.
+  Future<void> get over => _over.future;
+
+  Future<void>? get _hold => _holding && !_over.isCompleted ? _over.future : null;
+
+  Future<void> run(Future<void> Function() handler) =>
+      runZoned(handler, zoneValues: <Object?, Object?>{ProjectChange: (change: this, handler: handler)});
+
+  /// The handlers whose documents were edited after they had saved them.
+  Set<Future<void> Function()> get unsaved => <Future<void> Function()>{
+    for (final MapEntry(key: saver, value: handlers) in _savers.entries)
+      if (!saver._settled) ...handlers,
+  };
+
+  /// The engine changes the project from here on.
+  void hold() => _holding = true;
+
+  /// The documents of the old project are closed, or it stays open after all.
+  void end() => _over.complete();
+
+  static void _join(DocumentSaver saver) {
+    if (Zone.current[ProjectChange] case (:final ProjectChange change, :final Future<void> Function() handler)
+        // A timer started by a handler still carries the change later on.
+        when !change._over.isCompleted) {
+      (change._savers[saver] ??= <Future<void> Function()>{}).add(handler);
+      saver._change = change;
     }
   }
 }

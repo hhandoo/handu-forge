@@ -33,6 +33,34 @@ class _TroubledEngine extends FakeEngine {
   /// The saves that wait, in the order they came, when [hold] is set.
   bool hold = false;
   final List<Completer<void>> held = <Completer<void>>[];
+  Completer<void>? loadGate;
+
+  /// Holds the answer to opening a project, which is open by then.
+  Completer<void>? openGate;
+
+  /// The project each save went into, with the model.
+  final List<(String, String)> savedIn = <(String, String)>[];
+
+  /// What the file held when it was deleted: the copy in the history.
+  String? deleted;
+
+  @override
+  Future<String> loadModel(String id) async {
+    final json = await super.loadModel(id);
+    await loadGate?.future;
+    return json;
+  }
+
+  @override
+  Future<ProjectSummary> openProject(String path) async {
+    if (path.startsWith('/nowhere')) {
+      await openGate?.future;
+      throw Exception('there is no project at $path');
+    }
+    final p = await super.openProject(path);
+    await openGate?.future;
+    return p;
+  }
 
   @override
   Future<void> saveModel(String modelJson) async {
@@ -44,11 +72,18 @@ class _TroubledEngine extends FakeEngine {
       held.add(gate);
       await gate.future;
     }
+    savedIn.add((project!.path, modelJson));
     await super.saveModel(modelJson);
   }
 
   @override
-  Future<void> deleteModel(String id) async => refuse ? throw Exception('the folder is read-only') : super.deleteModel(id);
+  Future<void> deleteModel(String id) async {
+    if (refuse) {
+      throw Exception('the folder is read-only');
+    }
+    deleted = modelFiles[id];
+    await super.deleteModel(id);
+  }
 
   @override
   Future<List<ModelVersionDto>> listModelVersions(String id) async =>
@@ -1029,6 +1064,124 @@ void main() {
     await settleTimers(tester);
     expect(engine.modelFiles, isEmpty);
     expect(ctl.model, isNull);
+  });
+
+  testWidgets('deleting the open model keeps its last edits in the history, or does not happen', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpModeler(tester, engine);
+    engine.modelFiles['m1'] = shopJson();
+    final ctl = scope.modeler;
+    await ctl.open('m1');
+    engine.saveFailure = 'the disk is full';
+    ctl.edit((ModelDoc m) => m.name = 'Last');
+    expect(await ctl.delete('m1'), isFalse, reason: 'the copy in the history would lack the edits');
+    expect(engine.modelFiles.keys, <String>['m1']);
+    expect(ctl.model?.name, 'Last');
+
+    engine.saveFailure = null;
+    expect(await ctl.delete('m1'), isTrue);
+    expect(ModelDoc.fromJson(engine.deleted!).name, 'Last');
+    await settleTimers(tester);
+    expect(engine.modelFiles, isEmpty);
+    expect(ctl.model, isNull);
+  });
+
+  testWidgets('what is edited while another page saves for a project change is saved too', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpModeler(tester, engine);
+    engine.modelFiles['m1'] = shopJson();
+    final ctl = scope.modeler;
+    await ctl.open('m1');
+    final other = Completer<void>();
+    scope.app.addBeforeProjectChange(() => other.future);
+    final closing = scope.app.closeProject();
+    await tester.pump();
+    ctl.edit((ModelDoc m) => m.name = 'Meanwhile');
+    other.complete();
+    await closing;
+    await settleTimers(tester);
+    expect(scope.app.project, isNull);
+    expect(ModelDoc.fromJson(engine.modelFiles['m1']!).name, 'Meanwhile');
+  });
+
+  testWidgets('a model cannot be edited while the engine opens another project, and never goes into it', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpModeler(tester, engine);
+    final first = scope.app.project!.path;
+    engine.modelFiles['m1'] = shopJson();
+    final ctl = scope.modeler;
+    await ctl.open('m1');
+    ctl.edit((ModelDoc m) => m.name = 'Before');
+    await tester.pumpAndSettle();
+    engine.openGate = Completer<void>();
+    final opening = scope.app.openProject('/other/next.hdw');
+    await tester.pump();
+    expect(scope.app.changingProject, isTrue);
+    ctl.edit((ModelDoc m) => m.name = 'Too late');
+    ctl.undo();
+    await tester.tap(find.byTooltip('Add table'), warnIfMissed: false);
+    // The activity bar moves until the project is open.
+    await tester.pump(const Duration(seconds: 1));
+    expect(ctl.model?.name, 'Before');
+    expect(ctl.model?.entities, hasLength(2));
+    engine.openGate!.complete();
+    expect(await opening, isTrue);
+    await settleTimers(tester);
+    expect(ctl.model, isNull);
+    expect(engine.savedIn.map(((String, String) s) => s.$1).toSet(), <String>{first});
+    expect(ModelDoc.fromJson(engine.savedIn.last.$2).name, 'Before');
+  });
+
+  testWidgets('a project that cannot be opened leaves the model open and editable', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpModeler(tester, engine);
+    engine.modelFiles['m1'] = shopJson();
+    final ctl = scope.modeler;
+    await ctl.open('m1');
+    engine.openGate = Completer<void>();
+    final opening = scope.app.openProject('/nowhere/missing.hdw');
+    await tester.pump();
+    expect(ctl.locked, isTrue);
+    engine.openGate!.complete();
+    expect(await opening, isFalse);
+    await tester.pumpAndSettle();
+    expect(ctl.locked, isFalse);
+    await tester.tap(find.byTooltip('Add table'));
+    await settleTimers(tester);
+    expect(ModelDoc.fromJson(engine.modelFiles['m1']!).entities, hasLength(3));
+  });
+
+  testWidgets('a model still being read does not open in the next project', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpModeler(tester, engine);
+    engine.modelFiles['m1'] = shopJson();
+    final ctl = scope.modeler;
+    final gate = engine.loadGate = Completer<void>();
+    final reading = ctl.open('m1');
+    await tester.pump();
+    expect(await scope.app.openProject('/other/next.hdw'), isTrue);
+    gate.complete();
+    expect(await reading, isFalse);
+    await tester.pumpAndSettle();
+    expect(ctl.model, isNull, reason: 'its edits would be written into the wrong project');
+  });
+
+  testWidgets('a deletion asked for in one project does not happen in the next', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpModeler(tester, engine);
+    engine.modelFiles['m1'] = shopJson();
+    final ctl = scope.modeler;
+    await ctl.open('m1');
+    engine.openGate = Completer<void>();
+    final opening = scope.app.openProject('/other/copy.hdw');
+    await tester.pump();
+    final deleting = ctl.delete('m1');
+    await tester.pump();
+    engine.openGate!.complete();
+    await opening;
+    expect(await deleting, isFalse);
+    await tester.pumpAndSettle();
+    expect(engine.modelFiles.keys, <String>['m1']);
   });
 
   testWidgets('versions and suggestions that cannot be read are not shown as "none"', (WidgetTester tester) async {
