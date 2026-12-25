@@ -98,6 +98,7 @@ void main() {
 
     Future<void> pick(Finder dropdown, String item) async {
       await tester.ensureVisible(dropdown);
+      await tester.pumpAndSettle();
       await tester.tap(dropdown);
       await settle();
       await tester.tap(find.text(item).last);
@@ -107,6 +108,7 @@ void main() {
     Future<void> type(Finder commitField, String text) async {
       final input = find.descendant(of: commitField, matching: find.byType(TextField));
       await tester.ensureVisible(input);
+      await tester.pumpAndSettle();
       await tester.tap(input);
       await tester.pump();
       await tester.enterText(input, text);
@@ -222,6 +224,7 @@ void main() {
     await pick(field('s6', 'function', list: 'aggregations', item: 0), 'Count rows');
     await type(field('s6', 'name', list: 'aggregations', item: 0), 'orders');
     await tester.ensureVisible(find.text('Add aggregation'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Add aggregation'));
     await settle();
     await pick(field('s6', 'function', list: 'aggregations', item: 1), 'Sum');
