@@ -73,16 +73,16 @@ Future<void> runExport(
       }
       final replace = await confirmReplace(context, dest);
       if (!replace) {
-        scope.app.notify('Export cancelled. $dest was left unchanged.');
+        scope.app.notify('Export canceled. $dest was left unchanged.');
         return;
       }
       result = await attempt(dest, format, overwrite: true, neutraliseFormulas: neutralise);
     }
     if (result.written) {
-      scope.app.notify('Exported ${result.rows} rows to ${result.path}');
+      scope.app.notify('Exported ${result.rows} ${result.rows == 1 ? 'row' : 'rows'} to ${result.path}');
     }
   } on ExportCancelled {
-    scope.app.notify('Export cancelled. Nothing was written to $dest.');
+    scope.app.notify('Export canceled. Nothing was written to $dest.');
   } catch (e) {
     scope.app.notify('Export failed: ${describeError(e)}', isError: true);
   }
@@ -97,19 +97,12 @@ String _withExtension(String path, String ext) {
 Future<bool> confirmReplace(BuildContext context, String path) async {
   final ok = await showDialog<bool>(
     context: context,
-    builder: (BuildContext ctx) => AlertDialog(
-      title: const Text('Replace existing file?'),
-      content: SizedBox(
-        width: 440,
-        child: Text('"$path" already exists. Replacing it overwrites its current contents and cannot be undone.'),
-      ),
+    builder: (BuildContext ctx) => HdsDialog(
+      title: 'Replace existing file?',
+      content: Text('"$path" already exists. Replacing it overwrites its current contents and cannot be undone.'),
       actions: <Widget>[
         TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-        FilledButton(
-          style: FilledButton.styleFrom(backgroundColor: ctx.hds.danger),
-          onPressed: () => Navigator.pop(ctx, true),
-          child: const Text('Replace'),
-        ),
+        FilledButton(style: HdsButtons.destructive(ctx), onPressed: () => Navigator.pop(ctx, true), child: const Text('Replace')),
       ],
     ),
   );
@@ -145,10 +138,9 @@ class ExportMenuButton extends StatelessWidget {
         children: <Widget>[
           const Padding(
             padding: EdgeInsets.symmetric(horizontal: HdsSpace.sm),
-            child: HdsSpinner(size: 14, strokeWidth: 2, semanticsLabel: null),
+            child: HdsSpinner(size: HdsSize.iconSm, strokeWidth: 2, semanticsLabel: null),
           ),
-          if (onCancel != null)
-            ToolbarIconButton(icon: Icons.stop_circle_outlined, tooltip: 'Cancel export', color: context.hds.danger, onPressed: onCancel),
+          if (onCancel != null) ToolbarIconButton(icon: Icons.stop_circle_outlined, tooltip: 'Cancel export', onPressed: onCancel),
         ],
       );
     }
