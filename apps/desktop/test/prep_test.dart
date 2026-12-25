@@ -7,6 +7,7 @@ import 'package:handu_forge/src/app/app.dart';
 import 'package:handu_forge/src/app/app_controller.dart';
 import 'package:handu_forge/src/app/layout_prefs.dart';
 import 'package:handu_forge/src/app/scope.dart';
+import 'package:handu_forge/src/engine/engine.dart';
 import 'package:handu_forge/src/platform/file_dialogs.dart';
 import 'package:handu_forge/src/prep/recipe_doc.dart';
 import 'package:handu_forge/src/shell/shell.dart';
@@ -84,6 +85,14 @@ class _TroubledEngine extends FakeEngine {
   Completer<void>? loadGate;
   Completer<void>? closeGate;
 
+  /// Held after the recipe is made, before its text is returned.
+  Completer<void>? createGate;
+  Completer<void>? listGate;
+  Completer<void>? sourceGate;
+
+  /// Held before another project opens; one called "missing" does not.
+  Completer<void>? openGate;
+
   /// What the file held when it was deleted: the copy in the history.
   String? deleted;
 
@@ -116,11 +125,43 @@ class _TroubledEngine extends FakeEngine {
   }
 
   @override
+  Future<String> createRecipe(String name, String sourceJson) async {
+    final json = await super.createRecipe(name, sourceJson);
+    await createGate?.future;
+    return json;
+  }
+
+  @override
+  Future<List<RecipeSummaryDto>> listRecipes() async {
+    final list = await super.listRecipes();
+    await listGate?.future;
+    return list;
+  }
+
+  @override
+  Future<String> newRecipeSource(String path, {String? sheet}) async {
+    final json = await super.newRecipeSource(path, sheet: sheet);
+    await sourceGate?.future;
+    return json;
+  }
+
+  @override
   Future<void> closeProject() async {
     await closeGate?.future;
     await super.closeProject();
   }
+
+  @override
+  Future<ProjectSummary> openProject(String path) async {
+    await openGate?.future;
+    if (path.contains('missing')) {
+      throw Exception('no project at $path');
+    }
+    return super.openProject(path);
+  }
 }
+
+Iterable<String> notices(AppScope scope) => scope.app.notifications.records.map((r) => r.notice.message);
 
 String savedName(FakeEngine engine, String id) => RecipeDoc.fromJson(engine.recipeFiles[id]!).name;
 
@@ -329,7 +370,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey<String>('sheet-Q2')));
     await tester.pumpAndSettle();
     expect(engine.calls, contains('newRecipeSource:/data/book.xlsx:Q2'));
-    expect(tester.widget<TextField>(find.byKey(const ValueKey<String>('new-recipe-name'))).controller!.text, 'Prepare book · Q2');
+    expect(tester.widget<TextField>(find.byKey(const ValueKey<String>('new-recipe-name'))).controller!.text, 'Prepare book, Q2');
     expect(find.text('/data/book.xlsx, sheet Q2'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey<String>('new-recipe-create')));
     await settle(tester);
@@ -696,18 +737,180 @@ void main() {
     expect(ctl.recipe, isNull);
   });
 
-  testWidgets('what is edited while the project closes is not lost without a word', (WidgetTester tester) async {
+  testWidgets('a recipe cannot be edited while the project closes, and what was saved stays as it is', (WidgetTester tester) async {
     final engine = _TroubledEngine();
     final scope = await pumpPrep(tester, engine);
-    await openRecipe(tester, scope, engine, const <Map<String, Object?>>[]);
+    await openRecipe(tester, scope, engine, <Map<String, Object?>>[newStep('sql', 's1')]);
+    final ctl = scope.prep;
+    final id = ctl.recipe!.id;
+    ctl
+      ..rename('First')
+      ..rename('Second')
+      ..undo();
     final gate = engine.closeGate = Completer<void>();
     final closing = scope.app.closeProject();
     await tester.pump();
-    scope.prep.rename('Too late');
+    expect(scope.app.changingProject, isTrue);
+    ctl
+      ..rename('Too late')
+      ..removeStep(0);
+    expect(ctl.addSource('{"id":"late","name":"late","path":"/data/late.csv"}'), isNull);
+    expect(ctl.recipe!.name, 'First');
+    ctl.undo();
+    expect(ctl.recipe!.name, 'First');
+    ctl.redo();
+    expect(ctl.recipe!.name, 'First');
+    await tester.tap(find.byTooltip('Undo'), warnIfMissed: false);
+    await tester.pump();
+    expect(ctl.recipe!.name, 'First');
+    expect(
+      tester
+          .widgetList<ExcludeFocus>(find.ancestor(of: find.byTooltip('Undo'), matching: find.byType(ExcludeFocus)))
+          .any((ExcludeFocus w) => w.excluding),
+      isTrue,
+      reason: 'the keyboard must not reach the editor either',
+    );
     gate.complete();
     await closing;
     await tester.pumpAndSettle();
-    expect(scope.app.notifications.records.map((r) => r.notice.message), contains(contains('"Too late"')));
+    expect(ctl.recipe, isNull);
+    expect(savedName(engine, id), 'First');
+    expect(notices(scope), isNot(contains(contains('lost'))));
+  });
+
+  testWidgets('a project that cannot be opened leaves the recipe open and editable', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPrep(tester, engine);
+    await openRecipe(tester, scope, engine, const <Map<String, Object?>>[]);
+    final ctl = scope.prep;
+    final id = ctl.recipe!.id;
+    expect(await scope.app.openProject('/nowhere/missing.hdw'), isFalse);
+    ctl.rename('Still here');
+    await settle(tester);
+    expect(savedName(engine, id), 'Still here');
+  });
+
+  for (final (String how, Future<bool> Function(AppScope scope, String id) start) in <(String, Future<bool> Function(AppScope, String))>[
+    ('read', (AppScope scope, String id) => scope.prep.open(id)),
+    ('created', (AppScope scope, _) async => scope.prep.create('New', await scope.engine.newRecipeSource('/data/new.csv'))),
+    ('imported', (AppScope scope, _) => scope.prep.importFile('/data/other.hdr.json')),
+  ]) {
+    testWidgets('a recipe still being $how does not open in the next project', (WidgetTester tester) async {
+      final engine = _TroubledEngine();
+      final scope = await pumpPrep(tester, engine);
+      final id = RecipeDoc.fromJson(await engine.createRecipe('Orders', await engine.newRecipeSource('/data/orders.csv'))).id;
+      final gate = engine.loadGate = engine.createGate = Completer<void>();
+      final opening = start(scope, id);
+      await tester.pump();
+      expect(await scope.app.openProject('/other/next.hdw'), isTrue);
+      gate.complete();
+      expect(await opening, isFalse);
+      await settle(tester);
+      expect(scope.prep.recipe, isNull, reason: 'its edits would be written into the wrong project');
+      expect(notices(scope), contains(contains('project changed')));
+    });
+  }
+
+  testWidgets('a recipe made while the project changes opens when the project stays after all', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPrep(tester, engine);
+    final made = engine.createGate = Completer<void>();
+    final creating = scope.prep.create('New', await engine.newRecipeSource('/data/new.csv'));
+    await tester.pump();
+    final change = engine.openGate = Completer<void>();
+    final opening = scope.app.openProject('/nowhere/missing.hdw');
+    await tester.pump();
+    made.complete();
+    await tester.pump();
+    expect(scope.prep.recipe, isNull);
+    change.complete();
+    expect(await opening, isFalse);
+    expect(await creating, isTrue);
+    await settle(tester);
+    expect(scope.prep.recipe?.name, 'New');
+    expect(scope.prep.recipes.map((RecipeSummaryDto r) => r.name), <String>['New']);
+  });
+
+  testWidgets('a recipe deletion asked for in one project does not happen in the next', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPrep(tester, engine);
+    final other = RecipeDoc.fromJson(await engine.createRecipe('Other', await engine.newRecipeSource('/data/other.csv'))).id;
+    await openRecipe(tester, scope, engine, const <Map<String, Object?>>[]);
+    final ctl = scope.prep;
+    final id = ctl.recipe!.id;
+    engine.openGate = Completer<void>();
+    final opening = scope.app.openProject('/other/copy.hdw');
+    await tester.pump();
+    final deleting = <Future<bool>>[ctl.delete(id), ctl.delete(other)];
+    await tester.pump();
+    engine.openGate!.complete();
+    await opening;
+    expect(await Future.wait(deleting), <bool>[false, false]);
+    await settle(tester);
+    expect(engine.recipeFiles.keys, unorderedEquals(<String>[id, other]));
+
+    // Confirmed only after the project changed: a copy has the same recipes.
+    await tester.tap(find.byTooltip('Delete recipe').first);
+    await tester.pumpAndSettle();
+    await scope.app.openProject('/other/third.hdw');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await settle(tester);
+    expect(engine.recipeFiles, hasLength(2));
+    expect(notices(scope), contains(contains('project changed')));
+  });
+
+  testWidgets('a new recipe asked for in one project is not made in the next', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final dialogs = QueueDialogs()..opens.add('/data/orders.csv');
+    final scope = await pumpPrep(tester, engine, dialogs: dialogs);
+    await tester.tap(find.byKey(const ValueKey<String>('new-recipe')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey<String>('new-recipe-choose')));
+    await tester.pumpAndSettle();
+    await scope.app.openProject('/other/next.hdw');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey<String>('new-recipe-create')));
+    await settle(tester);
+    expect(engine.recipeFiles, isEmpty);
+    expect(scope.prep.recipe, isNull);
+  });
+
+  testWidgets('a source chosen in one project is not added to the recipe of the next', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final dialogs = QueueDialogs()..opens.add('/data/customers.csv');
+    final scope = await pumpPrep(tester, engine, dialogs: dialogs);
+    await openRecipe(tester, scope, engine, <Map<String, Object?>>[newStep('join', 's1')]);
+    final id = scope.prep.recipe!.id;
+    final gate = engine.sourceGate = Completer<void>();
+    await tester.ensureVisible(find.byKey(const ValueKey<String>('add-source-file')));
+    await tester.tap(find.byKey(const ValueKey<String>('add-source-file')));
+    await tester.pump();
+    await scope.app.openProject('/other/copy.hdw');
+    await settle(tester);
+    expect(await scope.prep.open(id), isTrue);
+    gate.complete();
+    await settle(tester);
+    expect(scope.prep.recipe!.sources, isEmpty);
+  });
+
+  testWidgets('a slow list of one project is not shown in the next', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPrep(tester, engine);
+    await engine.createRecipe('Orders', await engine.newRecipeSource('/data/orders.csv'));
+    final gate = engine.listGate = Completer<void>();
+    final listing = scope.prep.refresh();
+    await tester.pump();
+    engine
+      ..listGate = null
+      ..recipeFiles.clear();
+    await scope.app.openProject('/other/next.hdw');
+    await settle(tester);
+    gate.complete();
+    await listing;
+    await settle(tester);
+    expect(scope.prep.recipes, isEmpty);
+    expect(find.text('No recipes yet'), findsOneWidget);
   });
 
   testWidgets('text typed in a step is kept when a shortcut leaves the page', (WidgetTester tester) async {

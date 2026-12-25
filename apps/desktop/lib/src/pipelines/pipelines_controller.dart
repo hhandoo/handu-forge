@@ -23,7 +23,8 @@ String reviewMessage(List<RunReviewItemDto> items) {
 /// pipeline, followed while one is in progress.
 ///
 /// A pipeline that cannot be saved stays open, and the project with it, until
-/// a save works or the edits are given up ([discardAndClose]).
+/// a save works or the edits are given up ([discardAndClose]). While the
+/// engine changes the project the pipeline cannot be edited ([locked]).
 class PipelinesController extends ChangeNotifier {
   PipelinesController(
     this.engine,
@@ -80,6 +81,7 @@ class PipelinesController extends ChangeNotifier {
     changed: _notify,
   );
   String? _projectPath;
+  int _listSeq = 0;
   Timer? _validateTimer;
   Timer? _pollTimer;
   int _validateSeq = 0;
@@ -93,6 +95,9 @@ class PipelinesController extends ChangeNotifier {
 
   /// Why the open pipeline is not saved, after a save that failed.
   String? get saveError => _saver.error;
+
+  /// Whether edits are refused because the engine is changing the project.
+  bool get locked => app.changingProject;
   bool get running => runs.any((PipelineRunDto r) => r.status == 'running');
   PipelineRunDto? get shown => runs.where((PipelineRunDto r) => r.id == shownRun).firstOrNull;
 
@@ -115,10 +120,10 @@ class PipelinesController extends ChangeNotifier {
     final path = app.project?.path;
     if (path != _projectPath) {
       _projectPath = path;
-      if (pipeline case final open? when open.toJson() != _saver.saved) {
-        app.notify('The last changes to "${open.name}" are lost: they were made while the project was closing.', isError: true);
-      }
       _reset();
+      // What an earlier project held does not belong here.
+      _listSeq++;
+      loadingList = false;
       listLoaded = false;
       pipelines = <PipelineSummaryDto>[];
       _notify();
@@ -140,10 +145,12 @@ class PipelinesController extends ChangeNotifier {
     attempts = <ActivityAttemptDto>[];
     _undo.clear();
     _redo.clear();
+    _moveStart = null;
     _saver.opened(null);
   }
 
   Future<void> _beforeProjectChange() async {
+    endMove();
     if (!await flush()) {
       // What can be done about it is on the page.
       app
@@ -156,6 +163,7 @@ class PipelinesController extends ChangeNotifier {
   // ---- list ------------------------------------------------------------------------------
 
   Future<void> refresh() async {
+    final seq = ++_listSeq;
     if (!hasProject) {
       pipelines = <PipelineSummaryDto>[];
       listLoaded = true;
@@ -165,38 +173,54 @@ class PipelinesController extends ChangeNotifier {
     loadingList = true;
     _notify();
     try {
-      pipelines = await engine.listPipelines();
+      final found = await engine.listPipelines();
+      if (seq == _listSeq) {
+        pipelines = found;
+      }
     } catch (e) {
-      app.notify('Could not list pipelines: ${describeError(e)}', isError: true);
+      if (seq == _listSeq) {
+        app.notify('Could not list pipelines: ${describeError(e)}', isError: true);
+      }
     } finally {
-      loadingList = false;
-      listLoaded = true;
-      _notify();
+      if (seq == _listSeq) {
+        loadingList = false;
+        listLoaded = true;
+        _notify();
+      }
     }
   }
 
-  Future<bool> create(String name) => _run(() async {
-    await _saveOpen();
-    await _openInstead(await engine.createPipeline(name));
+  /// A new pipeline in [project], where it was asked for; by default the open one.
+  Future<bool> create(String name, {String? project}) => _run(() async {
+    await _openInstead(() => engine.createPipeline(name), project: project);
     await refresh();
   });
 
-  Future<bool> open(String id) => _run(() async {
-    await _saveOpen();
-    await _openInstead(await engine.loadPipeline(id));
-  });
+  Future<bool> open(String id) => _run(() => _openInstead(() => engine.loadPipeline(id)));
 
   /// Another pipeline may only take the place of a saved one.
-  Future<void> _saveOpen() async {
+  Future<void> _saveOpen(String? project) async {
     if (!await flush()) {
       throw Exception('"${pipeline?.name}" is not saved, so it stays open.');
     }
+    _checkProject(project);
   }
 
-  Future<void> _openInstead(String json) async {
-    final doc = PipelineDoc.fromJson(json);
+  /// What was asked for in one project must not happen in the next.
+  void _checkProject(String? project) {
+    if (locked || project != _projectPath) {
+      throw Exception('The project changed meanwhile, so the pipeline was left as it was.');
+    }
+  }
+
+  /// Show the pipeline [read] returns in place of the open one, if [project] (by
+  /// default the open one) stays open until then.
+  Future<void> _openInstead(Future<String> Function() read, {String? project}) async {
+    final from = project ?? _projectPath;
+    await _saveOpen(from);
+    final doc = PipelineDoc.fromJson(await read());
     // The open pipeline could still be edited while the engine worked.
-    await _saveOpen();
+    await _saveOpen(from);
     _open(doc);
   }
 
@@ -231,12 +255,15 @@ class PipelinesController extends ChangeNotifier {
   }
 
   /// Move the pipeline's file into the project history; callers confirm first.
-  Future<bool> delete(String id) => _run(() async {
+  /// It was asked for in [project], by default the open one.
+  Future<bool> delete(String id, {String? project}) => _run(() async {
+    final from = project ?? _projectPath;
     // The copy in the history is the file, so it must hold the last edits.
     if (pipeline?.id == id && !await flush()) {
       throw Exception('"${pipeline?.name}" is not saved, so it was not deleted: the copy in the history would lack your changes.');
     }
     await _saver.exclusive(() async {
+      _checkProject(from);
       await engine.deletePipeline(id);
       if (pipeline?.id == id) {
         _reset();
@@ -246,9 +273,10 @@ class PipelinesController extends ChangeNotifier {
     await refresh();
   });
 
-  Future<bool> importFile(String path) => _run(() async {
-    await _saveOpen();
-    await _openInstead(await engine.importPipelineFile(path));
+  /// Copy the pipeline file at [path] into [project], where it was asked for (by
+  /// default the open one), and open it.
+  Future<bool> importFile(String path, {String? project}) => _run(() async {
+    await _openInstead(() => engine.importPipelineFile(path), project: project);
     await refresh();
   });
 
@@ -265,7 +293,7 @@ class PipelinesController extends ChangeNotifier {
   /// Apply [change] as one undoable step; a change that alters nothing records nothing.
   void edit(void Function(PipelineDoc p) change) {
     final p = pipeline;
-    if (p == null) {
+    if (p == null || locked) {
       return;
     }
     final before = p.toJson();
@@ -301,7 +329,7 @@ class PipelinesController extends ChangeNotifier {
 
   void _travel(List<String> from, List<String> to) {
     final p = pipeline;
-    if (p == null || from.isEmpty) {
+    if (p == null || from.isEmpty || locked) {
       return;
     }
     to.add(p.toJson());
@@ -393,7 +421,7 @@ class PipelinesController extends ChangeNotifier {
   String? connect(String from, String to) {
     final p = pipeline;
     final target = p?.activity(to);
-    if (p == null || target == null || p.activity(from) == null) {
+    if (p == null || target == null || p.activity(from) == null || locked) {
       return null;
     }
     if (from == to) {
@@ -459,13 +487,15 @@ class PipelinesController extends ChangeNotifier {
 
   /// Dragging a box: [beginMove], any number of [moveTo], then [endMove]
   /// records one undo step.
-  void beginMove() => _moveStart = pipeline?.toJson();
+  void beginMove() => _moveStart = locked ? null : pipeline?.toJson();
 
   void moveTo(String id, Offset at) {
     final p = pipeline;
-    if (p == null) {
+    if (p == null || locked) {
       return;
     }
+    // The start is recorded and forgotten when the project is about to change.
+    _moveStart ??= p.toJson();
     p.setPosition(id, Offset(at.dx.clamp(0, 20000), at.dy.clamp(0, 20000)));
     _notify();
   }
@@ -526,6 +556,9 @@ class PipelinesController extends ChangeNotifier {
     if (id == null || busy) {
       return;
     }
+    final project = _projectPath;
+    // A copy of the project has a pipeline with the same id.
+    bool same() => !_disposed && !locked && project == _projectPath && pipeline?.id == id;
     await _run(() async {
       await commitFocusedField();
       if (!await flush()) {
@@ -536,14 +569,16 @@ class PipelinesController extends ChangeNotifier {
       final json = pipeline?.toJson();
       _validateTimer?.cancel();
       await _validate();
-      if (json == null || pipeline?.id != id || _disposed) {
+      if (json == null || !same()) {
+        _runDropped(project);
         return;
       }
       if (issues.isNotEmpty) {
         app.notify('Fix the problems listed before running the pipeline.', isError: true);
         return;
       }
-      if (!await _approve(id, json)) {
+      if (!await _approve(json, same)) {
+        _runDropped(project);
         return;
       }
       if (pipeline!.toJson() != json) {
@@ -551,7 +586,7 @@ class PipelinesController extends ChangeNotifier {
         return;
       }
       final run = await engine.startPipelineRun(json, resumeFrom: resumeFrom);
-      if (pipeline?.id != id) {
+      if (!same()) {
         return;
       }
       shownRun = run;
@@ -559,16 +594,24 @@ class PipelinesController extends ChangeNotifier {
     });
   }
 
+  /// Say that a run asked for in [project] did not start, if that is why.
+  void _runDropped(String? project) {
+    if (!_disposed && (locked || project != _projectPath)) {
+      app.notify('The project changed meanwhile, so the pipeline was not run.', isError: true);
+    }
+  }
+
   /// Asks the person to approve what a run needs approved (see
   /// [Engine.pipelineRunReview]); set by the Pipelines page while it is
   /// shown. Without it such a run is refused.
   Future<bool> Function(String title, String message)? confirmReview;
 
-  /// Ask for and record approval of what a run of pipeline [id], as in [json],
-  /// needs approved; true when the run may start.
-  Future<bool> _approve(String id, String json) async {
+  /// Ask for and record approval of what a run of the pipeline in [json] needs
+  /// approved; true when the run may start. Not when it is no longer the
+  /// [same] one that is open.
+  Future<bool> _approve(String json, bool Function() same) async {
     final items = await engine.pipelineRunReview(json);
-    if (_disposed || pipeline?.id != id) {
+    if (!same()) {
       return false;
     }
     if (items.isEmpty) {
@@ -580,11 +623,11 @@ class PipelinesController extends ChangeNotifier {
       return false;
     }
     final ok = await confirm('Run these activities?', reviewMessage(items));
-    if (!ok || _disposed || pipeline?.id != id) {
+    if (!ok || !same()) {
       return false;
     }
     await engine.approvePipelineActivities(<String>[for (final i in items) i.fingerprint]);
-    return !_disposed && pipeline?.id == id;
+    return same();
   }
 
   Future<void> cancelRun() async {

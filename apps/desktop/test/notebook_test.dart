@@ -56,6 +56,9 @@ class SaveEngine extends FakeEngine {
   Completer<void>? openGate;
   bool Function(String path) failPath = (String _) => true;
 
+  /// While set, opening another project waits for it.
+  Completer<void>? projectGate;
+
   /// The project path each save was made in: a notebook path means a file of
   /// the project open at that moment.
   final List<(String?, String)> savedIn = <(String?, String)>[];
@@ -70,6 +73,7 @@ class SaveEngine extends FakeEngine {
 
   @override
   Future<ProjectSummary> openProject(String path) async {
+    await projectGate?.future;
     if (path.contains('missing')) {
       throw Exception('no project at $path');
     }
@@ -135,6 +139,8 @@ Future<void> tapKey(WidgetTester tester, String k) async {
   await tester.tap(find.byKey(key(k)));
   await settle(tester);
 }
+
+Iterable<String> notices(AppScope scope) => scope.app.notifications.records.map((r) => r.notice.message);
 
 ValueKey<String> key(String k) => ValueKey<String>(k);
 
@@ -1320,6 +1326,90 @@ void main() {
     expect(closed, isTrue, reason: 'nothing is unsaved any more');
     expect(nb.leaving, isFalse);
     expect(nb.path, isNull);
+  });
+
+  testWidgets('the result of a cell that ends while other work holds up a project change is saved', (WidgetTester tester) async {
+    final engine = twoNotebooks();
+    final scope = await pumpNotebooks(tester, engine);
+    final first = scope.app.project!.path;
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    nb.setSource('a', 'print("the end")');
+    final cell = engine.kernelGate = Completer<void>();
+    await tapKey(tester, 'nb-run-a');
+    expect(nb.cell('a')!.running, isTrue);
+    // Another page takes a while to save.
+    final other = Completer<void>();
+    scope.app.addBeforeProjectChange(() => other.future);
+    final opening = scope.app.openProject('/other/next.hdw');
+    await tester.pump(const Duration(seconds: 1));
+    expect(nb.locked, isTrue);
+    cell.complete();
+    // Nothing settles while the project is being changed.
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(nb.cell('a')!.running, isFalse);
+    other.complete();
+    expect(await opening, isTrue);
+    await settle(tester);
+    final saved = engine.notebookFiles['notebooks/analysis.ipynb']!.cells.first;
+    expect(saved.executionCount, 1);
+    expect(saved.outputsJson, contains('the end'));
+    expect(engine.savedIn.map(((String?, String) s) => s.$1).toSet(), <String>{first});
+    expect(nb.path, isNull);
+    expect(notices(scope), isNot(contains(contains('not in the file'))));
+  });
+
+  testWidgets('given-up edits stay given up when a cell ends before the project changes', (WidgetTester tester) async {
+    final engine = twoNotebooks();
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    final cell = engine.kernelGate = Completer<void>();
+    await tapKey(tester, 'nb-run-a');
+    engine.saveFailure = 'the disk is full';
+    nb.setSource('a', 'unwanted');
+    final other = Completer<void>();
+    scope.app.addBeforeProjectChange(() => other.future);
+    final closing = scope.app.closeProject();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    await tester.tap(find.byKey(key('nb-save-discard')));
+    await tester.pump();
+    engine.saveFailure = null;
+    cell.complete();
+    // Nothing settles while the project is being changed.
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    other.complete();
+    await closing;
+    await settle(tester);
+    expect(scope.app.project, isNull);
+    expect(engine.sourceOf('analysis'), 'saved');
+  });
+
+  testWidgets('a result that comes while the engine changes the project is not lost without a word', (WidgetTester tester) async {
+    final engine = twoNotebooks();
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    final cell = engine.kernelGate = Completer<void>();
+    await tapKey(tester, 'nb-run-a');
+    final gate = engine.projectGate = Completer<void>();
+    final opening = scope.app.openProject('/other/next.hdw');
+    await tester.pump(const Duration(seconds: 1));
+    expect(scope.app.changingProject, isTrue);
+    cell.complete();
+    // Nothing settles while the project is being changed.
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(nb.cell('a')!.running, isFalse);
+    final saves = engine.savedIn.length;
+    gate.complete();
+    expect(await opening, isTrue);
+    await settle(tester);
+    expect(engine.savedIn, hasLength(saves), reason: 'its file belongs to the project before');
+    expect(notices(scope), contains(contains('analysis')));
   });
 
   testWidgets('the keyboard changes nothing while the project changes', (WidgetTester tester) async {

@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 
 import '../app/app_controller.dart';
+import '../app/document_saver.dart';
 import '../engine/engine.dart';
 
 /// The kernel of the open notebook.
@@ -376,6 +377,17 @@ class NotebookController extends ChangeNotifier {
   /// soon mean files of another project, so nothing is edited or saved.
   bool _locked = false;
 
+  /// Tells a project change that a cell ended after the notebook was saved for
+  /// it and [_locked]: the change then runs [_beforeProjectChange] again. This
+  /// controller saves by itself, so it never has anything to write.
+  late final DocumentSaver _late = DocumentSaver(
+    delay: autosaveDelay,
+    current: () => _hasLateResult ? '' : null,
+    write: (_) async {},
+    onError: (_) {},
+    changed: () {},
+  );
+
   /// Edits given up, or kept in a copy, for a project change. They are
   /// unsaved again if the project stays open after all.
   bool _setAside = false;
@@ -392,6 +404,10 @@ class NotebookController extends ChangeNotifier {
 
   /// Whether editing is held because the project is being changed.
   bool get locked => _locked;
+
+  /// Whether a cell ended after everything was saved for a project change. A
+  /// result that belongs to edits that were given up is given up with them.
+  bool get _hasLateResult => _locked && dirty && path != null && !_setAside && !_discarding && _reread == null;
 
   SaveState get saveState => saving
       ? SaveState.saving
@@ -446,6 +462,9 @@ class NotebookController extends ChangeNotifier {
     final p = app.project?.path;
     if (p != _projectPath) {
       _projectPath = p;
+      if (_hasLateResult) {
+        app.notify('The result of a cell in $path is not in the file: the cell ended while the project was changing.', isError: true);
+      }
       // Saved before the change; the paths now mean the new project's files.
       _clear();
       unawaited(_stopKernel());
@@ -997,6 +1016,12 @@ class NotebookController extends ChangeNotifier {
   Future<void> _beforeProjectChange() => _projectLeave ??= _leaveProject().whenComplete(() => _projectLeave = null);
 
   Future<void> _leaveProject() async {
+    if (_hasLateResult) {
+      // The engine has not begun yet, so the file is still this project's.
+      _locked = false;
+    }
+    // Takes part in the change; nothing is late now, so this does no more.
+    await _late.flush();
     if (path == null) {
       // One may still be opening.
       _locked = true;

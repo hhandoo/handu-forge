@@ -79,6 +79,13 @@ class _TroubledEngine extends FakeEngine {
   Completer<void>? reviewGate;
   Completer<void>? closeGate;
 
+  /// Held after the pipeline is made, before its text is returned.
+  Completer<void>? createGate;
+  Completer<void>? listGate;
+
+  /// Held before another project opens; one called "missing" does not.
+  Completer<void>? openGate;
+
   /// What the file held when it was deleted: the copy in the history.
   String? deleted;
 
@@ -134,9 +141,32 @@ class _TroubledEngine extends FakeEngine {
   }
 
   @override
+  Future<String> createPipeline(String name) async {
+    final json = await super.createPipeline(name);
+    await createGate?.future;
+    return json;
+  }
+
+  @override
+  Future<List<PipelineSummaryDto>> listPipelines() async {
+    final list = await super.listPipelines();
+    await listGate?.future;
+    return list;
+  }
+
+  @override
   Future<void> closeProject() async {
     await closeGate?.future;
     await super.closeProject();
+  }
+
+  @override
+  Future<ProjectSummary> openProject(String path) async {
+    await openGate?.future;
+    if (path.contains('missing')) {
+      throw Exception('no project at $path');
+    }
+    return super.openProject(path);
   }
 }
 
@@ -698,6 +728,11 @@ void main() {
     await tester.tap(find.byKey(key('pipe-zoom-out')));
     await settle(tester);
     expect(shown(), closeTo(width / 1.25, 0.5));
+    await tester.tap(find.byKey(key('pipe-zoom-out')));
+    await settle(tester);
+    expect(shown(), closeTo(width / 1.25 / 1.25, 0.5));
+    await tester.tap(find.byKey(key('pipe-zoom-in')));
+    await settle(tester);
 
     // A drag on empty canvas pans the view and leaves the boxes where they are.
     final before = scope.pipelines.pipeline!.positionOf('a');
@@ -716,6 +751,7 @@ void main() {
     for (final id in <String>['a', 'b']) {
       final r = tester.getRect(find.byKey(key('node-$id')));
       expect(canvas.contains(r.topLeft) && canvas.contains(r.bottomRight), isTrue, reason: '$id is in view after Fit');
+      expect(r.overlaps(tester.getRect(find.byKey(key('pipe-minimap')))), isFalse, reason: 'the overview does not cover $id');
     }
   });
 
@@ -1068,18 +1104,191 @@ void main() {
     expect(ctl.pipeline, isNull);
   });
 
-  testWidgets('what is edited while the project closes is not lost without a word', (WidgetTester tester) async {
+  testWidgets('a pipeline cannot be edited while the project closes, and what was saved stays as it is', (WidgetTester tester) async {
     final engine = _TroubledEngine();
     final scope = await pumpPipelines(tester, engine);
-    await openPipeline(tester, scope, engine, <Map<String, Object?>>[pause]);
+    final id = await openPipeline(tester, scope, engine, <Map<String, Object?>>[pause]);
+    final ctl = scope.pipelines;
+    ctl
+      ..rename('First')
+      ..rename('Second')
+      ..undo();
     final gate = engine.closeGate = Completer<void>();
     final closing = scope.app.closeProject();
     await tester.pump();
-    scope.pipelines.rename('Too late');
+    expect(scope.app.changingProject, isTrue);
+    final before = ctl.pipeline!.toJson();
+    ctl
+      ..rename('Too late')
+      ..removeActivity('w')
+      ..undo();
+    expect(ctl.pipeline!.toJson(), before);
+    ctl.redo();
+    expect(ctl.pipeline!.toJson(), before);
+    ctl
+      ..beginMove()
+      ..moveTo('w', const Offset(500, 500))
+      ..endMove();
+    expect(ctl.pipeline!.toJson(), before);
+    await tester.tap(find.byTooltip('Undo'), warnIfMissed: false);
+    await tester.pump();
+    expect(ctl.pipeline!.toJson(), before);
+    expect(
+      tester
+          .widgetList<ExcludeFocus>(find.ancestor(of: find.byTooltip('Undo'), matching: find.byType(ExcludeFocus)))
+          .any((ExcludeFocus w) => w.excluding),
+      isTrue,
+      reason: 'the keyboard must not reach the editor either',
+    );
     gate.complete();
     await closing;
     await tester.pumpAndSettle();
-    expect(notices(scope), contains(contains('"Too late"')));
+    expect(ctl.pipeline, isNull);
+    expect(savedName(engine, id), 'First');
+    expect(notices(scope), isNot(contains(contains('lost'))));
+  });
+
+  testWidgets('a box being dragged when the project change begins is saved where it is, as one step', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPipelines(tester, engine);
+    final id = await openPipeline(tester, scope, engine, <Map<String, Object?>>[pause]);
+    final ctl = scope.pipelines;
+    final from = ctl.pipeline!.positionOf('w');
+    ctl
+      ..beginMove()
+      ..moveTo('w', const Offset(320, 240));
+    engine.openGate = Completer<void>();
+    final opening = scope.app.openProject('/nowhere/missing.hdw');
+    await tester.pump();
+    ctl.moveTo('w', const Offset(900, 900));
+    engine.openGate!.complete();
+    expect(await opening, isFalse);
+    ctl.endMove();
+    await settle(tester);
+    expect(ctl.pipeline!.positionOf('w'), const Offset(320, 240));
+    expect(PipelineDoc.fromJson(engine.pipelineFiles[id]!).positionOf('w'), const Offset(320, 240));
+    ctl.undo();
+    expect(ctl.pipeline!.positionOf('w'), from);
+    expect(ctl.canUndo, isFalse);
+    await settle(tester);
+  });
+
+  for (final (String how, Future<bool> Function(AppScope scope, String id) start) in <(String, Future<bool> Function(AppScope, String))>[
+    ('read', (AppScope scope, String id) => scope.pipelines.open(id)),
+    ('created', (AppScope scope, _) => scope.pipelines.create('New')),
+    ('imported', (AppScope scope, _) => scope.pipelines.importFile('/data/other.hdp.json')),
+  ]) {
+    testWidgets('a pipeline still being $how does not open in the next project', (WidgetTester tester) async {
+      final engine = _TroubledEngine();
+      final scope = await pumpPipelines(tester, engine);
+      final id = PipelineDoc.fromJson(await engine.createPipeline('Nightly')).id;
+      final gate = engine.loadGate = engine.createGate = Completer<void>();
+      final opening = start(scope, id);
+      await tester.pump();
+      expect(await scope.app.openProject('/other/next.hdw'), isTrue);
+      gate.complete();
+      expect(await opening, isFalse);
+      await settle(tester);
+      expect(scope.pipelines.pipeline, isNull, reason: 'its edits would be written into the wrong project');
+      expect(notices(scope), contains(contains('project changed')));
+    });
+  }
+
+  testWidgets('a pipeline made while the project changes opens when the project stays after all', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPipelines(tester, engine);
+    final made = engine.createGate = Completer<void>();
+    final creating = scope.pipelines.create('New');
+    await tester.pump();
+    final change = engine.openGate = Completer<void>();
+    final opening = scope.app.openProject('/nowhere/missing.hdw');
+    await tester.pump();
+    made.complete();
+    await tester.pump();
+    expect(scope.pipelines.pipeline, isNull);
+    change.complete();
+    expect(await opening, isFalse);
+    expect(await creating, isTrue);
+    await settle(tester);
+    expect(scope.pipelines.pipeline?.name, 'New');
+    expect(scope.pipelines.pipelines.map((PipelineSummaryDto p) => p.name), <String>['New']);
+  });
+
+  testWidgets('a pipeline deletion asked for in one project does not happen in the next', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPipelines(tester, engine);
+    final other = PipelineDoc.fromJson(await engine.createPipeline('Other')).id;
+    final id = await openPipeline(tester, scope, engine, <Map<String, Object?>>[pause]);
+    final ctl = scope.pipelines;
+    engine.openGate = Completer<void>();
+    final opening = scope.app.openProject('/other/copy.hdw');
+    await tester.pump();
+    final deleting = <Future<bool>>[ctl.delete(id), ctl.delete(other)];
+    await tester.pump();
+    engine.openGate!.complete();
+    await opening;
+    expect(await Future.wait(deleting), <bool>[false, false]);
+    await settle(tester);
+    expect(engine.pipelineFiles.keys, unorderedEquals(<String>[id, other]));
+
+    // Confirmed only after the project changed: a copy has the same pipelines.
+    await tester.tap(find.byTooltip('Delete pipeline').first);
+    await tester.pumpAndSettle();
+    await scope.app.openProject('/other/third.hdw');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await settle(tester);
+    expect(engine.pipelineFiles, hasLength(2));
+    expect(notices(scope), contains(contains('project changed')));
+  });
+
+  testWidgets('a new pipeline asked for in one project is not made in the next', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPipelines(tester, engine);
+    await tester.tap(find.byKey(key('new-pipeline')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(key('pipeline-name-field')), 'Late');
+    await scope.app.openProject('/other/next.hdw');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Create'));
+    await settle(tester);
+    expect(engine.pipelineFiles, isEmpty);
+    expect(scope.pipelines.pipeline, isNull);
+  });
+
+  testWidgets('a run asked for in one project does not start in a copy of it', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPipelines(tester, engine);
+    final id = await openPipeline(tester, scope, engine, <Map<String, Object?>>[pause]);
+    final gate = engine.reviewGate = Completer<void>();
+    final running = scope.pipelines.startRun();
+    await tester.pump();
+    await scope.app.openProject('/other/copy.hdw');
+    expect(await scope.pipelines.open(id), isTrue);
+    gate.complete();
+    await running;
+    await settle(tester);
+    expect(engine.started, isEmpty);
+    expect(notices(scope), contains(contains('was not run')));
+  });
+
+  testWidgets('a slow list of one project is not shown in the next', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPipelines(tester, engine);
+    await engine.createPipeline('Nightly');
+    final gate = engine.listGate = Completer<void>();
+    final listing = scope.pipelines.refresh();
+    await tester.pump();
+    engine
+      ..listGate = null
+      ..pipelineFiles.clear();
+    await scope.app.openProject('/other/next.hdw');
+    await settle(tester);
+    gate.complete();
+    await listing;
+    await settle(tester);
+    expect(scope.pipelines.pipelines, isEmpty);
+    expect(find.text('No pipelines yet'), findsOneWidget);
   });
 
   testWidgets('an edit made a moment before the app goes away is saved', (WidgetTester tester) async {

@@ -68,23 +68,32 @@ class _PrepPageState extends State<PrepPage> {
         if (ctl.recipe == null) {
           return _RecipeList(controller: ctl);
         }
-        return _RecipeEditor(key: ValueKey<String>('recipe-${ctl.recipe!.id}'), controller: ctl);
+        // Edits made while the engine changes the project have nowhere to go.
+        return AbsorbPointer(
+          absorbing: ctl.locked,
+          child: ExcludeFocus(
+            excluding: ctl.locked,
+            child: _RecipeEditor(key: ValueKey<String>('recipe-${ctl.recipe!.id}'), controller: ctl),
+          ),
+        );
       },
     );
   }
 }
 
 Future<void> newRecipeFlow(BuildContext context, PrepController ctl) async {
+  final project = ctl.app.project?.path;
   final r = await showDialog<(String, String)>(context: context, builder: (BuildContext ctx) => const _NewRecipeDialog());
   if (r != null) {
-    await ctl.create(r.$1, r.$2);
+    await ctl.create(r.$1, r.$2, project: project);
   }
 }
 
 Future<void> _importRecipe(BuildContext context, PrepController ctl) async {
+  final project = ctl.app.project?.path;
   final path = await AppScope.of(context).dialogs.openLocation(label: 'Recipe', extensions: const <String>['json']);
   if (path != null) {
-    await ctl.importFile(path);
+    await ctl.importFile(path, project: project);
   }
 }
 
@@ -295,6 +304,7 @@ class _RecipeList extends StatelessWidget {
                                 onPressed: ctl.busy
                                     ? null
                                     : () async {
+                                        final project = ctl.app.project?.path;
                                         final ok = await confirmAction(
                                           context,
                                           title: 'Delete "${r.name}"?',
@@ -303,7 +313,7 @@ class _RecipeList extends StatelessWidget {
                                               'Data files are not touched.',
                                         );
                                         if (ok) {
-                                          await ctl.delete(r.id);
+                                          await ctl.delete(r.id, project: project);
                                         }
                                       },
                               ),
@@ -448,13 +458,14 @@ class _RecipeEditorState extends State<_RecipeEditor> {
     if (r == null) {
       return;
     }
+    final project = _ctl.app.project?.path;
     final ok = await confirmAction(
       context,
       title: 'Delete "${r.name}"?',
       message: 'The recipe is removed from the project. A copy is kept in the project history folder. Data files are not touched.',
     );
     if (ok) {
-      await _ctl.delete(r.id);
+      await _ctl.delete(r.id, project: project);
     }
   }
 

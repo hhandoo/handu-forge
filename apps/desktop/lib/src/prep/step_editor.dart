@@ -351,9 +351,10 @@ class _SourcePicker extends StatelessWidget {
   final String value;
   final ValueChanged<String> onChanged;
 
-  Future<void> _add(Future<String?> chosen) async {
+  Future<void> _add(BuildContext context, Future<String?> chosen) async {
     final json = await chosen;
-    final id = json == null ? null : controller.addSource(json);
+    // Another recipe, or another project, may be open by now.
+    final id = json == null || !context.mounted ? null : controller.addSource(json);
     if (id != null) {
       onChanged(id);
     }
@@ -378,13 +379,13 @@ class _SourcePicker extends StatelessWidget {
           children: <Widget>[
             OutlinedButton.icon(
               key: const ValueKey<String>('add-source-file'),
-              onPressed: () => _add(chooseFileSource(context)),
+              onPressed: () => _add(context, chooseFileSource(context)),
               icon: const Icon(Icons.attach_file),
               label: const Text('Add file…'),
             ),
             OutlinedButton.icon(
               key: const ValueKey<String>('add-source-table'),
-              onPressed: () => _add(chooseTableSource(context)),
+              onPressed: () => _add(context, chooseTableSource(context)),
               icon: const Icon(Icons.table_chart_outlined),
               label: const Text('Add table…'),
             ),
@@ -403,9 +404,10 @@ class _SourcesField extends StatelessWidget {
   final List<String> value;
   final ValueChanged<List<String>> onChanged;
 
-  Future<void> _add(Future<String?> chosen) async {
+  Future<void> _add(BuildContext context, Future<String?> chosen) async {
     final json = await chosen;
-    final id = json == null ? null : controller.addSource(json);
+    // Another recipe, or another project, may be open by now.
+    final id = json == null || !context.mounted ? null : controller.addSource(json);
     if (id != null && !value.contains(id)) {
       onChanged(<String>[...value, id]);
     }
@@ -443,13 +445,13 @@ class _SourcesField extends StatelessWidget {
               ),
             TextButton.icon(
               key: const ValueKey<String>('add-union-file'),
-              onPressed: () => _add(chooseFileSource(context)),
+              onPressed: () => _add(context, chooseFileSource(context)),
               icon: const Icon(Icons.attach_file),
               label: const Text('Add file…'),
             ),
             TextButton.icon(
               key: const ValueKey<String>('add-union-table'),
-              onPressed: () => _add(chooseTableSource(context)),
+              onPressed: () => _add(context, chooseTableSource(context)),
               icon: const Icon(Icons.table_chart_outlined),
               label: const Text('Add table…'),
             ),

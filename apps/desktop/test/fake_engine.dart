@@ -1663,7 +1663,7 @@ class FakeEngine implements Engine {
     final sheets = recipeSheets[path] ?? const <String>[];
     return jsonEncode(<String, Object?>{
       'id': 's${++_recipeSeq}',
-      'name': sheets.length > 1 ? '$stem · $sheet' : stem,
+      'name': sheets.length > 1 ? '$stem, $sheet' : stem,
       'path': path,
       'format': '',
       'sheet': ?sheet,
@@ -2775,9 +2775,9 @@ class FakeEngine implements Engine {
     return audit.length;
   }
 
-  // ---- data catalogue --------------------------------------------------------------------
+  // ---- data catalog ----------------------------------------------------------------------
 
-  /// What this computer's catalogue holds, by key.
+  /// What this computer's catalog holds, by key.
   final Map<String, CatalogAssetDto> catalog = <String, CatalogAssetDto>{};
 
   /// Assets the next refresh finds for the first time.
@@ -2793,7 +2793,7 @@ class FakeEngine implements Engine {
 
   void _catalogProject() {
     if (project == null) {
-      throw Exception('open or create a project to keep a catalogue');
+      throw Exception('open or create a project to keep a catalog');
     }
   }
 
@@ -2910,7 +2910,7 @@ class FakeEngine implements Engine {
     _catalogProject();
     final a = catalog[key];
     if (a == null) {
-      throw Exception('the catalogue has nothing about $key');
+      throw Exception('the catalog has nothing about $key');
     }
     return a;
   }
@@ -3789,7 +3789,7 @@ class FakeEngine implements Engine {
         triggerId: id,
         at: '2026-12-20T08:05:00.000Z',
         kind: 'removed',
-        detail: 'the trigger was removed; 0 queued run(s) cancelled',
+        detail: 'the trigger was removed; 0 queued runs cancelled',
       ),
     );
   }
@@ -4625,7 +4625,7 @@ const CatalogAnnotationDto emptyAnnotation = CatalogAnnotationDto(
   columns: <CatalogColumnNoteDto>[],
 );
 
-/// A catalogue asset for [FakeEngine.catalog]. Suggestions hide the
+/// A catalog asset for [FakeEngine.catalog]. Suggestions hide the
 /// sensitivities already declared, as the engine does.
 CatalogAssetDto fakeCatalogAsset({
   required String key,

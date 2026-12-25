@@ -85,7 +85,14 @@ class _PipelinesPageState extends State<PipelinesPage> {
         if (ctl.pipeline == null) {
           return _PipelineList(controller: ctl);
         }
-        return _PipelineEditor(key: ValueKey<String>('pipeline-${ctl.pipeline!.id}'), controller: ctl);
+        // Edits made while the engine changes the project have nowhere to go.
+        return AbsorbPointer(
+          absorbing: ctl.locked,
+          child: ExcludeFocus(
+            excluding: ctl.locked,
+            child: _PipelineEditor(key: ValueKey<String>('pipeline-${ctl.pipeline!.id}'), controller: ctl),
+          ),
+        );
       },
     );
   }
@@ -143,27 +150,30 @@ class _NameDialogState extends State<_NameDialog> {
 }
 
 Future<void> newPipelineFlow(BuildContext context, PipelinesController ctl) async {
+  final project = ctl.app.project?.path;
   final name = await _askName(context, title: 'New pipeline', confirm: 'Create');
   if (name != null) {
-    await ctl.create(name);
+    await ctl.create(name, project: project);
   }
 }
 
 Future<void> _importPipeline(BuildContext context, PipelinesController ctl) async {
+  final project = ctl.app.project?.path;
   final path = await AppScope.of(context).dialogs.openLocation(label: 'Pipeline', extensions: const <String>['json']);
   if (path != null) {
-    await ctl.importFile(path);
+    await ctl.importFile(path, project: project);
   }
 }
 
 Future<void> _deletePipeline(BuildContext context, PipelinesController ctl, String id, String name) async {
+  final project = ctl.app.project?.path;
   final ok = await confirmAction(
     context,
     title: 'Delete "$name"?',
     message: 'The pipeline is removed from the project. A copy is kept in the project history folder. Its run history is kept.',
   );
   if (ok) {
-    await ctl.delete(id);
+    await ctl.delete(id, project: project);
   }
 }
 
@@ -647,6 +657,7 @@ class _PipelineCanvasState extends State<_PipelineCanvas> {
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints box) {
         final viewport = box.biggest;
+        final overview = boxes.length > 1 && viewport.width > 600 && viewport.height > 300;
         return Stack(
           children: <Widget>[
             Positioned.fill(
@@ -738,13 +749,13 @@ class _PipelineCanvasState extends State<_PipelineCanvas> {
                       key: const ValueKey<String>('pipe-fit'),
                       icon: Icons.fit_screen_outlined,
                       tooltip: 'Fit the pipeline in view',
-                      onPressed: () => _transform.value = fitDiagram(boxes, viewport),
+                      onPressed: () => _transform.value = fitDiagram(boxes, viewport, overview: overview),
                     ),
                   ],
                 ),
               ),
             ),
-            if (boxes.length > 1 && viewport.width > 600 && viewport.height > 300)
+            if (overview)
               Positioned(
                 right: HdsSpace.md,
                 bottom: HdsSpace.md,
