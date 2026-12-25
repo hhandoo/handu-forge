@@ -831,6 +831,21 @@ fn forget_password(st: &AppState, c: &StoredConnection) {
     }
 }
 
+/// Refuses settings that would send the password saved with `old` to another
+/// place, or less safely there: a saved password is only used with the
+/// [`ConnectionConfig::credential_scope`] it was saved for. Old settings that
+/// cannot be read count as another place.
+fn check_kept_password(old: &StoredConnection, new: &ConnectionConfig) -> Result<()> {
+    let same = profile_config(old).is_ok_and(|c| c.credential_scope() == new.credential_scope());
+    if old.credential_ref.is_some() && !same {
+        bail!(
+            "the server, sign-in or TLS settings changed: type the password again, or save \
+             without one, so the saved password is not sent to a server it was not saved for"
+        );
+    }
+    Ok(())
+}
+
 /// Save `secret` in `store_kind` and point the profile at it.
 fn put_password(
     st: &AppState,
@@ -900,6 +915,9 @@ fn save_connection_unaudited(request: SaveConnectionRequest) -> Result<Connectio
         Some(id) => Some(st.store.lock().get_connection(id)?),
         None => None,
     };
+    if let (Some(old), PasswordAction::Keep) = (&existing, &request.password_action) {
+        check_kept_password(old, &cfg)?;
+    }
     let mut p = existing
         .clone()
         .unwrap_or_else(|| StoredConnection::new("", "", serde_json::Value::Null));
@@ -976,8 +994,14 @@ fn delete_connection_unaudited(id: String) -> Result<()> {
 /// readable; otherwise the copy asks for one on connect.
 pub fn duplicate_connection(id: String) -> Result<ConnectionProfileDto> {
     let st = state::get()?;
-    let src = st.store.lock().get_connection(&id)?;
-    let mut copy = profiles::duplicate_profile(&st.store.lock(), &id)?;
+    // Read together, so the password and the settings copied belong together.
+    let (src, mut copy) = {
+        let store = st.store.lock();
+        (
+            store.get_connection(&id)?,
+            profiles::duplicate_profile(&store, &id)?,
+        )
+    };
     if let Ok(Some(secret)) = saved_password(st, &src) {
         if let Err(e) = put_password(st, &mut copy, &secret, &src.credential_store) {
             tracing::warn!(error = %e, "password not copied to the duplicate");
@@ -1813,5 +1837,37 @@ fn import_connections_file_unaudited(
             }
             Err(e.into())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No engine has two ways to sign in yet, so the settings check would
+    /// refuse another one before this rule is reached.
+    #[test]
+    fn a_kept_password_stays_with_its_sign_in_method() {
+        let mut cfg = ConnectionConfig::new(Driver::Postgres);
+        cfg.host = "db.internal".into();
+        let mut old = StoredConnection::new("Shop", "postgres", serde_json::Value::Null);
+        set_profile_config(&mut old, &cfg).expect("settings");
+        let mut other = cfg.clone();
+        other.auth = "token".into();
+        check_kept_password(&old, &other).expect("nothing is saved");
+
+        old.credential_ref = Some("ref".into());
+        check_kept_password(&old, &cfg).expect("the same settings");
+        let e = check_kept_password(&old, &other).expect_err("another way to sign in");
+        assert!(e.to_string().contains("type the password again"), "{e}");
+        other = cfg.clone();
+        other.driver = Driver::MySql;
+        assert!(check_kept_password(&old, &other).is_err());
+
+        old.config = serde_json::json!({ "driver": "no_such_engine" });
+        assert!(
+            check_kept_password(&old, &cfg).is_err(),
+            "settings that cannot be read are another place"
+        );
     }
 }

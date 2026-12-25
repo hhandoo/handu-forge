@@ -1,12 +1,12 @@
 //! Connection sessions through the bridge, with a real app state: changed
 //! settings are never left unapplied on an open session, and a saved password
-//! is only tested against the server it was saved for. (A separate test
-//! binary, so the app state is this test's alone.)
+//! is only kept for, and tested against, the server it was saved for. (A
+//! separate test binary, so the app state is this test's alone.)
 
 use hds_bridge::api::app;
 use hds_bridge::api::connections::{
-    self as conns, ConnectionSettingsDto, FieldKindDto, OptionDto, PasswordAction,
-    SaveConnectionRequest, SupportLevelDto, TlsModeDto,
+    self as conns, ConnectionProfileDto, ConnectionSettingsDto, FieldKindDto, OptionDto,
+    PasswordAction, SaveConnectionRequest, SupportLevelDto, TlsModeDto,
 };
 
 fn settings(file: &str, read_only: bool) -> ConnectionSettingsDto {
@@ -53,6 +53,123 @@ fn open_ids() -> Vec<String> {
         .into_iter()
         .map(|s| s.profile_id)
         .collect()
+}
+
+/// Saves `settings` for the profile `id`, with its password in the file vault.
+fn save_as(
+    id: Option<&str>,
+    name: &str,
+    settings: ConnectionSettingsDto,
+    action: PasswordAction,
+) -> anyhow::Result<ConnectionProfileDto> {
+    let password = matches!(action, PasswordAction::Save).then(|| "s3cret".to_string());
+    conns::save_connection(SaveConnectionRequest {
+        id: id.map(Into::into),
+        name: name.into(),
+        folder_id: None,
+        settings,
+        color: Some(format!("#{:06}", name.len())),
+        favorite: false,
+        tags: vec![],
+        description: String::new(),
+        password_action: action,
+        password,
+        password_store: "file".into(),
+    })
+}
+
+/// "Keep the password" with another server, sign-in or TLS setting would
+/// send it there on the next connect. The engine refuses, whatever the form
+/// did.
+fn a_saved_password_is_kept_only_for_its_server() {
+    conns::create_credential_file("a long passphrase".into()).expect("vault");
+    let server = || ConnectionSettingsDto {
+        driver: "postgres".into(),
+        host: "127.0.0.1".into(),
+        port: 1,
+        username: "me".into(),
+        tls_mode: TlsModeDto::VerifyFull,
+        ..settings("", false)
+    };
+    let id = save_as(None, "Shop", server(), PasswordAction::Save)
+        .expect("save")
+        .id;
+    let stored = || {
+        conns::connection_tree()
+            .expect("tree")
+            .connections
+            .into_iter()
+            .find(|c| c.id == id)
+            .expect("profile")
+    };
+
+    type Change = (&'static str, fn(&mut ConnectionSettingsDto));
+    let changes: [Change; 7] = [
+        ("host", |s| s.host = "elsewhere.example".into()),
+        ("port", |s| s.port = 2),
+        ("TLS mode", |s| s.tls_mode = TlsModeDto::Require),
+        ("CA file", |s| s.ca_cert_path = "/tmp/ca.pem".into()),
+        ("client certificate", |s| {
+            s.client_cert_path = "/tmp/c.pem".into();
+            s.client_key_path = "/tmp/k.pem".into();
+        }),
+        ("engine", |s| {
+            s.driver = "mysql".into();
+        }),
+        ("sign-in", |s| s.auth = "token".into()),
+    ];
+    for (what, change) in changes {
+        let mut moved = server();
+        change(&mut moved);
+        let e = save_as(Some(&id), "Moved", moved, PasswordAction::Keep)
+            .err()
+            .unwrap_or_else(|| panic!("another {what} kept the password"))
+            .to_string();
+        // Another way to sign in is refused earlier: no engine has two yet.
+        let reason = match what {
+            "sign-in" => "sign-in method",
+            _ => "type the password again",
+        };
+        assert!(e.contains(reason), "{what}: {e}");
+        assert!(!e.contains("s3cret"), "{what}");
+        let now = stored();
+        assert_eq!(now.name, "Shop", "{what}: nothing was saved");
+        assert_eq!(now.settings.expect("settings").host, "127.0.0.1", "{what}");
+        assert_eq!(now.password_storage, "file", "{what}");
+    }
+
+    // The same place under another name, colour or database.
+    let other_database = ConnectionSettingsDto {
+        database: "archive".into(),
+        ..server()
+    };
+    let kept = save_as(
+        Some(&id),
+        "Shop archive",
+        other_database,
+        PasswordAction::Keep,
+    )
+    .expect("the same server");
+    assert_eq!(
+        (kept.name.as_str(), kept.password_storage.as_str()),
+        ("Shop archive", "file")
+    );
+    let used = conns::test_connection(server(), None, Some(id.clone())).expect("same server");
+    assert_eq!(used.error_kind.as_deref(), Some("connect"));
+
+    // Another server is fine with the password typed again, or without one.
+    let moved = || ConnectionSettingsDto {
+        port: 2,
+        ..server()
+    };
+    let typed = save_as(Some(&id), "Shop", moved(), PasswordAction::Save).expect("typed again");
+    assert_eq!(typed.password_storage, "file");
+    let copy = conns::duplicate_connection(id.clone()).expect("copy");
+    assert_eq!(copy.password_storage, "file");
+    let without = save_as(Some(&id), "Shop", server(), PasswordAction::Clear).expect("without");
+    assert_eq!(without.password_storage, "none");
+    // Nothing saved, nothing to protect.
+    save_as(Some(&id), "Shop", moved(), PasswordAction::Keep).expect("no password");
 }
 
 #[test]
@@ -152,6 +269,8 @@ fn changed_settings_are_never_left_unapplied_and_saved_passwords_stay_with_their
         ..settings("", true)
     };
     assert!(!conns::same_credential_endpoint(unknown(), unknown()));
+
+    a_saved_password_is_kept_only_for_its_server();
 }
 
 /// The app shows what the registry says; it has no list of its own.
