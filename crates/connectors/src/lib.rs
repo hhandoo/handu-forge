@@ -18,12 +18,9 @@
 //!   transactions, read-only open modes) *and* by a client-side statement
 //!   allowlist ([`check_read_only`]).
 
-mod duckdb_conn;
+mod adapters;
 mod duckdb_views;
-mod mysql_conn;
-mod postgres_conn;
 pub mod profiles;
-mod sqlite_conn;
 mod tls;
 mod util;
 
@@ -792,18 +789,18 @@ pub fn connect(
         "opening database connection"
     );
     let conn: Box<dyn Connector> = match config.driver {
-        Driver::Postgres => Box::new(postgres_conn::PgConnector::connect(
+        Driver::Postgres => Box::new(adapters::postgres::PgConnector::connect(
             config,
             password,
             policy.clone(),
         )?),
-        Driver::MySql | Driver::MariaDb => Box::new(mysql_conn::MySqlConnector::connect(
+        Driver::MySql | Driver::MariaDb => Box::new(adapters::mysql::MySqlConnector::connect(
             config,
             password,
             policy.clone(),
         )?),
-        Driver::Sqlite => Box::new(sqlite_conn::SqliteConnector::open(config)?),
-        Driver::DuckDb => Box::new(duckdb_conn::DuckDbConnector::open(config)?),
+        Driver::Sqlite => Box::new(adapters::sqlite::SqliteConnector::open(config)?),
+        Driver::DuckDb => Box::new(adapters::duckdb::DuckDbConnector::open(config)?),
     };
     Ok(conn)
 }
