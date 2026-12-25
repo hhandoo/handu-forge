@@ -3,5 +3,6 @@
 
 pub(crate) mod duckdb;
 pub(crate) mod mysql;
+mod mysql_describe;
 pub(crate) mod postgres;
 pub(crate) mod sqlite;

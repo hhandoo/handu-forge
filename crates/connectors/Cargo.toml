@@ -18,7 +18,8 @@ chrono.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
 duckdb.workspace = true
-rusqlite.workspace = true
+# `column_metadata`: a column's collation and AUTOINCREMENT.
+rusqlite = { workspace = true, features = ["column_metadata"] }
 thiserror.workspace = true
 serde.workspace = true
 tracing.workspace = true

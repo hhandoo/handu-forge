@@ -264,8 +264,72 @@ pub struct ColumnInfo {
     pub name: String,
     pub data_type: String,
     pub nullable: bool,
+    /// The default as a column definition writes it: text is quoted
+    /// (`'abc'`), an expression is not. `None` for a generated column.
     pub default_value: Option<String>,
     pub primary_key: bool,
+    /// Empty when there is none.
+    #[serde(default)]
+    pub comment: String,
+    #[serde(default)]
+    pub identity: Option<Identity>,
+    #[serde(default)]
+    pub generated: Option<Generated>,
+    /// Only when it is not the default of the table (or, on PostgreSQL, of
+    /// the type), as SQL names it: quoted where the engine needs that.
+    #[serde(default)]
+    pub collation: Option<String>,
+    /// MySQL and MariaDB: what an update sets, `CURRENT_TIMESTAMP`.
+    #[serde(default)]
+    pub on_update: Option<String>,
+    /// The name of the default, on engines where a default has one.
+    #[serde(default)]
+    pub default_constraint: Option<String>,
+}
+
+impl ColumnInfo {
+    /// A nullable column with nothing else known.
+    pub fn new(name: impl Into<String>, data_type: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            data_type: data_type.into(),
+            nullable: true,
+            default_value: None,
+            primary_key: false,
+            comment: String::new(),
+            identity: None,
+            generated: None,
+            collation: None,
+            on_update: None,
+            default_constraint: None,
+        }
+    }
+}
+
+/// The engine numbers the column's new rows itself: an identity column,
+/// `AUTO_INCREMENT`, `AUTOINCREMENT`. A PostgreSQL `serial` column counts,
+/// too: its default is `nextval(…)` of a sequence the column owns, and
+/// `default_value` still holds that.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Identity {
+    /// The engine refuses a value given for the column (`GENERATED ALWAYS`).
+    #[serde(default)]
+    pub always: bool,
+    #[serde(default)]
+    pub start: Option<i64>,
+    #[serde(default)]
+    pub increment: Option<i64>,
+}
+
+/// The column is computed from others.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Generated {
+    /// Empty: known to be generated, but the engine does not give the text.
+    #[serde(default)]
+    pub expression: String,
+    /// Kept in the table, and not computed when it is read.
+    #[serde(default)]
+    pub stored: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,20 +356,71 @@ pub struct ConstraintInfo {
     pub name: String,
     pub kind: ConstraintKind,
     pub columns: Vec<String>,
-    /// Referenced table for foreign keys (qualified as the engine reports it).
+    /// The table a foreign key refers to, by its bare name.
     pub referenced_table: Option<String>,
     pub referenced_columns: Vec<String>,
     /// Engine-provided definition text when available.
     pub definition: String,
+    /// The schema of `referenced_table`, on engines with schemas.
+    #[serde(default)]
+    pub referenced_schema: Option<String>,
+    /// The database of `referenced_table`, where a foreign key can refer to
+    /// another one (MySQL, MariaDB).
+    #[serde(default)]
+    pub referenced_database: Option<String>,
+    /// What a foreign key does, as the engine says it, in upper case:
+    /// `CASCADE`, `SET NULL`, `SET DEFAULT`, `RESTRICT`, `NO ACTION`. Which
+    /// of the last two stands for "nothing was written" differs between
+    /// engines (MariaDB says `RESTRICT`).
+    #[serde(default)]
+    pub on_delete: Option<String>,
+    #[serde(default)]
+    pub on_update: Option<String>,
+    /// False when the engine only records the constraint and does not check it.
+    #[serde(default = "enforced_by_default")]
+    pub enforced: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+fn enforced_by_default() -> bool {
+    true
+}
+
+impl ConstraintInfo {
+    /// An enforced constraint that refers to nothing.
+    pub fn new(name: impl Into<String>, kind: ConstraintKind, columns: Vec<String>) -> Self {
+        Self {
+            name: name.into(),
+            kind,
+            columns,
+            referenced_table: None,
+            referenced_columns: Vec::new(),
+            definition: String::new(),
+            referenced_schema: None,
+            referenced_database: None,
+            on_delete: None,
+            on_update: None,
+            enforced: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableDetails {
     pub columns: Vec<ColumnInfo>,
     pub indexes: Vec<IndexInfo>,
     pub constraints: Vec<ConstraintInfo>,
     /// Native DDL when the engine provides it (`Capabilities::table_ddl`).
     pub ddl: Option<String>,
+    /// Empty when there is none.
+    #[serde(default)]
+    pub comment: String,
+}
+
+/// One table of [`Connector::describe_many`].
+#[derive(Debug)]
+pub struct DescribedTable {
+    pub name: String,
+    pub result: ConnectorResult<TableDetails>,
 }
 
 /// Location of an object. `schema` is `None` for engines without schemas.
@@ -353,6 +468,19 @@ pub enum ConnectorError {
 }
 
 pub type ConnectorResult<T> = Result<T, ConnectorError>;
+
+impl ConnectorError {
+    /// The error is about the connection or the whole operation, so going on
+    /// with the next object makes no sense.
+    pub fn stops_everything(&self) -> bool {
+        matches!(
+            self,
+            ConnectorError::Disconnected(_)
+                | ConnectorError::Cancelled
+                | ConnectorError::Timeout(_)
+        )
+    }
+}
 
 impl From<hds_file_engine::FileEngineError> for ConnectorError {
     fn from(e: hds_file_engine::FileEngineError) -> Self {
@@ -410,6 +538,34 @@ pub trait Connector: Send {
         schema: Option<&str>,
     ) -> ConnectorResult<Vec<DbObject>>;
     fn describe(&mut self, object: &ObjectPath) -> ConnectorResult<TableDetails>;
+    /// [`Connector::describe`] of several tables or views of one schema, in
+    /// the order of `names`, without their `ddl`. A table that cannot be read
+    /// has its own error; a lost connection, a cancel and a timeout end the
+    /// whole call. Server connectors read all tables with a fixed number of
+    /// queries.
+    fn describe_many(
+        &mut self,
+        database: &str,
+        schema: Option<&str>,
+        names: &[String],
+    ) -> ConnectorResult<Vec<DescribedTable>> {
+        let mut out = Vec::with_capacity(names.len());
+        for name in names {
+            let result = self.describe(&ObjectPath {
+                database: database.into(),
+                schema: schema.map(str::to_string),
+                name: name.clone(),
+            });
+            out.push(DescribedTable {
+                name: name.clone(),
+                result: match result {
+                    Err(e) if e.stops_everything() => return Err(e),
+                    result => result.map(|d| TableDetails { ddl: None, ..d }),
+                },
+            });
+        }
+        Ok(out)
+    }
     /// First `limit` rows of a table or view.
     fn preview(&mut self, object: &ObjectPath, limit: usize) -> ConnectorResult<RowSet>;
     /// Run a script in `database` (the connection's default when `None`).
@@ -817,6 +973,117 @@ fn postgres_outside_effect(statement: &str) -> Option<String> {
         .then(|| "a U&\"…\" name".to_string())
 }
 
+/// Shared check of [`Connector::describe_many`]: it says of every table what
+/// [`Connector::describe`] says, in the order asked, and a table that does
+/// not exist has its own error. Returns what was described.
+#[cfg(test)]
+pub(crate) fn check_describe_many(
+    c: &mut dyn Connector,
+    database: &str,
+    schema: Option<&str>,
+    names: &[&str],
+) -> Vec<TableDetails> {
+    let mut asked: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+    asked.insert(1, "no such table".into());
+    let many = c
+        .describe_many(database, schema, &asked)
+        .expect("describe_many");
+    assert!(many.iter().map(|t| &t.name).eq(&asked), "order kept");
+    let mut out = Vec::new();
+    for table in many {
+        let one = c.describe(&ObjectPath {
+            database: database.into(),
+            schema: schema.map(str::to_string),
+            name: table.name.clone(),
+        });
+        match (table.result, one) {
+            (Ok(many), Ok(one)) => {
+                assert_eq!(many.ddl, None, "{}", table.name);
+                assert_eq!(many, TableDetails { ddl: None, ..one }, "{}", table.name);
+                out.push(many);
+            }
+            (Err(many), Err(one)) => {
+                assert_eq!(table.name, "no such table", "{many}");
+                assert_eq!(many.to_string(), one.to_string());
+            }
+            (many, one) => panic!("{}: {many:?} but {one:?}", table.name),
+        }
+    }
+    assert_eq!(out.len(), names.len());
+    assert!(
+        c.describe_many(database, schema, &[])
+            .expect("none")
+            .is_empty()
+    );
+    out
+}
+
+/// HDS-165 with a real driver: decimals come into Data Preparation with
+/// every digit. Creates and drops `table`.
+#[cfg(test)]
+pub(crate) fn check_decimals_are_kept(
+    c: &mut dyn Connector,
+    database: Option<&str>,
+    table: &str,
+    decimal: &str,
+) {
+    use hds_file_engine::analytics::AnalyticsSession;
+    use hds_file_engine::stage::Stager;
+    struct Sink<'a, 'b>(&'a mut Stager<'b>);
+    impl RowSink for Sink<'_, '_> {
+        fn columns(&mut self, columns: &[ColumnMeta]) -> ConnectorResult<()> {
+            Ok(self.0.columns(columns)?)
+        }
+        fn row(&mut self, row: &[Option<String>]) -> ConnectorResult<()> {
+            Ok(self.0.row(row)?)
+        }
+    }
+    // 30 digits.
+    let long = "12345678901234567890.1234567899";
+    c.execute_script(
+        database,
+        &format!(
+            "DROP TABLE IF EXISTS {table}; CREATE TABLE {table} (id INT, amount {decimal}); \
+             INSERT INTO {table} VALUES (1, {long}), (2, 0.5), (3, NULL)"
+        ),
+        1,
+    )
+    .expect("create");
+    let session = AnalyticsSession::new().expect("session");
+    let mut stager = session.stage("t");
+    c.stream_query(
+        database,
+        &format!("SELECT * FROM {table}"),
+        &mut Sink(&mut stager),
+    )
+    .expect("read");
+    let out = stager.finish("v1").expect("stage");
+    assert!(out.text_columns.is_empty(), "{:?}", out.text_columns);
+    let rows = session
+        .run(
+            "SELECT typeof(amount), amount::VARCHAR, (amount * 2)::VARCHAR \
+             FROM hds_stage_t ORDER BY id",
+            10,
+        )
+        .expect("query")
+        .result
+        .rows;
+    assert!(
+        rows[0][0]
+            .as_deref()
+            .is_some_and(|t| t.starts_with("DECIMAL(")),
+        "{rows:?}"
+    );
+    assert_eq!(rows[0][1].as_deref(), Some(long));
+    assert_eq!(
+        rows[0][2].as_deref(),
+        Some("24691357802469135780.2469135798")
+    );
+    assert_eq!(rows[2][1], None);
+    c.execute_script(database, &format!("DROP TABLE {table}"), 1)
+        .expect("drop");
+}
+
 /// Shared check of [`export_query`] for every driver's tests. `table` must
 /// exist, be empty and have the columns `id INT, name VARCHAR(40), note
 /// VARCHAR(40) NULL`.
@@ -1037,6 +1304,28 @@ mod tests {
 
     /// HDS-021: the password buffer, and that of every clone, is a `Zeroizing`
     /// buffer, so it is overwritten when dropped.
+    /// Structures kept by an older version have fewer fields.
+    #[test]
+    fn older_metadata_is_read() {
+        let c: ColumnInfo = serde_json::from_str(
+            r#"{"name":"id","data_type":"int","nullable":false,"default_value":null,"primary_key":true}"#,
+        )
+        .expect("column");
+        assert_eq!((c.identity, c.comment.as_str()), (None, ""));
+        let k: ConstraintInfo = serde_json::from_str(
+            r#"{"name":"k","kind":"unique","columns":["id"],"referenced_table":null,"referenced_columns":[],"definition":""}"#,
+        )
+        .expect("constraint");
+        assert!(
+            k.enforced,
+            "a constraint is enforced unless it says otherwise"
+        );
+        assert_eq!(
+            k,
+            ConstraintInfo::new("k", ConstraintKind::Unique, vec!["id".into()])
+        );
+    }
+
     #[test]
     fn password_buffers_are_zeroed_on_drop() {
         fn zeroed_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}

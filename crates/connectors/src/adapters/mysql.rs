@@ -5,19 +5,17 @@
 //! parameters. MySQL has no schemas inside a database: the navigator shows
 //! objects directly under each database.
 
-use crate::registry::Adapter;
+use crate::registry::{Adapter, ReadOnlyEnforcement};
 use crate::util::{bytes_cell, bytes_exact, quote_mysql_ident};
 use crate::{
-    CancelHandle, ColumnInfo, ColumnMeta, ConnectionConfig, Connector, ConnectorError,
-    ConnectorResult, ConstraintInfo, ConstraintKind, DbObject, Driver, IndexInfo, ObjectKind,
-    ObjectPath, Password, QueryOutcome, RowSet, RowSink, ServerInfo, TableDetails, TlsMode,
-    check_read_only, single_query,
+    CancelHandle, ColumnMeta, ConnectionConfig, Connector, ConnectorError, ConnectorResult,
+    DbObject, DescribedTable, Driver, ObjectKind, ObjectPath, Password, QueryOutcome, RowSet,
+    RowSink, ServerInfo, TableDetails, TlsMode, check_read_only, single_query,
 };
 use hds_core::NetworkPolicy;
 use hds_file_engine::sql_text::split_statements_in;
 use mysql::prelude::Queryable;
 use mysql::{ClientIdentity, Conn, Opts, OptsBuilder, SslOpts, Value};
-use parking_lot::Mutex;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -51,24 +49,108 @@ pub(crate) struct MySqlConnector {
     conn: Conn,
     driver: Driver,
     read_only: bool,
-    mariadb: bool,
+    pub(super) server: ServerKind,
     current_db: Option<String>,
     cancel: Arc<MySqlCancel>,
+}
+
+/// The server that answered, as `SELECT VERSION()` tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ServerKind {
+    MySql {
+        /// `NOT ENFORCED` exists (8.0.16).
+        enforced: bool,
+    },
+    MariaDb,
+    /// Speaks the protocol; differs in read-only transactions and `KILL`.
+    TiDb {
+        /// `KILL QUERY` works like MySQL's (6.1).
+        global_kill: bool,
+    },
+}
+
+/// The numbers `text` starts with: `8.4.3-log` is 8, 4, 3.
+fn version_numbers(text: &str) -> (u32, u32, u32) {
+    let mut parts = text
+        .split(|c: char| !c.is_ascii_digit())
+        .map(|p| p.parse().unwrap_or(0));
+    let mut next = || parts.next().unwrap_or(0);
+    (next(), next(), next())
+}
+
+impl ServerKind {
+    /// `version` is `8.4.3`, `11.4.2-MariaDB-ubu2404` or
+    /// `8.0.11-TiDB-v8.5.7`: MySQL's version, then the server's own.
+    fn of(version: &str) -> Self {
+        let lower = version.to_ascii_lowercase();
+        if let Some((_, own)) = lower.split_once("tidb") {
+            let own = own.trim_start_matches(|c: char| !c.is_ascii_digit());
+            return ServerKind::TiDb {
+                global_kill: version_numbers(own) >= (6, 1, 0),
+            };
+        }
+        if lower.contains("mariadb") {
+            return ServerKind::MariaDb;
+        }
+        ServerKind::MySql {
+            enforced: version_numbers(&lower) >= (8, 0, 16),
+        }
+    }
+
+    /// `information_schema.TABLE_CONSTRAINTS` has the column `ENFORCED`.
+    pub(super) fn has_enforced(self) -> bool {
+        self == ServerKind::MySql { enforced: true }
+    }
+
+    /// The text of an expression as the server would read it.
+    pub(super) fn expression(self, shown: String) -> String {
+        match self {
+            ServerKind::MariaDb => shown,
+            _ => super::mysql_describe::unescape(shown),
+        }
+    }
+
+    /// Whether the server refuses changes in a read-only transaction. TiDB
+    /// refuses the statement that starts one, or accepts it and lets the
+    /// changes through, depending on `tidb_enable_noop_functions`.
+    fn read_only_transactions(self) -> bool {
+        !matches!(self, ServerKind::TiDb { .. })
+    }
+
+    /// Starts the transaction that every statement of a read-only
+    /// connection runs in and that is always rolled back.
+    fn begin_read_only(self) -> &'static str {
+        if self.read_only_transactions() {
+            "START TRANSACTION READ ONLY"
+        } else {
+            "START TRANSACTION"
+        }
+    }
+
+    fn kill_query(self, id: u64) -> String {
+        match self {
+            // Before 6.1 plain KILL is refused: the id may be another server's.
+            ServerKind::TiDb { global_kill: false } => format!("KILL TIDB QUERY {id}"),
+            _ => format!("KILL QUERY {id}"),
+        }
+    }
 }
 
 pub(crate) struct MySqlCancel {
     opts: Opts,
     policy: NetworkPolicy,
-    connection_id: Mutex<u32>,
+    /// The statement that stops this connection's query. The id in it is the
+    /// server's own answer: the one of the handshake has 32 bits, and some
+    /// servers use 64.
+    kill: String,
 }
 
 impl CancelHandle for MySqlCancel {
     fn cancel(&self) -> ConnectorResult<()> {
-        let id = *self.connection_id.lock();
         // Cancelling opens a new connection to the server.
         crate::check_network(&self.policy)?;
         let mut killer = Conn::new(self.opts.clone()).map_err(map_err)?;
-        match killer.query_drop(format!("KILL QUERY {id}")) {
+        match killer.query_drop(&self.kill) {
             Ok(()) => Ok(()),
             // The connection finished in the meantime: nothing to cancel.
             Err(mysql::Error::MySqlError(e)) if e.code == 1094 => Ok(()),
@@ -208,24 +290,25 @@ impl MySqlConnector {
             .ssl_opts(ssl)
             .into();
         let mut conn = Conn::new(opts.clone()).map_err(map_connect_err)?;
-        let version: String = conn
-            .query_first("SELECT VERSION()")
+        let (version, id): (String, u64) = conn
+            .query_first("SELECT VERSION(), CONNECTION_ID()")
             .map_err(map_err)?
-            .unwrap_or_default();
-        if config.read_only {
+            .ok_or_else(|| ConnectorError::Connect("the server did not say what it is".into()))?;
+        let server = ServerKind::of(&version);
+        if config.read_only && server.read_only_transactions() {
             conn.query_drop("SET SESSION TRANSACTION READ ONLY")
                 .map_err(map_err)?;
         }
         let cancel = Arc::new(MySqlCancel {
             opts,
             policy,
-            connection_id: Mutex::new(conn.connection_id()),
+            kill: server.kill_query(id),
         });
         Ok(Self {
             conn,
             driver: config.driver,
             read_only: config.read_only,
-            mariadb: version.to_ascii_lowercase().contains("mariadb"),
+            server,
             current_db: db,
             cancel,
         })
@@ -259,11 +342,16 @@ impl MySqlConnector {
         Ok(())
     }
 
-    fn rows(&mut self, sql: &str, params: Vec<Value>) -> ConnectorResult<Vec<Vec<Option<String>>>> {
+    /// Metadata as text, never shortened.
+    pub(super) fn rows(
+        &mut self,
+        sql: &str,
+        params: Vec<Value>,
+    ) -> ConnectorResult<Vec<Vec<Option<String>>>> {
         let rows: Vec<mysql::Row> = self.conn.exec(sql, params).map_err(map_err)?;
         Ok(rows
             .into_iter()
-            .map(|r| r.unwrap().iter().map(value_text).collect())
+            .map(|r| r.unwrap().iter().map(value_exact).collect())
             .collect())
     }
 
@@ -361,12 +449,28 @@ impl Connector for MySqlConnector {
         self.driver
     }
 
-    /// MySQL and MariaDB answer to each other's clients.
-    fn engine_note(&self) -> Option<String> {
-        let answered = if self.mariadb {
-            Driver::MariaDb
+    fn read_only_enforcement(&self) -> ReadOnlyEnforcement {
+        if self.server.read_only_transactions() {
+            self.driver.read_only
         } else {
-            Driver::MySql
+            ReadOnlyEnforcement::ClientOnly
+        }
+    }
+
+    /// MySQL and MariaDB answer to each other's clients, and other servers
+    /// speak their protocol.
+    fn engine_note(&self) -> Option<String> {
+        let answered = match self.server {
+            ServerKind::MariaDb => Driver::MariaDb,
+            ServerKind::MySql { .. } => Driver::MySql,
+            ServerKind::TiDb { .. } => {
+                return Some(format!(
+                    "The server is TiDB, and this connection is set up as {}. TiDB does not \
+                     refuse changes on a read-only connection itself: only the statement check \
+                     of this app does.",
+                    self.driver.label()
+                ));
+            }
         };
         (answered != self.driver).then(|| {
             format!(
@@ -445,144 +549,31 @@ impl Connector for MySqlConnector {
     }
 
     fn describe(&mut self, object: &ObjectPath) -> ConnectorResult<TableDetails> {
-        let db: Value = object.database.as_str().into();
-        let table: Value = object.name.as_str().into();
-        let col_rows = self.rows(
-            "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY \
-             FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? \
-             ORDER BY ORDINAL_POSITION",
-            vec![db.clone(), table.clone()],
-        )?;
-        if col_rows.is_empty() {
-            return Err(ConnectorError::Query(format!(
-                "{}.{} does not exist",
-                object.database, object.name
-            )));
-        }
-        let mariadb = self.mariadb;
-        let columns = col_rows
-            .into_iter()
-            .map(|r| {
-                let get = |i: usize| r.get(i).cloned().flatten();
-                let mut default_value = get(3);
-                // MariaDB reports "no default" on nullable columns as the
-                // bare word NULL (string defaults are quoted).
-                if mariadb && default_value.as_deref() == Some("NULL") {
-                    default_value = None;
-                }
-                ColumnInfo {
-                    name: get(0).unwrap_or_default(),
-                    data_type: get(1).unwrap_or_default(),
-                    nullable: get(2).as_deref() == Some("YES"),
-                    default_value,
-                    primary_key: get(4).as_deref() == Some("PRI"),
-                }
-            })
-            .collect();
-
-        let mut indexes: Vec<IndexInfo> = Vec::new();
-        for r in self.rows(
-            "SELECT INDEX_NAME, NON_UNIQUE, COLUMN_NAME FROM information_schema.STATISTICS \
-             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY INDEX_NAME, SEQ_IN_INDEX",
-            vec![db.clone(), table.clone()],
-        )? {
-            let name = r.first().cloned().flatten().unwrap_or_default();
-            let column = r
-                .get(2)
-                .cloned()
-                .flatten()
-                .unwrap_or_else(|| "(expression)".into());
-            match indexes.last_mut() {
-                Some(last) if last.name == name => last.columns.push(column),
-                _ => indexes.push(IndexInfo {
-                    primary: name == "PRIMARY",
-                    unique: r.get(1).cloned().flatten().as_deref() == Some("0"),
-                    name,
-                    columns: vec![column],
-                    definition: String::new(),
-                }),
-            }
-        }
-
-        let mut constraints: Vec<ConstraintInfo> = Vec::new();
-        for r in self.rows(
-            "SELECT tc.CONSTRAINT_NAME, tc.CONSTRAINT_TYPE, k.COLUMN_NAME, \
-                    k.REFERENCED_TABLE_SCHEMA, k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME \
-             FROM information_schema.TABLE_CONSTRAINTS tc \
-             LEFT JOIN information_schema.KEY_COLUMN_USAGE k \
-               ON k.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND k.CONSTRAINT_NAME = tc.CONSTRAINT_NAME \
-              AND k.TABLE_SCHEMA = tc.TABLE_SCHEMA AND k.TABLE_NAME = tc.TABLE_NAME \
-             WHERE tc.TABLE_SCHEMA = ? AND tc.TABLE_NAME = ? \
-             ORDER BY tc.CONSTRAINT_NAME, k.ORDINAL_POSITION",
-            vec![db.clone(), table.clone()],
-        )? {
-            let get = |i: usize| r.get(i).cloned().flatten();
-            let name = get(0).unwrap_or_default();
-            let kind = match get(1).unwrap_or_default().as_str() {
-                "PRIMARY KEY" => ConstraintKind::PrimaryKey,
-                "FOREIGN KEY" => ConstraintKind::ForeignKey,
-                "UNIQUE" => ConstraintKind::Unique,
-                "CHECK" => ConstraintKind::Check,
-                _ => continue,
-            };
-            let referenced = match (get(3), get(4)) {
-                (Some(s), Some(t)) => Some(format!("{s}.{t}")),
-                _ => None,
-            };
-            match constraints.last_mut() {
-                Some(last) if last.name == name && last.kind == kind => {
-                    last.columns.extend(get(2));
-                    last.referenced_columns.extend(get(5));
-                }
-                _ => constraints.push(ConstraintInfo {
-                    name,
-                    kind,
-                    columns: get(2).into_iter().collect(),
-                    referenced_table: referenced,
-                    referenced_columns: get(5).into_iter().collect(),
-                    definition: String::new(),
-                }),
-            }
-        }
-        match self.rows(
-            "SELECT cc.CONSTRAINT_NAME, cc.CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS cc \
-             JOIN information_schema.TABLE_CONSTRAINTS tc \
-               ON tc.CONSTRAINT_SCHEMA = cc.CONSTRAINT_SCHEMA AND tc.CONSTRAINT_NAME = cc.CONSTRAINT_NAME \
-             WHERE tc.TABLE_SCHEMA = ? AND tc.TABLE_NAME = ? AND tc.CONSTRAINT_TYPE = 'CHECK'",
-            vec![db, table],
-        ) {
-            Ok(checks) => {
-                for r in checks {
-                    let name = r.first().cloned().flatten().unwrap_or_default();
-                    let clause = r.get(1).cloned().flatten().unwrap_or_default();
-                    if let Some(c) = constraints
-                        .iter_mut()
-                        .find(|c| c.kind == ConstraintKind::Check && c.name == name)
-                    {
-                        c.definition = format!("CHECK ({clause})");
-                    }
-                }
-            }
-            // Servers before MySQL 8.0.16 / MariaDB 10.2 have no such view.
-            Err(e) => tracing::warn!(error = %e, "check constraint definitions unavailable"),
-        }
-
+        let mut details = self
+            .read_tables(&object.database, std::slice::from_ref(&object.name))?
+            .pop()
+            .ok_or_else(|| super::mysql_describe::missing(&object.database, &object.name))?
+            .result?;
         let ddl_sql = format!(
             "SHOW CREATE TABLE {}.{}",
             quote_mysql_ident(&object.database),
             quote_mysql_ident(&object.name)
         );
-        let ddl = self
+        details.ddl = self
             .conn
             .query_first::<mysql::Row, _>(ddl_sql)
             .map_err(map_err)?
-            .and_then(|r| r.unwrap().get(1).and_then(value_text));
-        Ok(TableDetails {
-            columns,
-            indexes,
-            constraints,
-            ddl,
-        })
+            .and_then(|r| r.unwrap().get(1).and_then(value_exact));
+        Ok(details)
+    }
+
+    fn describe_many(
+        &mut self,
+        database: &str,
+        _schema: Option<&str>,
+        names: &[String],
+    ) -> ConnectorResult<Vec<DescribedTable>> {
+        self.describe_tables(database, names)
     }
 
     fn preview(&mut self, object: &ObjectPath, limit: usize) -> ConnectorResult<RowSet> {
@@ -618,7 +609,7 @@ impl Connector for MySqlConnector {
         let started = Instant::now();
         if self.read_only {
             self.conn
-                .query_drop("START TRANSACTION READ ONLY")
+                .query_drop(self.server.begin_read_only())
                 .map_err(map_err)?;
         }
         let count = statements.len();
@@ -686,7 +677,7 @@ impl Connector for MySqlConnector {
         self.check_one_statement(&statement)?;
         if self.read_only {
             self.conn
-                .query_drop("START TRANSACTION READ ONLY")
+                .query_drop(self.server.begin_read_only())
                 .map_err(map_err)?;
         }
         let out = self.stream_text(&statement, sink);
@@ -701,14 +692,16 @@ impl Connector for MySqlConnector {
     /// The session's next transactions read-only for the query, so with
     /// autocommit the query runs in one. In a transaction the person has
     /// open (a `START TRANSACTION` in SQL Studio) MySQL keeps that
-    /// transaction's mode, so there only the statement checks apply.
+    /// transaction's mode, so there only the statement checks apply. So they
+    /// do on TiDB, which has no read-only transactions (and no functions
+    /// that could change data in a query).
     fn stream_query_read_only(
         &mut self,
         database: Option<&str>,
         sql: &str,
         sink: &mut dyn RowSink,
     ) -> ConnectorResult<u64> {
-        if self.read_only {
+        if self.read_only || !self.server.read_only_transactions() {
             return self.stream_query(database, sql, sink);
         }
         let statement = single_query(self.driver, sql)?;
@@ -737,7 +730,7 @@ impl Connector for MySqlConnector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{connect, execute_with_timeout};
+    use crate::{ConstraintKind, Generated, Identity, connect, execute_with_timeout};
     use hds_core::NetworkPolicy;
 
     fn config() -> Option<(ConnectionConfig, Password)> {
@@ -757,6 +750,271 @@ mod tests {
         }
         c.tls.mode = TlsMode::Disable;
         Some((c, Password::new(pw)))
+    }
+
+    #[test]
+    fn servers_are_told_apart_by_their_version() {
+        let mysql = |enforced| ServerKind::MySql { enforced };
+        let tidb = |global_kill| ServerKind::TiDb { global_kill };
+        for (version, kind, kill) in [
+            ("8.4.3", mysql(true), "KILL QUERY 7"),
+            ("8.0.16-log", mysql(true), "KILL QUERY 7"),
+            ("8.0.15", mysql(false), "KILL QUERY 7"),
+            ("5.7.44-log", mysql(false), "KILL QUERY 7"),
+            (
+                "11.4.2-MariaDB-ubu2404",
+                ServerKind::MariaDb,
+                "KILL QUERY 7",
+            ),
+            ("8.0.11-TiDB-v8.5.7", tidb(true), "KILL QUERY 7"),
+            ("5.7.25-TiDB-v6.1.0", tidb(true), "KILL QUERY 7"),
+            ("5.7.25-TiDB-v5.4.3", tidb(false), "KILL TIDB QUERY 7"),
+        ] {
+            assert_eq!(ServerKind::of(version), kind, "{version}");
+            assert_eq!(kind.kill_query(7), kill, "{version}");
+        }
+        // Ids of 64 bits are not cut.
+        assert!(
+            tidb(true)
+                .kill_query(u64::MAX)
+                .ends_with(&u64::MAX.to_string())
+        );
+        // TiDB refuses `READ ONLY` here, or accepts it without effect.
+        assert_eq!(tidb(true).begin_read_only(), "START TRANSACTION");
+        assert_eq!(mysql(true).begin_read_only(), "START TRANSACTION READ ONLY");
+        assert!(!tidb(true).has_enforced() && !ServerKind::MariaDb.has_enforced());
+    }
+
+    /// The id that Stop uses is the one the server gives this session.
+    #[test]
+    #[ignore = "needs a MySQL or MariaDB server (HDS_TEST_MYSQL)"]
+    fn stop_names_this_session() {
+        let Some((cfg, pw)) = config() else {
+            eprintln!("HDS_TEST_MYSQL not set; MySQL tests need a server");
+            return;
+        };
+        let mut c = MySqlConnector::connect(&cfg, &pw, NetworkPolicy::default()).expect("connect");
+        let id = c.rows("SELECT CONNECTION_ID()", vec![]).expect("id")[0][0]
+            .clone()
+            .expect("id");
+        assert_eq!(c.cancel.kill, format!("KILL QUERY {id}"));
+        assert_eq!(
+            c.read_only_enforcement(),
+            ReadOnlyEnforcement::ServerEnforced
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a MySQL or MariaDB server (HDS_TEST_MYSQL)"]
+    fn mysql_decimals_are_kept() {
+        let Some((cfg, pw)) = config() else {
+            eprintln!("HDS_TEST_MYSQL not set; MySQL tests need a server");
+            return;
+        };
+        let mut c = connect(&cfg, &pw, &NetworkPolicy::default()).expect("connect");
+        let table = format!("hds_decimal_{}", std::process::id());
+        crate::check_decimals_are_kept(c.as_mut(), None, &table, "DECIMAL(65,30)");
+        crate::check_decimals_are_kept(c.as_mut(), None, &table, "DECIMAL(38,10)");
+    }
+
+    /// A column as a definition would write it, from what `describe` says.
+    fn column_line(c: &crate::ColumnInfo) -> String {
+        let mut line = format!("{} {}", quote_mysql_ident(&c.name), c.data_type);
+        if let Some(x) = &c.collation {
+            line += &format!(" COLLATE {x}");
+        }
+        if let Some(g) = &c.generated {
+            let kind = if g.stored { "STORED" } else { "VIRTUAL" };
+            line += &format!(" GENERATED ALWAYS AS ({}) {kind}", g.expression);
+        } else {
+            line += if c.nullable { " NULL" } else { " NOT NULL" };
+        }
+        if let Some(d) = &c.default_value {
+            line += &format!(" DEFAULT {d}");
+        }
+        if let Some(u) = &c.on_update {
+            line += &format!(" ON UPDATE {u}");
+        }
+        if c.identity.is_some() {
+            line += " AUTO_INCREMENT";
+        }
+        let sql = hds_file_engine::sql_traits::SqlTraits::MYSQL;
+        line + &format!(" COMMENT {}", sql.literal(&c.comment))
+    }
+
+    #[test]
+    #[ignore = "needs a MySQL or MariaDB server (HDS_TEST_MYSQL)"]
+    fn mysql_columns_and_keys_in_detail() {
+        let Some((cfg, pw)) = config() else {
+            eprintln!("HDS_TEST_MYSQL not set; MySQL tests need a server");
+            return;
+        };
+        let mut c = connect(&cfg, &pw, &NetworkPolicy::default()).expect("connect");
+        let clean = "DROP VIEW IF EXISTS hds_d_seen; DROP TABLE IF EXISTS hds_d_copy; \
+                     DROP TABLE IF EXISTS `hds_d_odd ``x``.y`; DROP TABLE IF EXISTS hds_d_other; \
+                     DROP TABLE IF EXISTS hds_d_parent;";
+        c.execute_script(
+            None,
+            &format!(
+                r"{clean}
+                CREATE TABLE hds_d_parent (a INT, b INT, PRIMARY KEY (a, b)) COMMENT 'it''s a \\ parent';
+                CREATE TABLE hds_d_other (id INT PRIMARY KEY, s VARCHAR(9), CONSTRAINT hds_d_ck2 CHECK (id > 3));
+                CREATE TABLE `hds_d_odd ``x``.y` (
+                  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY COMMENT 'the ''k'' one',
+                  s VARCHAR(40) DEFAULT 'abc', q VARCHAR(40) DEFAULT 'it''s \\ x',
+                  nu VARCHAR(10) DEFAULT 'NULL', ct VARCHAR(40) DEFAULT 'CURRENT_TIMESTAMP',
+                  em VARCHAR(5) NOT NULL DEFAULT '', n DECIMAL(10,2) DEFAULT 1.5, neg INT DEFAULT -3,
+                  bt BIT(4) DEFAULT b'101', bo BOOLEAN DEFAULT TRUE, d DATE DEFAULT '2020-01-02',
+                  y YEAR DEFAULT 2020, e ENUM('a','b''c') DEFAULT 'b''c', st SET('x','y') DEFAULT 'x,y',
+                  bi BINARY(3) DEFAULT 'abc', vb VARBINARY(5) DEFAULT '',
+                  ts TIMESTAMP(3) NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+                  dt DATETIME DEFAULT NOW(), ou DATETIME NULL ON UPDATE CURRENT_TIMESTAMP,
+                  ex VARCHAR(40) DEFAULT (concat('a''b','\\','c')), exn INT DEFAULT (1+2),
+                  gv VARCHAR(80) AS (concat(s,' ''q\\ ')) VIRTUAL COMMENT 'gen', gs INT AS (neg*2) STORED,
+                  c1 VARCHAR(10) COLLATE utf8mb4_bin, c2 VARCHAR(10) CHARACTER SET latin1,
+                  pa INT, pb INT, o INT, o2 INT,
+                  CONSTRAINT x UNIQUE (pa, pb),
+                  CONSTRAINT x FOREIGN KEY (pa, pb) REFERENCES hds_d_parent (a, b) ON DELETE CASCADE ON UPDATE SET NULL,
+                  CONSTRAINT hds_d_plain FOREIGN KEY (o) REFERENCES hds_d_other (id),
+                  CONSTRAINT hds_d_ck CHECK (s <> 'it''s \\'));
+                CREATE VIEW hds_d_seen AS SELECT id, s FROM `hds_d_odd ``x``.y`"
+            ),
+            1,
+        )
+        .expect("setup");
+        let t = crate::check_describe_many(
+            c.as_mut(),
+            &cfg.database,
+            None,
+            &[
+                "hds_d_odd `x`.y",
+                "hds_d_parent",
+                "hds_d_other",
+                "hds_d_seen",
+            ],
+        );
+        assert_eq!(t[1].comment, "it's a \\ parent");
+        assert_eq!((t[3].comment.as_str(), t[3].columns.len()), ("", 2));
+        let column = |n: &str| {
+            t[0].columns
+                .iter()
+                .find(|c| c.name == n)
+                .unwrap_or_else(|| panic!("{n}"))
+        };
+        assert_eq!(column("id").identity, Some(Identity::default()));
+        assert_eq!(column("id").comment, "the 'k' one");
+        assert_eq!(column("s").identity, None);
+        for (name, default) in [
+            ("s", "'abc'"),
+            ("q", r"'it''s \\ x'"),
+            ("nu", "'NULL'"),
+            ("ct", "'CURRENT_TIMESTAMP'"),
+            ("em", "''"),
+            ("n", "1.50"),
+            ("neg", "-3"),
+            ("bt", "b'101'"),
+            ("bo", "1"),
+            ("d", "'2020-01-02'"),
+            ("y", "2020"),
+            ("e", "'b''c'"),
+            ("st", "'x,y'"),
+            ("vb", "''"),
+        ] {
+            assert_eq!(
+                column(name).default_value.as_deref(),
+                Some(default),
+                "{name}"
+            );
+        }
+        for name in ["ou", "gv", "gs", "c1", "o"] {
+            assert_eq!(column(name).default_value, None, "{name}");
+        }
+        let now = |s: &Option<String>| {
+            s.as_deref()
+                .is_some_and(|s| s.to_uppercase().starts_with("CURRENT_TIMESTAMP(3)"))
+        };
+        assert!(now(&column("ts").default_value) && now(&column("ts").on_update));
+        assert!(column("ou").on_update.is_some() && column("dt").on_update.is_none());
+        assert!(matches!(
+            &column("gv").generated,
+            Some(Generated { stored: false, .. })
+        ));
+        assert!(matches!(
+            &column("gs").generated,
+            Some(Generated { stored: true, .. })
+        ));
+        assert_eq!(column("gv").comment, "gen");
+        assert_eq!(column("c1").collation.as_deref(), Some("utf8mb4_bin"));
+        assert_eq!(column("c2").collation.as_deref(), Some("latin1_swedish_ci"));
+        assert_eq!(column("s").collation, None);
+
+        // A unique and a foreign key of one name are two constraints.
+        let key = |n: &str, kind| {
+            t[0].constraints
+                .iter()
+                .find(|k| k.name == n && k.kind == kind)
+                .unwrap_or_else(|| panic!("{n}"))
+        };
+        let unique = key("x", ConstraintKind::Unique);
+        assert_eq!(unique.columns, ["pa", "pb"]);
+        assert_eq!(
+            (&unique.referenced_table, &unique.on_delete),
+            (&None, &None)
+        );
+        let fk = key("x", ConstraintKind::ForeignKey);
+        assert_eq!(
+            (&fk.columns[..], &fk.referenced_columns[..]),
+            (
+                &["pa".to_string(), "pb".into()][..],
+                &["a".to_string(), "b".into()][..]
+            )
+        );
+        assert_eq!(fk.referenced_table.as_deref(), Some("hds_d_parent"));
+        assert_eq!(fk.referenced_database.as_deref(), Some(&*cfg.database));
+        assert_eq!(fk.on_delete.as_deref(), Some("CASCADE"));
+        assert_eq!(fk.on_update.as_deref(), Some("SET NULL"));
+        assert_eq!(fk.definition, "ON UPDATE SET NULL ON DELETE CASCADE");
+        let plain = key("hds_d_plain", ConstraintKind::ForeignKey);
+        assert!(matches!(
+            plain.on_delete.as_deref(),
+            Some("NO ACTION" | "RESTRICT")
+        ));
+        assert_eq!(plain.definition, "");
+        let check = key("hds_d_ck", ConstraintKind::Check);
+        assert!(
+            check.definition.starts_with("CHECK (") && !check.definition.contains(r"\'it"),
+            "{}",
+            check.definition
+        );
+        assert!(
+            t[2].constraints
+                .iter()
+                .any(|k| k.definition.contains("> 3"))
+        );
+
+        // What was read makes the same columns again.
+        let lines: Vec<String> = t[0].columns.iter().map(column_line).collect();
+        c.execute_script(
+            None,
+            &format!(
+                "CREATE TABLE hds_d_copy ({}, PRIMARY KEY (id), CONSTRAINT hds_d_ck3 {})",
+                lines.join(", "),
+                check.definition
+            ),
+            1,
+        )
+        .unwrap_or_else(|e| panic!("{e}\n{}", lines.join("\n")));
+        let copy = c
+            .describe(&ObjectPath {
+                database: cfg.database.clone(),
+                schema: None,
+                name: "hds_d_copy".into(),
+            })
+            .expect("copy");
+        assert_eq!(copy.columns, t[0].columns);
+        let check3 = copy.constraints.iter().find(|k| k.name == "hds_d_ck3");
+        assert_eq!(check3.map(|k| &k.definition), Some(&check.definition));
+        c.execute_script(None, clean, 1).expect("cleanup");
     }
 
     /// Review of scan C45: on a writable connection a read-only export
@@ -1043,10 +1301,8 @@ mod tests {
             .iter()
             .find(|k| k.kind == ConstraintKind::ForeignKey)
             .expect("fk");
-        assert_eq!(
-            fk.referenced_table.as_deref(),
-            Some(&*format!("{}.hds_customers", cfg.database))
-        );
+        assert_eq!(fk.referenced_table.as_deref(), Some("hds_customers"));
+        assert_eq!(fk.referenced_database.as_deref(), Some(&*cfg.database));
         assert_eq!(fk.referenced_columns, vec!["id".to_string()]);
         assert!(d.ddl.as_deref().unwrap_or("").contains("CREATE TABLE"));
         let cust = c

@@ -8,21 +8,26 @@
 //! stored SQL reads.
 
 use crate::registry::Adapter;
+use crate::util::describe_in_batches;
 use crate::{
     CancelHandle, ColumnInfo, ConnectionConfig, Connector, ConnectorError, ConnectorResult,
-    ConstraintInfo, ConstraintKind, DbObject, Driver, IndexInfo, ObjectKind, ObjectPath,
-    QueryOutcome, RowSet, RowSink, ServerInfo, TableDetails, check_read_only, single_query,
+    ConstraintInfo, ConstraintKind, DbObject, DescribedTable, Driver, Generated, IndexInfo,
+    ObjectKind, ObjectPath, QueryOutcome, RowSet, RowSink, ServerInfo, TableDetails,
+    check_read_only, single_query,
 };
 use duckdb::{AccessMode, Config, Connection, InterruptHandle, params_from_iter};
 use hds_file_engine::analytics::{check_statement_allowed, collect, safe_settings};
 use hds_file_engine::cells::{append_batch_exact, columns_from_schema};
 use hds_file_engine::sql_text::{Dialect, quote_ident, split_statements_in};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-/// Separator for list values flattened to text in metadata queries.
+/// Separator for list values flattened to text in metadata queries, and how
+/// SQL writes it.
 const SEP: char = '\u{1f}';
+const SEP_SQL: &str = "chr(31)";
 
 /// Opens DuckDB files.
 pub(crate) struct DuckDbAdapter;
@@ -114,6 +119,148 @@ impl DuckDbConnector {
         Ok(out)
     }
 
+    /// The structure of `names`, in that order, without their DDL.
+    fn read_tables(
+        &self,
+        db: &str,
+        schema: &str,
+        names: &[String],
+    ) -> ConnectorResult<Vec<DescribedTable>> {
+        let marks = vec!["?"; names.len()].join(", ");
+        let mut params = vec![db, schema];
+        params.extend(names.iter().map(String::as_str));
+        let place = |name_column: &str| {
+            format!("database_name = ? AND schema_name = ? AND {name_column} IN ({marks})")
+        };
+        let of_table = place("table_name");
+        let mut tables: HashMap<String, TableDetails> = HashMap::new();
+
+        let twice: Vec<&str> = params.iter().chain(&params).copied().collect();
+        for r in self.strings(
+            &format!(
+                "SELECT table_name, comment FROM duckdb_tables() WHERE {of_table} \
+                 UNION ALL SELECT view_name, comment FROM duckdb_views() WHERE {}",
+                place("view_name")
+            ),
+            &twice,
+        )? {
+            let [Some(name), comment] = &r[..] else {
+                continue;
+            };
+            tables.entry(name.clone()).or_default().comment = comment.clone().unwrap_or_default();
+        }
+        for r in self.strings(
+            &format!(
+                "SELECT table_name, \
+                        coalesce(constraint_name, constraint_type || ' ' || constraint_index), \
+                        constraint_type, constraint_text, \
+                        array_to_string(constraint_column_names, {SEP_SQL}), referenced_table, \
+                        array_to_string(referenced_column_names, {SEP_SQL}) \
+                 FROM duckdb_constraints() WHERE {of_table} \
+                   AND constraint_type IN ('PRIMARY KEY', 'FOREIGN KEY', 'UNIQUE', 'CHECK') \
+                 ORDER BY table_name, constraint_index"
+            ),
+            &params,
+        )? {
+            let kind = match r[2].as_deref() {
+                Some("PRIMARY KEY") => ConstraintKind::PrimaryKey,
+                Some("FOREIGN KEY") => ConstraintKind::ForeignKey,
+                Some("UNIQUE") => ConstraintKind::Unique,
+                Some("CHECK") => ConstraintKind::Check,
+                _ => continue,
+            };
+            let Some(table) = r[0].as_ref().and_then(|t| tables.get_mut(t)) else {
+                continue;
+            };
+            let foreign = kind == ConstraintKind::ForeignKey;
+            // A foreign key stays in its schema, and refuses to change with
+            // the row it refers to: DuckDB has no other action.
+            let action = foreign.then(|| "NO ACTION".to_string());
+            table.constraints.push(ConstraintInfo {
+                referenced_table: r[5].clone().filter(|s| !s.is_empty()),
+                referenced_schema: foreign.then(|| schema.to_string()),
+                referenced_columns: split_list(r[6].clone()),
+                definition: r[3].clone().unwrap_or_default(),
+                on_delete: action.clone(),
+                on_update: action,
+                ..ConstraintInfo::new(
+                    r[1].clone().unwrap_or_default(),
+                    kind,
+                    split_list(r[4].clone()),
+                )
+            });
+        }
+        for r in self.strings(
+            &format!(
+                "SELECT table_name, column_name, data_type, is_nullable::VARCHAR, column_default, \
+                        comment, is_generated::VARCHAR, generation_expression \
+                 FROM duckdb_columns() WHERE {of_table} ORDER BY table_name, column_index"
+            ),
+            &params,
+        )? {
+            let Some(table) = r[0].as_ref().and_then(|t| tables.get_mut(t)) else {
+                continue;
+            };
+            let name = r[1].clone().unwrap_or_default();
+            let primary_key = table
+                .constraints
+                .iter()
+                .any(|c| c.kind == ConstraintKind::PrimaryKey && c.columns.contains(&name));
+            // Generated columns are computed when read; `column_default`
+            // repeats their expression.
+            let generated = (r[6].as_deref() == Some("true")).then(|| Generated {
+                expression: r[7].clone().unwrap_or_default(),
+                stored: false,
+            });
+            table.columns.push(ColumnInfo {
+                nullable: r[3].as_deref() == Some("true"),
+                default_value: r[4].clone().filter(|_| generated.is_none()),
+                primary_key,
+                comment: r[5].clone().unwrap_or_default(),
+                generated,
+                ..ColumnInfo::new(name, r[2].clone().unwrap_or_default())
+            });
+        }
+        for r in self.strings(
+            &format!(
+                "SELECT table_name, index_name, is_unique::VARCHAR, is_primary::VARCHAR, \
+                        expressions, sql \
+                 FROM duckdb_indexes() WHERE {of_table} ORDER BY table_name, index_name"
+            ),
+            &params,
+        )? {
+            let Some(table) = r[0].as_ref().and_then(|t| tables.get_mut(t)) else {
+                continue;
+            };
+            table.indexes.push(IndexInfo {
+                name: r[1].clone().unwrap_or_default(),
+                unique: r[2].as_deref() == Some("true"),
+                primary: r[3].as_deref() == Some("true"),
+                columns: r[4]
+                    .as_deref()
+                    .map(|e| {
+                        e.trim_matches(|c| c == '[' || c == ']')
+                            .split(", ")
+                            .map(|s| s.trim_matches('\'').to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                definition: r[5].clone().unwrap_or_default(),
+            });
+        }
+        Ok(names
+            .iter()
+            .map(|name| DescribedTable {
+                name: name.clone(),
+                result: tables
+                    .get(name)
+                    .filter(|t| !t.columns.is_empty())
+                    .cloned()
+                    .ok_or_else(|| missing(db, schema, name)),
+            })
+            .collect())
+    }
+
     fn qualified(object: &ObjectPath) -> String {
         format!(
             "{}.{}.{}",
@@ -122,6 +269,10 @@ impl DuckDbConnector {
             quote_ident(&object.name)
         )
     }
+}
+
+fn missing(db: &str, schema: &str, table: &str) -> ConnectorError {
+    ConnectorError::Query(format!("{db}.{schema}.{table} does not exist"))
 }
 
 fn split_list(v: Option<String>) -> Vec<String> {
@@ -205,93 +356,12 @@ impl Connector for DuckDbConnector {
         let db = object.database.as_str();
         let schema = object.schema.as_deref().unwrap_or("main");
         let t = object.name.as_str();
-        let sep = SEP.to_string();
-        let constraint_rows = self.strings(
-            "SELECT coalesce(constraint_name, constraint_type || ' ' || constraint_index), \
-                    constraint_type, constraint_text, \
-                    array_to_string(constraint_column_names, ?4), referenced_table, \
-                    array_to_string(referenced_column_names, ?4) \
-             FROM duckdb_constraints() \
-             WHERE database_name = ?1 AND schema_name = ?2 AND table_name = ?3 \
-               AND constraint_type IN ('PRIMARY KEY', 'FOREIGN KEY', 'UNIQUE', 'CHECK') \
-             ORDER BY constraint_index",
-            &[db, schema, t, &sep],
-        )?;
-        let mut pk_columns: Vec<String> = Vec::new();
-        let constraints: Vec<ConstraintInfo> = constraint_rows
-            .into_iter()
-            .filter_map(|r| {
-                let kind = match r[1].as_deref() {
-                    Some("PRIMARY KEY") => ConstraintKind::PrimaryKey,
-                    Some("FOREIGN KEY") => ConstraintKind::ForeignKey,
-                    Some("UNIQUE") => ConstraintKind::Unique,
-                    Some("CHECK") => ConstraintKind::Check,
-                    _ => return None,
-                };
-                let columns = split_list(r[3].clone());
-                if kind == ConstraintKind::PrimaryKey {
-                    pk_columns.extend(columns.iter().cloned());
-                }
-                Some(ConstraintInfo {
-                    name: r[0].clone().unwrap_or_default(),
-                    kind,
-                    columns,
-                    referenced_table: r[4].clone().filter(|s| !s.is_empty()),
-                    referenced_columns: split_list(r[5].clone()),
-                    definition: r[2].clone().unwrap_or_default(),
-                })
-            })
-            .collect();
-        let columns: Vec<ColumnInfo> = self
-            .strings(
-                "SELECT column_name, data_type, is_nullable::VARCHAR, column_default \
-                 FROM duckdb_columns() \
-                 WHERE database_name = ?1 AND schema_name = ?2 AND table_name = ?3 \
-                 ORDER BY column_index",
-                &[db, schema, t],
-            )?
-            .into_iter()
-            .map(|r| {
-                let name = r[0].clone().unwrap_or_default();
-                ColumnInfo {
-                    primary_key: pk_columns.contains(&name),
-                    name,
-                    data_type: r[1].clone().unwrap_or_default(),
-                    nullable: r[2].as_deref() == Some("true"),
-                    default_value: r[3].clone(),
-                }
-            })
-            .collect();
-        if columns.is_empty() {
-            return Err(ConnectorError::Query(format!(
-                "{db}.{schema}.{t} does not exist"
-            )));
-        }
-        let indexes = self
-            .strings(
-                "SELECT index_name, is_unique::VARCHAR, is_primary::VARCHAR, expressions, sql \
-                 FROM duckdb_indexes() \
-                 WHERE database_name = ?1 AND schema_name = ?2 AND table_name = ?3 ORDER BY 1",
-                &[db, schema, t],
-            )?
-            .into_iter()
-            .map(|r| IndexInfo {
-                name: r[0].clone().unwrap_or_default(),
-                unique: r[1].as_deref() == Some("true"),
-                primary: r[2].as_deref() == Some("true"),
-                columns: r[3]
-                    .clone()
-                    .map(|e| {
-                        e.trim_matches(|c| c == '[' || c == ']')
-                            .split(", ")
-                            .map(|s| s.trim_matches('\'').to_string())
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                definition: r[4].clone().unwrap_or_default(),
-            })
-            .collect();
-        let ddl = self
+        let mut details = self
+            .read_tables(db, schema, std::slice::from_ref(&object.name))?
+            .pop()
+            .ok_or_else(|| missing(db, schema, t))?
+            .result?;
+        details.ddl = self
             .strings(
                 "SELECT sql FROM duckdb_tables() WHERE database_name = ?1 AND schema_name = ?2 AND table_name = ?3 \
                  UNION ALL \
@@ -301,12 +371,19 @@ impl Connector for DuckDbConnector {
             .into_iter()
             .next()
             .and_then(|r| r.into_iter().next().flatten());
-        Ok(TableDetails {
-            columns,
-            indexes,
-            constraints,
-            ddl,
-        })
+        Ok(details)
+    }
+
+    /// DuckDB's catalogue functions read the whole file each time, so the
+    /// tables are read together.
+    fn describe_many(
+        &mut self,
+        database: &str,
+        schema: Option<&str>,
+        names: &[String],
+    ) -> ConnectorResult<Vec<DescribedTable>> {
+        let schema = schema.unwrap_or("main");
+        describe_in_batches(names, |batch| self.read_tables(database, schema, batch))
     }
 
     fn preview(&mut self, object: &ObjectPath, limit: usize) -> ConnectorResult<RowSet> {
@@ -540,6 +617,68 @@ mod tests {
         .expect_err("timeout");
         assert!(matches!(e, ConnectorError::Timeout(1)), "{e}");
         c.ping().expect("alive");
+    }
+
+    #[test]
+    fn duckdb_columns_and_keys_in_detail() {
+        let d = tempfile::tempdir().expect("tmp");
+        let p = d.path().join("detail.duckdb");
+        Connection::open(&p)
+            .and_then(|c| {
+                c.execute_batch(
+                    r#"CREATE SCHEMA s;
+                       CREATE TABLE s.customers (id INTEGER PRIMARY KEY);
+                       CREATE TABLE customers (id INTEGER PRIMARY KEY);
+                       COMMENT ON TABLE s.customers IS 'who buys';
+                       CREATE TABLE s."odd ""name"".x" (
+                         a INTEGER, b INTEGER, t VARCHAR DEFAULT 'it''s',
+                         g INTEGER GENERATED ALWAYS AS (a * 2) VIRTUAL,
+                         c INTEGER REFERENCES s.customers (id),
+                         PRIMARY KEY (a, b));
+                       COMMENT ON COLUMN s."odd ""name"".x".t IS 'text';
+                       CREATE VIEW s.seen AS SELECT a, t FROM s."odd ""name"".x";"#,
+                )
+            })
+            .expect("fixture");
+        let mut cfg = ConnectionConfig::new(Driver::DuckDb);
+        cfg.file_path = p.display().to_string();
+        let mut c = connect(&cfg, &Password::none(), &NetworkPolicy::default()).expect("open");
+        let odd = "odd \"name\".x";
+        let t = crate::check_describe_many(
+            c.as_mut(),
+            "detail",
+            Some("s"),
+            &[odd, "customers", "seen"],
+        );
+        assert_eq!(t[1].comment, "who buys");
+        let [a, b, text, g, _] = &t[0].columns[..] else {
+            panic!("{:?}", t[0].columns);
+        };
+        assert!(a.primary_key && b.primary_key && !text.primary_key);
+        assert_eq!(text.comment, "text");
+        assert_eq!(text.default_value.as_deref(), Some("'it''s'"));
+        assert_eq!(g.default_value, None, "an expression is not a default");
+        let generated = g.generated.as_ref().expect("generated");
+        assert!(generated.expression.contains("a * 2"), "{generated:?}");
+        assert!(!generated.stored);
+        let fk = t[0]
+            .constraints
+            .iter()
+            .find(|k| k.kind == ConstraintKind::ForeignKey)
+            .expect("fk");
+        assert_eq!(fk.referenced_schema.as_deref(), Some("s"));
+        assert_eq!(fk.referenced_table.as_deref(), Some("customers"));
+        assert_eq!(fk.referenced_columns, ["id"]);
+        assert_eq!(fk.on_delete.as_deref(), Some("NO ACTION"));
+        assert_eq!(t[2].columns.len(), 2);
+    }
+
+    #[test]
+    fn duckdb_decimals_are_kept() {
+        let d = tempfile::tempdir().expect("tmp");
+        let cfg = fixture(d.path());
+        let mut c = connect(&cfg, &Password::none(), &NetworkPolicy::default()).expect("open");
+        crate::check_decimals_are_kept(c.as_mut(), None, "sums", "DECIMAL(38,10)");
     }
 
     #[test]

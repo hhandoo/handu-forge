@@ -7,23 +7,24 @@
 //! queries use bound parameters.
 
 use crate::registry::Adapter;
-use crate::util::cell;
+use crate::util::{cell, describe_in_batches};
 use crate::{
     CancelHandle, ColumnInfo, ColumnMeta, ConnectionConfig, Connector, ConnectorError,
-    ConnectorResult, ConstraintInfo, ConstraintKind, DbObject, Driver, IndexInfo, ObjectKind,
-    ObjectPath, Password, QueryOutcome, RowSet, RowSink, ServerInfo, TableDetails, TlsMode,
-    check_read_only, single_query,
+    ConnectorResult, ConstraintInfo, ConstraintKind, DbObject, DescribedTable, Driver, Generated,
+    Identity, IndexInfo, ObjectKind, ObjectPath, Password, QueryOutcome, RowSet, RowSink,
+    ServerInfo, TableDetails, TlsMode, check_read_only, single_query,
 };
 use futures_util::{StreamExt, pin_mut};
 use hds_core::NetworkPolicy;
 use hds_file_engine::sql_text::{is_row_returning, quote_ident, split_statements_in};
 use parking_lot::Mutex;
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::runtime::Runtime;
 use tokio_postgres::error::SqlState;
-use tokio_postgres::{CancelToken, Client, Config, NoTls, SimpleQueryMessage};
+use tokio_postgres::{CancelToken, Client, Config, NoTls, SimpleQueryMessage, SimpleQueryStream};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 #[derive(Clone)]
@@ -58,6 +59,8 @@ pub(crate) struct PgConnector {
     tls: Tls,
     read_only: bool,
     default_db: String,
+    /// `server_version_num`: 160004 is 16.4.
+    version: i32,
     clients: HashMap<String, Client>,
     cancel: Arc<PgCancel>,
 }
@@ -214,7 +217,7 @@ impl PgConnector {
             policy: policy.clone(),
         });
         let read_only = config.read_only;
-        let default_db = rt
+        let row = rt
             .block_on(async {
                 if read_only {
                     client
@@ -222,11 +225,15 @@ impl PgConnector {
                         .await?;
                 }
                 client
-                    .query_one("SELECT current_database()::text", &[])
+                    .query_one(
+                        "SELECT current_database()::text, \
+                                current_setting('server_version_num')::int",
+                        &[],
+                    )
                     .await
             })
-            .map_err(map_err)?
-            .get::<_, String>(0);
+            .map_err(map_err)?;
+        let default_db: String = row.get(0);
         let mut clients = HashMap::new();
         clients.insert(default_db.clone(), client);
         Ok(Self {
@@ -237,6 +244,7 @@ impl PgConnector {
             tls,
             read_only,
             default_db,
+            version: row.get(1),
             clients,
             cancel,
         })
@@ -294,18 +302,244 @@ impl PgConnector {
         self.rt.block_on(client.query(sql, params)).map_err(map_err)
     }
 
-    fn relation_oid(&mut self, object: &ObjectPath) -> ConnectorResult<u32> {
-        let schema = object.schema.clone().unwrap_or_else(|| "public".into());
-        let rows = self.query_strings(
-            Some(&object.database),
-            "SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = $1 AND c.relname = $2",
-            &[&schema, &object.name],
-        )?;
-        rows.first().map(|r| r.get::<_, u32>(0)).ok_or_else(|| {
-            ConnectorError::Query(format!("{schema}.{} does not exist", object.name))
-        })
+    /// The structure of `names`, in that order: one query each for the
+    /// tables, their columns, indexes and constraints.
+    fn read_tables(
+        &mut self,
+        database: &str,
+        schema: &str,
+        names: &[String],
+    ) -> ConnectorResult<Vec<DescribedTable>> {
+        let db = Some(database);
+        let mut oids: HashMap<String, u32> = HashMap::new();
+        let mut tables: HashMap<u32, TableDetails> = HashMap::new();
+        for r in self.query_strings(
+            db,
+            "SELECT c.oid, c.relname::text, coalesce(obj_description(c.oid, 'pg_class'), '')::text \
+             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = $1 AND c.relname = ANY ($2)",
+            &[&schema, &names],
+        )? {
+            oids.insert(r.get(1), r.get(0));
+            tables.insert(
+                r.get(0),
+                TableDetails {
+                    comment: r.get(2),
+                    ..Default::default()
+                },
+            );
+        }
+        let ids: Vec<u32> = tables.keys().copied().collect();
+
+        for r in self.query_strings(db, &columns_sql(self.version), &[&ids])? {
+            let Some(table) = tables.get_mut(&r.get::<_, u32>(0)) else {
+                continue;
+            };
+            let expression: Option<String> = r.get(4);
+            let generated: String = r.get(7);
+            let (default_value, generated) = if generated.is_empty() {
+                (expression, None)
+            } else {
+                (
+                    None,
+                    Some(Generated {
+                        expression: expression.unwrap_or_default(),
+                        stored: generated == "s",
+                    }),
+                )
+            };
+            let start: Option<i64> = r.get(10);
+            table.columns.push(ColumnInfo {
+                nullable: r.get(3),
+                default_value,
+                primary_key: r.get(5),
+                comment: r.get(6),
+                generated,
+                // Set for identity columns, and for `serial`.
+                identity: start.map(|start| Identity {
+                    always: r.get::<_, String>(8) == "a",
+                    start: Some(start),
+                    increment: r.get(11),
+                }),
+                collation: r.get(9),
+                ..ColumnInfo::new(r.get::<_, String>(1), r.get::<_, String>(2))
+            });
+        }
+        for r in self.query_strings(
+            db,
+            "SELECT ix.indrelid, i.relname::text, ix.indisunique, ix.indisprimary, \
+                    pg_get_indexdef(ix.indexrelid)::text, \
+                    ARRAY(SELECT pg_get_indexdef(ix.indexrelid, k, true)::text \
+                          FROM generate_series(1, ix.indnkeyatts) k ORDER BY k) \
+             FROM pg_index ix JOIN pg_class i ON i.oid = ix.indexrelid \
+             WHERE ix.indrelid = ANY ($1) ORDER BY 1, 2",
+            &[&ids],
+        )? {
+            let Some(table) = tables.get_mut(&r.get::<_, u32>(0)) else {
+                continue;
+            };
+            table.indexes.push(IndexInfo {
+                name: r.get(1),
+                unique: r.get(2),
+                primary: r.get(3),
+                definition: r.get(4),
+                columns: r.get(5),
+            });
+        }
+        for r in self.query_strings(db, &constraints_sql(self.version), &[&ids])? {
+            let Some(table) = tables.get_mut(&r.get::<_, u32>(0)) else {
+                continue;
+            };
+            let kind = match r.get::<_, String>(2).as_str() {
+                "p" => ConstraintKind::PrimaryKey,
+                "f" => ConstraintKind::ForeignKey,
+                "u" => ConstraintKind::Unique,
+                "c" => ConstraintKind::Check,
+                _ => continue,
+            };
+            table.constraints.push(ConstraintInfo {
+                definition: r.get(3),
+                referenced_schema: r.get(5),
+                referenced_table: r.get(6),
+                referenced_columns: r.get(7),
+                on_delete: fk_action(&r.get::<_, String>(8)),
+                on_update: fk_action(&r.get::<_, String>(9)),
+                enforced: r.get(10),
+                ..ConstraintInfo::new(r.get::<_, String>(1), kind, r.get(4))
+            });
+        }
+        Ok(names
+            .iter()
+            .map(|name| DescribedTable {
+                name: name.clone(),
+                result: oids
+                    .get(name)
+                    .and_then(|oid| tables.get(oid))
+                    .cloned()
+                    .ok_or_else(|| missing(schema, name)),
+            })
+            .collect())
     }
+}
+
+fn missing(schema: &str, table: &str) -> ConnectorError {
+    ConnectorError::Query(format!("{schema}.{table} does not exist"))
+}
+
+/// The columns of the tables with the ids `$1`. A sequence belongs to a
+/// column when it is that of an identity column (dependency `i`), or when the
+/// column owns it (`a`) and its default reads it: `serial`.
+fn columns_sql(version: i32) -> String {
+    // Generated columns came with PostgreSQL 12.
+    let generated = if version >= 120_000 {
+        "a.attgenerated::text"
+    } else {
+        "''::text"
+    };
+    format!(
+        "SELECT a.attrelid, a.attname::text, format_type(a.atttypid, a.atttypmod)::text, \
+                NOT a.attnotnull, pg_get_expr(d.adbin, d.adrelid)::text, \
+                EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = a.attrelid \
+                        AND i.indisprimary AND a.attnum = ANY (i.indkey)), \
+                coalesce(col_description(a.attrelid, a.attnum), '')::text, \
+                {generated}, a.attidentity::text, \
+                (SELECT CASE WHEN n.nspname = 'pg_catalog' THEN '' \
+                             ELSE quote_ident(n.nspname) || '.' END || quote_ident(co.collname) \
+                 FROM pg_collation co JOIN pg_namespace n ON n.oid = co.collnamespace \
+                 WHERE co.oid = a.attcollation AND a.attcollation <> t.typcollation), \
+                s.seqstart, s.seqincrement \
+         FROM pg_attribute a \
+         JOIN pg_type t ON t.oid = a.atttypid \
+         LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
+         LEFT JOIN LATERAL ( \
+              SELECT q.seqstart, q.seqincrement FROM pg_depend o \
+              JOIN pg_sequence q ON q.seqrelid = o.objid \
+              WHERE o.classid = 'pg_class'::regclass AND o.refclassid = 'pg_class'::regclass \
+                AND o.refobjid = a.attrelid AND o.refobjsubid = a.attnum \
+                AND (o.deptype = 'i' OR o.deptype = 'a' AND EXISTS ( \
+                     SELECT 1 FROM pg_depend r \
+                     WHERE r.classid = 'pg_attrdef'::regclass AND r.objid = d.oid \
+                       AND r.refclassid = 'pg_class'::regclass AND r.refobjid = q.seqrelid)) \
+              ORDER BY o.objid LIMIT 1) s ON true \
+         WHERE a.attrelid = ANY ($1) AND a.attnum > 0 AND NOT a.attisdropped \
+         ORDER BY a.attrelid, a.attnum"
+    )
+}
+
+/// The keys and checks of the tables with the ids `$1`. The names of a
+/// referenced table come from the catalogue and not from `regclass`, whose
+/// text depends on the search path and is quoted when needed.
+fn constraints_sql(version: i32) -> String {
+    // `NOT ENFORCED` came with PostgreSQL 18.
+    let enforced = if version >= 180_000 {
+        "c.conenforced"
+    } else {
+        "true"
+    };
+    format!(
+        "SELECT c.conrelid, c.conname::text, c.contype::text, pg_get_constraintdef(c.oid)::text, \
+                ARRAY(SELECT a.attname::text FROM unnest(c.conkey) WITH ORDINALITY k(n, o) \
+                      JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.n ORDER BY k.o), \
+                rn.nspname::text, rc.relname::text, \
+                ARRAY(SELECT a.attname::text FROM unnest(c.confkey) WITH ORDINALITY k(n, o) \
+                      JOIN pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = k.n ORDER BY k.o), \
+                c.confdeltype::text, c.confupdtype::text, {enforced} \
+         FROM pg_constraint c \
+         LEFT JOIN pg_class rc ON rc.oid = c.confrelid \
+         LEFT JOIN pg_namespace rn ON rn.oid = rc.relnamespace \
+         WHERE c.conrelid = ANY ($1) AND c.contype IN ('p','f','u','c') \
+         ORDER BY 1, 2"
+    )
+}
+
+/// `confdeltype` and `confupdtype` in words; a space for other constraints.
+fn fk_action(code: &str) -> Option<String> {
+    let action = match code {
+        "a" => "NO ACTION",
+        "r" => "RESTRICT",
+        "c" => "CASCADE",
+        "n" => "SET NULL",
+        "d" => "SET DEFAULT",
+        _ => return None,
+    };
+    Some(action.into())
+}
+
+/// Stop the query whose results `stream` reads, and drain what is in flight,
+/// so that the connection is idle before the next statement.
+///
+/// The request to stop goes over a connection of its own and stops whatever
+/// runs when the server gets it. When the query ends by itself first, that
+/// would be the next statement, so a short wait is there to take it.
+async fn stop_query(
+    client: &Client,
+    tls: &Tls,
+    mut stream: Pin<&mut SimpleQueryStream>,
+) -> Result<(), tokio_postgres::Error> {
+    let token = client.cancel_token();
+    let sent = match tls {
+        Tls::None => token.cancel_query(NoTls).await,
+        Tls::Rustls(t) => token.cancel_query(t.clone()).await,
+    };
+    if let Err(e) = &sent {
+        tracing::debug!(error = %e, "the request to stop a query failed; draining");
+    }
+    while let Some(msg) = stream.next().await {
+        if let Err(e) = msg {
+            return if e.code() == Some(&SqlState::QUERY_CANCELED) {
+                Ok(())
+            } else {
+                Err(e)
+            };
+        }
+    }
+    if sent.is_ok()
+        && let Err(e) = client.simple_query("SELECT pg_sleep(0.3)").await
+        && e.as_db_error().is_none()
+    {
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// Run one statement over the simple-query protocol, keeping at most
@@ -364,24 +598,8 @@ async fn run_simple(
         }
     }
     if truncated {
-        // Stop the server from producing the rest, then drain what is in
-        // flight so the connection is idle before the next statement.
-        let token = client.cancel_token();
-        let cancelled = match tls {
-            Tls::None => token.cancel_query(NoTls).await,
-            Tls::Rustls(t) => token.cancel_query(t.clone()).await,
-        };
-        if let Err(e) = cancelled {
-            tracing::debug!(error = %e, "cancel after row limit failed; draining");
-        }
-        while let Some(msg) = stream.next().await {
-            if let Err(e) = msg {
-                if e.code() != Some(&SqlState::QUERY_CANCELED) {
-                    return Err(e);
-                }
-                break;
-            }
-        }
+        // The server need not produce the rest.
+        stop_query(client, tls, stream.as_mut()).await?;
         affected = None;
     }
     Ok((out, truncated, affected))
@@ -437,18 +655,8 @@ async fn stream_simple(
         }
     }
     if let Some(e) = failure {
-        let token = client.cancel_token();
-        let cancelled = match tls {
-            Tls::None => token.cancel_query(NoTls).await,
-            Tls::Rustls(t) => token.cancel_query(t.clone()).await,
-        };
-        if let Err(c) = cancelled {
-            tracing::debug!(error = %c, "cancel after a failed export failed; draining");
-        }
-        while let Some(msg) = stream.next().await {
-            if msg.is_err() {
-                break;
-            }
+        if let Err(c) = stop_query(client, tls, stream.as_mut()).await {
+            tracing::debug!(error = %c, "stopping a failed export failed");
         }
         return Err(e);
     }
@@ -544,88 +752,21 @@ impl Connector for PgConnector {
     }
 
     fn describe(&mut self, object: &ObjectPath) -> ConnectorResult<TableDetails> {
-        let oid = self.relation_oid(object)?;
-        let db = Some(object.database.as_str());
-        let columns = self
-            .query_strings(
-                db,
-                "SELECT a.attname::text, format_type(a.atttypid, a.atttypmod)::text, NOT a.attnotnull, \
-                        pg_get_expr(d.adbin, d.adrelid)::text, \
-                        EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = a.attrelid \
-                                AND i.indisprimary AND a.attnum = ANY (i.indkey)) \
-                 FROM pg_attribute a \
-                 LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
-                 WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped \
-                 ORDER BY a.attnum",
-                &[&oid],
-            )?
-            .iter()
-            .map(|r| ColumnInfo {
-                name: r.get(0),
-                data_type: r.get(1),
-                nullable: r.get(2),
-                default_value: r.get(3),
-                primary_key: r.get(4),
-            })
-            .collect();
-        let indexes = self
-            .query_strings(
-                db,
-                "SELECT i.relname::text, ix.indisunique, ix.indisprimary, \
-                        pg_get_indexdef(ix.indexrelid)::text, \
-                        ARRAY(SELECT pg_get_indexdef(ix.indexrelid, k, true)::text \
-                              FROM generate_series(1, ix.indnkeyatts) k ORDER BY k) \
-                 FROM pg_index ix JOIN pg_class i ON i.oid = ix.indexrelid \
-                 WHERE ix.indrelid = $1 ORDER BY 1",
-                &[&oid],
-            )?
-            .iter()
-            .map(|r| IndexInfo {
-                name: r.get(0),
-                unique: r.get(1),
-                primary: r.get(2),
-                definition: r.get(3),
-                columns: r.get(4),
-            })
-            .collect();
-        let constraints = self
-            .query_strings(
-                db,
-                "SELECT c.conname::text, c.contype::text, pg_get_constraintdef(c.oid)::text, \
-                        ARRAY(SELECT a.attname::text FROM unnest(c.conkey) WITH ORDINALITY k(n, o) \
-                              JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.n ORDER BY k.o), \
-                        CASE WHEN c.confrelid <> 0 THEN c.confrelid::regclass::text END, \
-                        ARRAY(SELECT a.attname::text FROM unnest(c.confkey) WITH ORDINALITY k(n, o) \
-                              JOIN pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = k.n ORDER BY k.o) \
-                 FROM pg_constraint c WHERE c.conrelid = $1 AND c.contype IN ('p','f','u','c') \
-                 ORDER BY 1",
-                &[&oid],
-            )?
-            .iter()
-            .filter_map(|r| {
-                let kind = match r.get::<_, String>(1).as_str() {
-                    "p" => ConstraintKind::PrimaryKey,
-                    "f" => ConstraintKind::ForeignKey,
-                    "u" => ConstraintKind::Unique,
-                    "c" => ConstraintKind::Check,
-                    _ => return None,
-                };
-                Some(ConstraintInfo {
-                    name: r.get(0),
-                    kind,
-                    definition: r.get(2),
-                    columns: r.get(3),
-                    referenced_table: r.get(4),
-                    referenced_columns: r.get(5),
-                })
-            })
-            .collect();
-        Ok(TableDetails {
-            columns,
-            indexes,
-            constraints,
-            ddl: None,
-        })
+        let schema = object.schema.as_deref().unwrap_or("public");
+        self.read_tables(&object.database, schema, std::slice::from_ref(&object.name))?
+            .pop()
+            .ok_or_else(|| missing(schema, &object.name))?
+            .result
+    }
+
+    fn describe_many(
+        &mut self,
+        database: &str,
+        schema: Option<&str>,
+        names: &[String],
+    ) -> ConnectorResult<Vec<DescribedTable>> {
+        let schema = schema.unwrap_or("public");
+        describe_in_batches(names, |batch| self.read_tables(database, schema, batch))
     }
 
     fn preview(&mut self, object: &ObjectPath, limit: usize) -> ConnectorResult<RowSet> {
@@ -972,7 +1113,8 @@ mod tests {
             .find(|k| k.kind == ConstraintKind::ForeignKey)
             .expect("fk");
         assert_eq!(fk.columns, vec!["customer_id".to_string()]);
-        assert_eq!(fk.referenced_table.as_deref(), Some("hds_t.customers"));
+        assert_eq!(fk.referenced_table.as_deref(), Some("customers"));
+        assert_eq!(fk.referenced_schema.as_deref(), Some("hds_t"));
         assert_eq!(fk.referenced_columns, vec!["id".to_string()]);
         let cust = c
             .describe(&ObjectPath {
@@ -1092,6 +1234,163 @@ mod tests {
         assert!(matches!(e, ConnectorError::Auth(_)), "{e}");
         c.execute_script(None, "DROP SCHEMA hds_t CASCADE", 1)
             .expect("cleanup");
+    }
+
+    #[test]
+    #[ignore = "needs a PostgreSQL server (HDS_TEST_PG)"]
+    fn postgres_columns_and_keys_in_detail() {
+        let (cfg, pw) = require_server!();
+        let mut c = connect(&cfg, &pw, &NetworkPolicy::default()).expect("connect");
+        let odd = r#"Odd "name".x"#;
+        let clean = "DROP SCHEMA IF EXISTS hds_d1 CASCADE; DROP SCHEMA IF EXISTS hds_d2 CASCADE;";
+        c.execute_script(
+            None,
+            &format!(
+                r#"{clean} CREATE SCHEMA hds_d1; CREATE SCHEMA hds_d2;
+                CREATE TABLE hds_d1.customers (a int, b int, PRIMARY KEY (a, b));
+                CREATE TABLE hds_d2.customers (a int, b int, PRIMARY KEY (a, b));
+                COMMENT ON TABLE hds_d1.customers IS 'who buys';
+                CREATE COLLATION hds_d2."My rules" (locale = 'C');
+                CREATE SEQUENCE hds_d1.shared;
+                CREATE TABLE hds_d1."Odd ""name"".x" (
+                  id int GENERATED ALWAYS AS IDENTITY (START 5 INCREMENT 3) PRIMARY KEY,
+                  own bigint GENERATED BY DEFAULT AS IDENTITY,
+                  ser serial,
+                  num int DEFAULT nextval('hds_d1.shared'),
+                  twice int GENERATED ALWAYS AS (num * 2) STORED,
+                  t text COLLATE "C" DEFAULT 'it''s',
+                  m text COLLATE hds_d2."My rules",
+                  ca int, cb int, x numeric(30,10) CHECK (x > 0),
+                  CONSTRAINT near FOREIGN KEY (ca, cb) REFERENCES hds_d1.customers ON DELETE CASCADE ON UPDATE SET NULL,
+                  CONSTRAINT far FOREIGN KEY (cb, ca) REFERENCES hds_d2.customers ON DELETE RESTRICT);
+                COMMENT ON COLUMN hds_d1."Odd ""name"".x".t IS 'text';
+                CREATE MATERIALIZED VIEW hds_d1.seen AS SELECT id, t FROM hds_d1."Odd ""name"".x";"#
+            ),
+            1,
+        )
+        .expect("setup");
+        let t = crate::check_describe_many(
+            c.as_mut(),
+            &cfg.database,
+            Some("hds_d1"),
+            &[odd, "customers", "seen"],
+        );
+        assert_eq!(t[1].comment, "who buys");
+        assert_eq!(t[2].columns.len(), 2);
+        let column = |n: &str| {
+            t[0].columns
+                .iter()
+                .find(|c| c.name == n)
+                .unwrap_or_else(|| panic!("{n}"))
+        };
+        let identity = |always, start, increment| {
+            Some(Identity {
+                always,
+                start: Some(start),
+                increment: Some(increment),
+            })
+        };
+        assert_eq!(column("id").identity, identity(true, 5, 3));
+        assert_eq!(column("own").identity, identity(false, 1, 1));
+        // `serial`: its own sequence, and the default that reads it.
+        assert_eq!(column("ser").identity, identity(false, 1, 1));
+        assert!(
+            column("ser")
+                .default_value
+                .as_deref()
+                .is_some_and(|d| d.starts_with("nextval("))
+        );
+        // Another object's sequence is only a default.
+        assert_eq!(column("num").identity, None);
+        assert!(column("num").default_value.is_some());
+        let twice = column("twice");
+        assert_eq!(twice.default_value, None, "an expression is not a default");
+        assert_eq!(
+            twice.generated,
+            Some(Generated {
+                expression: "(num * 2)".into(),
+                stored: true
+            })
+        );
+        let text = column("t");
+        assert_eq!(text.collation.as_deref(), Some("\"C\""));
+        assert_eq!(
+            column("m").collation.as_deref(),
+            Some("hds_d2.\"My rules\"")
+        );
+        assert_eq!(column("id").collation, None);
+        assert_eq!(text.comment, "text");
+        assert_eq!(text.default_value.as_deref(), Some("'it''s'::text"));
+        let key = |n: &str| {
+            t[0].constraints
+                .iter()
+                .find(|c| c.name == n)
+                .unwrap_or_else(|| panic!("{n}"))
+        };
+        for (name, schema, columns, on_delete, on_update) in [
+            ("near", "hds_d1", ["ca", "cb"], "CASCADE", "SET NULL"),
+            ("far", "hds_d2", ["cb", "ca"], "RESTRICT", "NO ACTION"),
+        ] {
+            let k = key(name);
+            assert_eq!(k.referenced_schema.as_deref(), Some(schema));
+            assert_eq!(k.referenced_table.as_deref(), Some("customers"));
+            assert_eq!(k.columns, columns);
+            assert_eq!(k.referenced_columns, ["a", "b"]);
+            assert_eq!(k.on_delete.as_deref(), Some(on_delete));
+            assert_eq!(k.on_update.as_deref(), Some(on_update));
+        }
+        let check = t[0]
+            .constraints
+            .iter()
+            .find(|k| k.kind == ConstraintKind::Check)
+            .expect("check");
+        assert_eq!((&check.on_delete, &check.referenced_table), (&None, &None));
+        assert!(check.enforced);
+        c.execute_script(None, clean, 1).expect("cleanup");
+    }
+
+    /// The query for servers older than PostgreSQL 12, on whatever answers:
+    /// it reads nothing that newer servers do not have, too.
+    #[test]
+    #[ignore = "needs a PostgreSQL server (HDS_TEST_PG)"]
+    fn the_column_query_of_older_servers_is_valid() {
+        let (cfg, pw) = require_server!();
+        let mut c = PgConnector::connect(&cfg, &pw, NetworkPolicy::default()).expect("connect");
+        assert!(c.version >= 100_000, "{}", c.version);
+        let sql = columns_sql(110_000);
+        assert!(!sql.contains("attgenerated"));
+        let rows = c
+            .query_strings(None, &sql, &[&vec![1259u32]])
+            .expect("columns of pg_class");
+        assert_eq!(rows[0].get::<_, String>(1), "oid");
+    }
+
+    /// The server may get the request to stop a cut-off result only after the
+    /// result has ended; the next statement must not be stopped instead.
+    #[test]
+    #[ignore = "needs a PostgreSQL server (HDS_TEST_PG)"]
+    fn a_cut_off_result_never_stops_the_next_statement() {
+        let (cfg, pw) = require_server!();
+        let mut c = connect(&cfg, &pw, &NetworkPolicy::default()).expect("connect");
+        for i in 0..100 {
+            let cut = c
+                .execute_script(None, "SELECT generate_series(1, 12)", 10)
+                .expect("cut");
+            assert!(cut.truncated);
+            let next = c
+                .execute_script(None, "SELECT count(*) FROM pg_class, pg_class b", 10)
+                .unwrap_or_else(|e| panic!("round {i}: {e}"));
+            assert_eq!(next.result.rows.len(), 1);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a PostgreSQL server (HDS_TEST_PG)"]
+    fn postgres_decimals_are_kept() {
+        let (cfg, pw) = require_server!();
+        let mut c = connect(&cfg, &pw, &NetworkPolicy::default()).expect("connect");
+        let table = format!("hds_decimal_{}", std::process::id());
+        crate::check_decimals_are_kept(c.as_mut(), None, &table, "NUMERIC(38,10)");
     }
 
     #[test]

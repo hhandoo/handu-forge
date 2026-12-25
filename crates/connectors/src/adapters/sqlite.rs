@@ -5,12 +5,12 @@
 //! `query_only`.
 
 use crate::registry::Adapter;
-use crate::util::{bytes_cell, bytes_exact, cell};
+use crate::util::{bytes_cell, bytes_exact, cell, fk_actions};
 use crate::{
     CancelHandle, ColumnInfo, ColumnMeta, ConnectionConfig, Connector, ConnectorError,
-    ConnectorResult, ConstraintInfo, ConstraintKind, DbObject, Driver, IndexInfo, ObjectKind,
-    ObjectPath, QueryOutcome, RowSet, RowSink, ServerInfo, TableDetails, check_read_only,
-    single_query,
+    ConnectorResult, ConstraintInfo, ConstraintKind, DbObject, Driver, Generated, Identity,
+    IndexInfo, ObjectKind, ObjectPath, QueryOutcome, RowSet, RowSink, ServerInfo, TableDetails,
+    check_read_only, single_query,
 };
 use hds_file_engine::sql_text::{Dialect, quote_ident, split_statements_in};
 use rusqlite::types::ValueRef;
@@ -125,6 +125,7 @@ impl SqliteConnector {
         })
     }
 
+    /// Metadata as text, never shortened.
     fn strings(
         &self,
         sql: &str,
@@ -135,7 +136,7 @@ impl SqliteConnector {
         let rows = stmt
             .query_map(params, |r| {
                 (0..n)
-                    .map(|i| r.get_ref(i).map(value_text))
+                    .map(|i| r.get_ref(i).map(value_exact))
                     .collect::<Result<Vec<_>, _>>()
             })
             .map_err(map_err)?;
@@ -244,7 +245,7 @@ impl Connector for SqliteConnector {
         let db = object.database.as_str();
         let t = object.name.as_str();
         let cols = self.strings(
-            "SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_xinfo(?1, ?2) \
+            "SELECT name, type, \"notnull\", dflt_value, pk, hidden FROM pragma_table_xinfo(?1, ?2) \
              WHERE hidden <> 1 ORDER BY cid",
             &[&t, &db],
         )?;
@@ -260,12 +261,31 @@ impl Connector for SqliteConnector {
                 if pk_pos > 0 {
                     pk.push((pk_pos, name.clone()));
                 }
+                // Only a table's columns have this; a view has no answer.
+                let (collation, auto_increment) =
+                    match self.conn.column_metadata(Some(db), t, name.as_str()) {
+                        Ok((_, collation, _, _, auto_increment)) => (
+                            collation.map(|c| c.to_string_lossy().into_owned()),
+                            auto_increment,
+                        ),
+                        Err(_) => (None, false),
+                    };
                 ColumnInfo {
-                    name,
-                    data_type: r[1].clone().unwrap_or_default(),
                     nullable: r[2].as_deref() != Some("1") && pk_pos == 0,
                     default_value: r[3].clone(),
                     primary_key: pk_pos > 0,
+                    identity: auto_increment.then(Identity::default),
+                    // The expression is only in the table's SQL.
+                    generated: match r[5].as_deref() {
+                        Some("2") => Some(Generated::default()),
+                        Some("3") => Some(Generated {
+                            stored: true,
+                            ..Default::default()
+                        }),
+                        _ => None,
+                    },
+                    collation: collation.filter(|c| !c.eq_ignore_ascii_case("BINARY")),
+                    ..ColumnInfo::new(name, r[1].clone().unwrap_or_default())
                 }
             })
             .collect();
@@ -274,14 +294,11 @@ impl Connector for SqliteConnector {
         let mut indexes = Vec::new();
         let mut constraints = Vec::new();
         if !pk.is_empty() {
-            constraints.push(ConstraintInfo {
-                name: "PRIMARY KEY".into(),
-                kind: ConstraintKind::PrimaryKey,
-                columns: pk.into_iter().map(|(_, n)| n).collect(),
-                referenced_table: None,
-                referenced_columns: Vec::new(),
-                definition: String::new(),
-            });
+            constraints.push(ConstraintInfo::new(
+                "PRIMARY KEY",
+                ConstraintKind::PrimaryKey,
+                pk.into_iter().map(|(_, n)| n).collect(),
+            ));
         }
         let schema_sql = format!(
             "SELECT sql FROM {}.sqlite_schema WHERE name = ?1",
@@ -303,14 +320,11 @@ impl Connector for SqliteConnector {
             let origin = r[2].clone().unwrap_or_default();
             let unique = r[1].as_deref() == Some("1");
             if origin == "u" {
-                constraints.push(ConstraintInfo {
-                    name: name.clone(),
-                    kind: ConstraintKind::Unique,
-                    columns: cols.clone(),
-                    referenced_table: None,
-                    referenced_columns: Vec::new(),
-                    definition: String::new(),
-                });
+                constraints.push(ConstraintInfo::new(
+                    name.clone(),
+                    ConstraintKind::Unique,
+                    cols.clone(),
+                ));
             }
             let definition = self
                 .strings(&schema_sql, &[&name])?
@@ -341,12 +355,16 @@ impl Connector for SqliteConnector {
                 }
             } else {
                 constraints.push(ConstraintInfo {
-                    name: format!("foreign key {}", id.parse::<i64>().unwrap_or(0) + 1),
-                    kind: ConstraintKind::ForeignKey,
-                    columns: vec![from],
                     referenced_table: r[1].clone(),
                     referenced_columns: to.into_iter().collect(),
                     definition: fk_actions(r[4].as_deref(), r[5].as_deref()),
+                    on_update: r[4].as_deref().map(str::to_uppercase),
+                    on_delete: r[5].as_deref().map(str::to_uppercase),
+                    ..ConstraintInfo::new(
+                        format!("foreign key {}", id.parse::<i64>().unwrap_or(0) + 1),
+                        ConstraintKind::ForeignKey,
+                        vec![from],
+                    )
                 });
                 fk_id = Some(id);
             }
@@ -361,6 +379,7 @@ impl Connector for SqliteConnector {
             indexes,
             constraints,
             ddl,
+            comment: String::new(),
         })
     }
 
@@ -473,18 +492,6 @@ impl Connector for SqliteConnector {
     fn cancel_handle(&self) -> Arc<dyn CancelHandle> {
         self.cancel.clone()
     }
-}
-
-/// `ON UPDATE …/ON DELETE …` for actions other than the default.
-fn fk_actions(on_update: Option<&str>, on_delete: Option<&str>) -> String {
-    let mut parts = Vec::new();
-    if let Some(a) = on_update.filter(|a| !a.eq_ignore_ascii_case("NO ACTION")) {
-        parts.push(format!("ON UPDATE {a}"));
-    }
-    if let Some(a) = on_delete.filter(|a| !a.eq_ignore_ascii_case("NO ACTION")) {
-        parts.push(format!("ON DELETE {a}"));
-    }
-    parts.join(" ")
 }
 
 #[cfg(test)]
@@ -607,6 +614,65 @@ mod tests {
         )
         .expect_err("timeout");
         assert!(matches!(e, ConnectorError::Timeout(1)), "{e}");
+    }
+
+    #[test]
+    fn sqlite_columns_and_keys_in_detail() {
+        let d = tempfile::tempdir().expect("tmp");
+        let mut cfg = ConnectionConfig::new(Driver::Sqlite);
+        let p = d.path().join("detail.db");
+        Connection::open(&p)
+            .and_then(|c| {
+                c.execute_batch(
+                    "CREATE TABLE parent (a INTEGER, b INTEGER, PRIMARY KEY (a, b));
+                     CREATE TABLE child (
+                       id INTEGER PRIMARY KEY AUTOINCREMENT,
+                       pa INTEGER, pb INTEGER,
+                       code TEXT COLLATE NOCASE DEFAULT 'it''s',
+                       twice INTEGER GENERATED ALWAYS AS (pa * 2) VIRTUAL,
+                       kept INTEGER GENERATED ALWAYS AS (pa * 3) STORED,
+                       FOREIGN KEY (pa, pb) REFERENCES parent (a, b) ON DELETE CASCADE ON UPDATE SET NULL,
+                       FOREIGN KEY (pb, pa) REFERENCES parent (a, b));
+                     CREATE VIEW seen AS SELECT id, code FROM child;",
+                )
+            })
+            .expect("fixture");
+        cfg.file_path = p.display().to_string();
+        let mut c = connect(&cfg, &Password::none(), &NetworkPolicy::default()).expect("open");
+        let t = crate::check_describe_many(c.as_mut(), "main", None, &["child", "parent", "seen"]);
+        let [id, pa, _, code, twice, kept] = &t[0].columns[..] else {
+            panic!("{:?}", t[0].columns);
+        };
+        assert_eq!(id.identity, Some(Identity::default()));
+        assert_eq!(pa.identity, None);
+        assert_eq!(code.collation.as_deref(), Some("NOCASE"));
+        assert_eq!(code.default_value.as_deref(), Some("'it''s'"));
+        assert_eq!((pa.collation.as_ref(), pa.generated.as_ref()), (None, None));
+        // Known to be computed; the expression is not guessed.
+        assert_eq!(twice.generated, Some(Generated::default()));
+        assert!(kept.generated.as_ref().is_some_and(|g| g.stored));
+        let keys: Vec<_> = t[0]
+            .constraints
+            .iter()
+            .filter(|k| k.kind == ConstraintKind::ForeignKey)
+            .map(|k| {
+                (
+                    k.columns.join(","),
+                    k.on_delete.as_deref(),
+                    k.on_update.as_deref(),
+                )
+            })
+            .collect();
+        assert!(
+            keys.contains(&("pa,pb".into(), Some("CASCADE"), Some("SET NULL"))),
+            "{keys:?}"
+        );
+        assert!(
+            keys.contains(&("pb,pa".into(), Some("NO ACTION"), Some("NO ACTION"))),
+            "{keys:?}"
+        );
+        assert_eq!(t[1].constraints[0].columns, ["a", "b"]);
+        assert_eq!(t[2].columns[1].name, "code");
     }
 
     #[test]
