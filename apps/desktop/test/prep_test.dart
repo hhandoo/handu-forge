@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/app.dart';
 import 'package:handu_forge/src/app/app_controller.dart';
@@ -71,6 +72,57 @@ Future<void> openRecipe(WidgetTester tester, AppScope scope, FakeEngine engine, 
   await scope.prep.open(r['id']! as String);
   await settle(tester);
 }
+
+/// Refuses or holds saves, loads and deletions of recipes on demand.
+class _TroubledEngine extends FakeEngine {
+  String? saveFailure;
+  bool refuseDelete = false;
+
+  /// The saves that wait, in the order they came, when [hold] is set.
+  bool hold = false;
+  final List<Completer<void>> held = <Completer<void>>[];
+  Completer<void>? loadGate;
+  Completer<void>? closeGate;
+
+  /// What the file held when it was deleted: the copy in the history.
+  String? deleted;
+
+  @override
+  Future<void> saveRecipe(String recipeJson) async {
+    if (saveFailure case final String why) {
+      throw Exception(why);
+    }
+    if (hold) {
+      final gate = Completer<void>();
+      held.add(gate);
+      await gate.future;
+    }
+    await super.saveRecipe(recipeJson);
+  }
+
+  @override
+  Future<String> loadRecipe(String id) async {
+    await loadGate?.future;
+    return super.loadRecipe(id);
+  }
+
+  @override
+  Future<void> deleteRecipe(String id) async {
+    if (refuseDelete) {
+      throw Exception('the folder is read-only');
+    }
+    deleted = recipeFiles[id];
+    await super.deleteRecipe(id);
+  }
+
+  @override
+  Future<void> closeProject() async {
+    await closeGate?.future;
+    await super.closeProject();
+  }
+}
+
+String savedName(FakeEngine engine, String id) => RecipeDoc.fromJson(engine.recipeFiles[id]!).name;
 
 String summary(WidgetTester tester) => tester.widget<Text>(find.byKey(const ValueKey<String>('preview-summary'))).data!;
 
@@ -480,6 +532,196 @@ void main() {
     expect(engine.recipeFiles.values.single, contains('"op":"distinct"'));
     expect(scope.prep.recipe, isNull);
     expect(engine.sqlSessions, isEmpty);
+  });
+
+  testWidgets('a recipe that cannot be saved stays open with its edits until they are saved or given up', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final dialogs = QueueDialogs();
+    final scope = await pumpPrep(tester, engine, size: const Size(800, 560), dialogs: dialogs);
+    final other = RecipeDoc.fromJson(await engine.createRecipe('Other', await engine.newRecipeSource('/data/other.csv'))).id;
+    await openRecipe(tester, scope, engine, const <Map<String, Object?>>[]);
+    final ctl = scope.prep;
+    final id = ctl.recipe!.id;
+    final source = await engine.newRecipeSource('/data/new.csv');
+    final files = engine.recipeFiles.keys.toList();
+    engine.saveFailure = 'the disk is full';
+    ctl.rename('Renamed');
+    await settle(tester);
+    expect(find.byKey(const ValueKey<String>('recipe-save-problem')), findsOneWidget);
+    expect(find.textContaining('the disk is full'), findsWidgets);
+    expect(tester.takeException(), isNull);
+
+    // Nothing that would replace, close or delete it goes on.
+    await tester.tap(find.byTooltip('All recipes'));
+    await tester.pumpAndSettle();
+    expect(ctl.recipe?.name, 'Renamed');
+    expect(await ctl.open(other), isFalse);
+    expect(await ctl.create('New', source), isFalse);
+    expect(await ctl.importFile('/shared/sales.hdr.json'), isFalse);
+    expect(await ctl.delete(id), isFalse, reason: 'the copy in the history would lack the edits');
+    expect(engine.recipeFiles.keys, files, reason: 'nothing was created that is not shown');
+    expect(ctl.recipe?.name, 'Renamed');
+
+    // The project stays open too, and the recipe is brought to the front.
+    scope.app.setWorkspace(Workspace.home);
+    await scope.app.closeProject();
+    await tester.pumpAndSettle();
+    expect(scope.app.project, isNotNull);
+    expect(scope.app.workspace, Workspace.prep);
+    expect(ctl.recipe?.name, 'Renamed');
+
+    // The edits can be written somewhere else.
+    dialogs.saves.add('/elsewhere/sales.hdr.json');
+    await tester.tap(find.byKey(const ValueKey<String>('recipe-save-export')));
+    await tester.pumpAndSettle();
+    expect(engine.calls, contains('exportRecipeFile:/elsewhere/sales.hdr.json'));
+
+    // Saving works again.
+    engine.saveFailure = null;
+    await tester.tap(find.byKey(const ValueKey<String>('recipe-save-retry')));
+    await tester.pumpAndSettle();
+    expect(savedName(engine, id), 'Renamed');
+    expect(find.byKey(const ValueKey<String>('recipe-save-problem')), findsNothing);
+
+    // Giving up the edits asks first, and then lets go.
+    engine.saveFailure = 'the disk is full';
+    ctl.rename('Again');
+    await settle(tester);
+    await tester.tap(find.byKey(const ValueKey<String>('recipe-save-discard')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(ctl.recipe?.name, 'Again');
+    await tester.tap(find.byKey(const ValueKey<String>('recipe-save-discard')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Discard'));
+    await tester.pumpAndSettle();
+    expect(ctl.recipe, isNull);
+    expect(savedName(engine, id), 'Renamed');
+    await scope.app.closeProject();
+    await tester.pumpAndSettle();
+    expect(scope.app.project, isNull);
+  });
+
+  testWidgets('saves of a recipe never overlap, and closing waits for the last edit', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPrep(tester, engine);
+    await openRecipe(tester, scope, engine, const <Map<String, Object?>>[]);
+    final ctl = scope.prep;
+    final id = ctl.recipe!.id;
+    engine.hold = true;
+    ctl.rename('First');
+    final first = ctl.flush();
+    ctl.rename('Second');
+    final closing = ctl.close();
+    await tester.pump();
+    expect(engine.held, hasLength(1), reason: 'an older save must not be able to finish last');
+    engine.held[0].complete();
+    await tester.pump();
+    expect(engine.held, hasLength(2));
+    expect(ctl.recipe?.name, 'Second');
+    engine.held[1].complete();
+    await first;
+    await closing;
+    await tester.pumpAndSettle();
+    expect(ctl.recipe, isNull);
+    expect(savedName(engine, id), 'Second');
+  });
+
+  testWidgets('undoing during a save of a recipe still leaves the undone state in the file', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPrep(tester, engine);
+    await openRecipe(tester, scope, engine, const <Map<String, Object?>>[]);
+    final ctl = scope.prep;
+    final id = ctl.recipe!.id;
+    engine.hold = true;
+    ctl.rename('Changed');
+    final saving = ctl.flush();
+    ctl.undo();
+    final closing = ctl.close();
+    await tester.pump();
+    engine.hold = false;
+    engine.held.single.complete();
+    await saving;
+    await closing;
+    await tester.pumpAndSettle();
+    expect(savedName(engine, id), 'Orders');
+  });
+
+  testWidgets('what is edited while another recipe is read is saved first', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPrep(tester, engine);
+    final other = RecipeDoc.fromJson(await engine.createRecipe('Other', await engine.newRecipeSource('/data/other.csv'))).id;
+    await openRecipe(tester, scope, engine, const <Map<String, Object?>>[]);
+    final ctl = scope.prep;
+    final id = ctl.recipe!.id;
+    final gate = engine.loadGate = Completer<void>();
+    final opening = ctl.open(other);
+    await tester.pump();
+    ctl.rename('Edited late');
+    gate.complete();
+    expect(await opening, isTrue);
+    await settle(tester);
+    expect(ctl.recipe?.id, other);
+    expect(savedName(engine, id), 'Edited late');
+  });
+
+  testWidgets('a deletion keeps the last edits in the history, and one that fails keeps the recipe open', (WidgetTester tester) async {
+    final engine = _TroubledEngine()..refuseDelete = true;
+    final scope = await pumpPrep(tester, engine);
+    await openRecipe(tester, scope, engine, const <Map<String, Object?>>[]);
+    final ctl = scope.prep;
+    final id = ctl.recipe!.id;
+    ctl.rename('Renamed');
+    expect(await ctl.delete(id), isFalse);
+    expect(ctl.recipe?.name, 'Renamed');
+    await settle(tester);
+    expect(savedName(engine, id), 'Renamed');
+
+    // One during a save does not bring the file back.
+    engine
+      ..refuseDelete = false
+      ..hold = true;
+    ctl.rename('Late');
+    final saving = ctl.flush();
+    final deleting = ctl.delete(id);
+    await tester.pump();
+    engine.hold = false;
+    engine.held.single.complete();
+    await saving;
+    expect(await deleting, isTrue);
+    await settle(tester);
+    expect(engine.recipeFiles, isEmpty);
+    expect(RecipeDoc.fromJson(engine.deleted!).name, 'Late');
+    expect(ctl.recipe, isNull);
+  });
+
+  testWidgets('what is edited while the project closes is not lost without a word', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPrep(tester, engine);
+    await openRecipe(tester, scope, engine, const <Map<String, Object?>>[]);
+    final gate = engine.closeGate = Completer<void>();
+    final closing = scope.app.closeProject();
+    await tester.pump();
+    scope.prep.rename('Too late');
+    gate.complete();
+    await closing;
+    await tester.pumpAndSettle();
+    expect(scope.app.notifications.records.map((r) => r.notice.message), contains(contains('"Too late"')));
+  });
+
+  testWidgets('text typed in a step is kept when a shortcut leaves the page', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    final scope = await pumpPrep(tester, engine);
+    await openRecipe(tester, scope, engine, <Map<String, Object?>>[newStep('sql', 's1')..['query'] = 'SELECT 1']);
+    final field = find.byWidgetPredicate((Widget w) => w is TextField && w.controller?.text == 'SELECT 1');
+    await tester.enterText(field, 'SELECT 2');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.digit6);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await settle(tester);
+    expect(scope.app.workspace, Workspace.pipelines);
+    expect(engine.recipeFiles.values.single, contains('SELECT 2'));
   });
 
   testWidgets('a recipe is deleted only after confirmation', (WidgetTester tester) async {

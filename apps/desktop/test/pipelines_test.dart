@@ -66,6 +66,86 @@ Future<String> openPipeline(WidgetTester tester, AppScope scope, FakeEngine engi
   return id;
 }
 
+/// Refuses or holds saves, loads, reviews and deletions of pipelines on demand.
+class _TroubledEngine extends FakeEngine {
+  String? saveFailure;
+  String? recipeFailure;
+  bool refuseDelete = false;
+
+  /// The saves that wait, in the order they came, when [hold] is set.
+  bool hold = false;
+  final List<Completer<void>> held = <Completer<void>>[];
+  Completer<void>? loadGate;
+  Completer<void>? reviewGate;
+  Completer<void>? closeGate;
+
+  /// What the file held when it was deleted: the copy in the history.
+  String? deleted;
+
+  /// The text each run was started with.
+  final List<String> started = <String>[];
+
+  @override
+  Future<void> savePipeline(String pipelineJson) async {
+    if (saveFailure case final String why) {
+      throw Exception(why);
+    }
+    if (hold) {
+      final gate = Completer<void>();
+      held.add(gate);
+      await gate.future;
+    }
+    await super.savePipeline(pipelineJson);
+  }
+
+  @override
+  Future<void> saveRecipe(String recipeJson) async {
+    if (recipeFailure case final String why) {
+      throw Exception(why);
+    }
+    await super.saveRecipe(recipeJson);
+  }
+
+  @override
+  Future<String> loadPipeline(String id) async {
+    await loadGate?.future;
+    return super.loadPipeline(id);
+  }
+
+  @override
+  Future<void> deletePipeline(String id) async {
+    if (refuseDelete) {
+      throw Exception('the folder is read-only');
+    }
+    deleted = pipelineFiles[id];
+    await super.deletePipeline(id);
+  }
+
+  @override
+  Future<List<RunReviewItemDto>> pipelineRunReview(String pipelineJson) async {
+    await reviewGate?.future;
+    return super.pipelineRunReview(pipelineJson);
+  }
+
+  @override
+  Future<int> startPipelineRun(String pipelineJson, {int? resumeFrom}) {
+    started.add(pipelineJson);
+    return super.startPipelineRun(pipelineJson, resumeFrom: resumeFrom);
+  }
+
+  @override
+  Future<void> closeProject() async {
+    await closeGate?.future;
+    await super.closeProject();
+  }
+}
+
+String savedName(FakeEngine engine, String id) => saved(engine, id)['name']! as String;
+
+Iterable<String> notices(AppScope scope) => scope.app.notifications.records.map((r) => r.notice.message);
+
+const Map<String, Object?> pause = <String, Object?>{'id': 'w', 'name': 'Pause', 'type': 'wait', 'seconds': 1};
+
 /// Let a run finish and the monitor read it.
 Future<void> finishRun(WidgetTester tester) async {
   for (var i = 0; i < 6; i++) {
@@ -829,6 +909,344 @@ void main() {
     await finishRun(tester);
     expect(find.text('Run these activities?'), findsNothing);
     expect(engine.calls, contains('startPipelineRun:$id'));
+  });
+
+  testWidgets('a pipeline that cannot be saved stays open with its edits until they are saved or given up', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final dialogs = QueueDialogs();
+    final scope = await pumpPipelines(tester, engine, dialogs: dialogs);
+    tester.view.physicalSize = const Size(800, 560);
+    final other = PipelineDoc.fromJson(await engine.createPipeline('Other')).id;
+    final id = await openPipeline(tester, scope, engine, <Map<String, Object?>>[pause]);
+    final ctl = scope.pipelines;
+    final files = engine.pipelineFiles.keys.toList();
+    engine.saveFailure = 'the disk is full';
+    ctl.rename('Renamed');
+    await settle(tester);
+    expect(find.byKey(key('pipeline-save-problem')), findsOneWidget);
+    expect(find.textContaining('the disk is full'), findsWidgets);
+    expect(tester.takeException(), isNull);
+
+    // Nothing that would replace, close or delete it goes on.
+    await tester.tap(find.byTooltip('All pipelines'));
+    await tester.pumpAndSettle();
+    expect(ctl.pipeline?.name, 'Renamed');
+    expect(await ctl.open(other), isFalse);
+    expect(await ctl.create('New'), isFalse);
+    expect(await ctl.importFile('/shared/nightly.hdp.json'), isFalse);
+    expect(await ctl.delete(id), isFalse, reason: 'the copy in the history would lack the edits');
+    expect(engine.pipelineFiles.keys, files, reason: 'nothing was created that is not shown');
+    expect(ctl.pipeline?.name, 'Renamed');
+
+    // The project stays open too, and the pipeline is brought to the front.
+    scope.app.setWorkspace(Workspace.home);
+    await scope.app.closeProject();
+    await tester.pumpAndSettle();
+    expect(scope.app.project, isNotNull);
+    expect(scope.app.workspace, Workspace.pipelines);
+    expect(ctl.pipeline?.name, 'Renamed');
+
+    // The edits can be written somewhere else.
+    dialogs.saves.add('/elsewhere/nightly.hdp.json');
+    await tester.tap(find.byKey(key('pipeline-save-export')));
+    await tester.pumpAndSettle();
+    expect(engine.calls, contains('exportPipelineFile:/elsewhere/nightly.hdp.json'));
+
+    // Saving works again.
+    engine.saveFailure = null;
+    await tester.tap(find.byKey(key('pipeline-save-retry')));
+    await tester.pumpAndSettle();
+    expect(savedName(engine, id), 'Renamed');
+    expect(find.byKey(key('pipeline-save-problem')), findsNothing);
+
+    // Giving up the edits asks first, and then lets go.
+    engine.saveFailure = 'the disk is full';
+    ctl.rename('Again');
+    await settle(tester);
+    await tester.tap(find.byKey(key('pipeline-save-discard')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(ctl.pipeline?.name, 'Again');
+    await tester.tap(find.byKey(key('pipeline-save-discard')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Discard'));
+    await tester.pumpAndSettle();
+    expect(ctl.pipeline, isNull);
+    expect(savedName(engine, id), 'Renamed');
+    await scope.app.closeProject();
+    await tester.pumpAndSettle();
+    expect(scope.app.project, isNull);
+  });
+
+  testWidgets('saves of a pipeline never overlap, and closing waits for the last edit', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPipelines(tester, engine);
+    final id = await openPipeline(tester, scope, engine, <Map<String, Object?>>[pause]);
+    final ctl = scope.pipelines;
+    engine.hold = true;
+    ctl.rename('First');
+    final first = ctl.flush();
+    ctl.rename('Second');
+    final closing = ctl.close();
+    await tester.pump();
+    expect(engine.held, hasLength(1), reason: 'an older save must not be able to finish last');
+    engine.held[0].complete();
+    await tester.pump();
+    expect(engine.held, hasLength(2));
+    expect(ctl.pipeline?.name, 'Second');
+    engine.held[1].complete();
+    await first;
+    await closing;
+    await tester.pumpAndSettle();
+    expect(ctl.pipeline, isNull);
+    expect(savedName(engine, id), 'Second');
+  });
+
+  testWidgets('undoing during a save of a pipeline still leaves the undone state in the file', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPipelines(tester, engine);
+    final id = await openPipeline(tester, scope, engine, <Map<String, Object?>>[pause]);
+    final ctl = scope.pipelines;
+    engine.hold = true;
+    ctl.rename('Changed');
+    final saving = ctl.flush();
+    ctl.undo();
+    final closing = ctl.close();
+    await tester.pump();
+    engine.hold = false;
+    engine.held.single.complete();
+    await saving;
+    await closing;
+    await tester.pumpAndSettle();
+    expect(savedName(engine, id), 'Nightly');
+  });
+
+  testWidgets('what is edited while another pipeline is read is saved first', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPipelines(tester, engine);
+    final other = PipelineDoc.fromJson(await engine.createPipeline('Other')).id;
+    final id = await openPipeline(tester, scope, engine, <Map<String, Object?>>[pause]);
+    final ctl = scope.pipelines;
+    final gate = engine.loadGate = Completer<void>();
+    final opening = ctl.open(other);
+    await tester.pump();
+    ctl.rename('Edited late');
+    gate.complete();
+    expect(await opening, isTrue);
+    await settle(tester);
+    expect(ctl.pipeline?.id, other);
+    expect(savedName(engine, id), 'Edited late');
+  });
+
+  testWidgets('a deletion keeps the last edits in the history, and one that fails keeps the pipeline open', (WidgetTester tester) async {
+    final engine = _TroubledEngine()..refuseDelete = true;
+    final scope = await pumpPipelines(tester, engine);
+    final id = await openPipeline(tester, scope, engine, <Map<String, Object?>>[pause]);
+    final ctl = scope.pipelines;
+    ctl.rename('Renamed');
+    expect(await ctl.delete(id), isFalse);
+    expect(ctl.pipeline?.name, 'Renamed');
+    await settle(tester);
+    expect(savedName(engine, id), 'Renamed');
+
+    // One during a save does not bring the file back.
+    engine
+      ..refuseDelete = false
+      ..hold = true;
+    ctl.rename('Late');
+    final saving = ctl.flush();
+    final deleting = ctl.delete(id);
+    await tester.pump();
+    engine.hold = false;
+    engine.held.single.complete();
+    await saving;
+    expect(await deleting, isTrue);
+    await settle(tester);
+    expect(engine.pipelineFiles, isEmpty);
+    expect(PipelineDoc.fromJson(engine.deleted!).name, 'Late');
+    expect(ctl.pipeline, isNull);
+  });
+
+  testWidgets('what is edited while the project closes is not lost without a word', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPipelines(tester, engine);
+    await openPipeline(tester, scope, engine, <Map<String, Object?>>[pause]);
+    final gate = engine.closeGate = Completer<void>();
+    final closing = scope.app.closeProject();
+    await tester.pump();
+    scope.pipelines.rename('Too late');
+    gate.complete();
+    await closing;
+    await tester.pumpAndSettle();
+    expect(notices(scope), contains(contains('"Too late"')));
+  });
+
+  testWidgets('an edit made a moment before the app goes away is saved', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPipelines(tester, engine);
+    final id = await openPipeline(tester, scope, engine, <Map<String, Object?>>[pause]);
+    scope.pipelines.rename('Last');
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+    expect(savedName(engine, id), 'Last');
+  });
+
+  testWidgets('text typed in an activity is kept when a shortcut leaves the page', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    final scope = await pumpPipelines(tester, engine);
+    final id = await openPipeline(tester, scope, engine, <Map<String, Object?>>[
+      <String, Object?>{'id': 's', 'name': 'Script', 'type': 'sql', 'connection_id': '', 'database': '', 'sql': 'SELECT 1'},
+    ]);
+    scope.pipelines.select('s');
+    await settle(tester);
+    await tester.enterText(find.descendant(of: find.byKey(key('field-s-sql')), matching: find.byType(TextField)), 'SELECT 2');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.digit1);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await settle(tester);
+    expect(scope.app.workspace, isNot(Workspace.pipelines));
+    expect(activities(engine, id).single['sql'], 'SELECT 2');
+
+    // The shortcuts go on working.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.digit6);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await settle(tester);
+    expect(scope.app.workspace, Workspace.pipelines);
+  });
+
+  testWidgets('a pipeline that cannot be saved is not run, and says so', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPipelines(tester, engine);
+    await openPipeline(tester, scope, engine, <Map<String, Object?>>[pause]);
+    engine.saveFailure = 'the disk is full';
+    scope.pipelines.setField('w', 'seconds', 2);
+    await scope.pipelines.startRun();
+    await finishRun(tester);
+    expect(engine.started, isEmpty);
+    expect(notices(scope), contains('"Nightly" was not run, because it is not saved.'));
+    engine.saveFailure = null;
+    await scope.pipelines.startRun();
+    await finishRun(tester);
+    expect(engine.started, hasLength(1));
+  });
+
+  testWidgets('a pipeline that changes while its run is checked is not run as it was', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPipelines(tester, engine);
+    await openPipeline(tester, scope, engine, <Map<String, Object?>>[pause]);
+    final ctl = scope.pipelines;
+    for (final change in <VoidCallback>[() => ctl.setField('w', 'seconds', 2), ctl.undo]) {
+      final gate = engine.reviewGate = Completer<void>();
+      scope.app.notifications.clear();
+      final run = ctl.startRun();
+      await tester.pump();
+      change();
+      gate.complete();
+      await run;
+      await finishRun(tester);
+      expect(engine.started, isEmpty);
+      expect(notices(scope), contains('"Nightly" changed while it was being checked, so it was not run. Run it again.'));
+    }
+  });
+
+  testWidgets('two quick clicks start one run', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPipelines(tester, engine);
+    await openPipeline(tester, scope, engine, <Map<String, Object?>>[pause]);
+    await Future.wait(<Future<void>>[scope.pipelines.startRun(), scope.pipelines.startRun()]);
+    await finishRun(tester);
+    expect(engine.started, hasLength(1));
+  });
+
+  testWidgets('a run saves the open recipe first, and says when it cannot', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPipelines(tester, engine);
+    await openPipeline(tester, scope, engine, <Map<String, Object?>>[pause]);
+    expect(await scope.prep.create('Orders', await engine.newRecipeSource('/data/orders.csv')), isTrue);
+    scope.prep.rename('Newer');
+    await scope.pipelines.startRun();
+    await finishRun(tester);
+    expect(
+      engine.calls.indexOf('saveRecipe'),
+      inInclusiveRange(0, engine.calls.indexWhere((String c) => c.startsWith('startPipelineRun'))),
+    );
+    expect(notices(scope).where((String n) => n.contains('saved last')), isEmpty);
+
+    engine.recipeFailure = 'the disk is full';
+    scope.prep.rename('Newest');
+    await scope.pipelines.startRun();
+    await finishRun(tester);
+    expect(notices(scope), contains('The recipe "Newest" is not saved. The run uses what was saved last.'));
+  });
+
+  testWidgets('a schedule takes the pipeline as it is on screen, or says why not', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPipelines(tester, engine);
+    final id = await openPipeline(tester, scope, engine, <Map<String, Object?>>[pause]);
+    Future<String?> schedule() => scope.scheduler.save(
+      name: 'Every night',
+      definitionJson: jsonEncode(<String, Object?>{
+        'schedule': <String, Object?>{'type': 'app_start'},
+      }),
+      enabled: true,
+      pipelineId: id,
+      maxConcurrent: 1,
+    );
+    scope.pipelines.setField('w', 'seconds', 2);
+    expect(await schedule(), isNull);
+    expect(engine.triggerRows.values.single['pipelineJson'], contains('"seconds":2'));
+
+    engine.saveFailure = 'the disk is full';
+    scope.pipelines.setField('w', 'seconds', 3);
+    expect(await schedule(), contains('"Nightly" is not saved'));
+    expect(engine.triggerRows, hasLength(1));
+    engine.saveFailure = null;
+    await scope.scheduler.stop();
+    await settle(tester);
+  });
+
+  testWidgets('no box covers the condition on a link', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    final scope = await pumpPipelines(tester, engine);
+    Map<String, Object?> wait(String id, List<String> after) => <String, Object?>{
+      ...pause,
+      'id': id,
+      if (after.isNotEmpty)
+        'depends_on': <Object?>[
+          for (final a in after) <String, Object?>{'activity': a, 'condition': 'failed'},
+        ],
+    };
+    await openPipeline(tester, scope, engine, <Map<String, Object?>>[
+      wait('a', const <String>[]),
+      wait('b', const <String>['a']),
+      wait('c', const <String>['a', 'b']),
+    ]);
+    // Where new activities are placed: side by side, 32 pixels apart.
+    const at = <String, Offset>{'a': Offset(40, 40), 'b': Offset(280, 40), 'c': Offset(520, 40)};
+    scope.pipelines.edit((PipelineDoc p) => at.forEach(p.setPosition));
+    await settle(tester);
+    final painter = tester
+        .widgetList<CustomPaint>(find.byType(CustomPaint))
+        .map((CustomPaint p) => p.foregroundPainter)
+        .singleWhere((CustomPainter? p) => '${p.runtimeType}' == '_EdgePainter')!;
+    final canvas = TestRecordingCanvas();
+    painter.paint(canvas, const Size(2400, 1600));
+    final labels = <Rect>[
+      for (final i in canvas.invocations)
+        if (i.invocation.memberName == #drawRRect) (i.invocation.positionalArguments.first as RRect).outerRect,
+    ];
+    expect(labels, hasLength(3));
+    for (final (i, label) in labels.indexed) {
+      expect(label.top, greaterThanOrEqualTo(0));
+      for (final box in at.values) {
+        expect(label.overlaps(box & const Size(208, 72)), isFalse, reason: '$label under the box at $box');
+      }
+      for (final other in labels.skip(i + 1)) {
+        expect(label.overlaps(other), isFalse, reason: '$label and $other');
+      }
+    }
   });
 
   testWidgets('a pipeline is deleted after confirmation', (WidgetTester tester) async {

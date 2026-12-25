@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app/app_controller.dart';
+import '../app/save_problem.dart';
 import '../app/scope.dart';
 import '../connections/connection_dialogs.dart' show confirmAction;
 import '../engine/engine.dart';
@@ -503,6 +504,15 @@ class _RecipeEditorState extends State<_RecipeEditor> {
         children: <Widget>[
           _toolbar(context, r),
           if (_ctl.busy || _ctl.running || _ctl.readingSources) const HdsActivityBar(),
+          if (_ctl.saveError case final String why)
+            SaveProblem(
+              kind: 'recipe',
+              name: r.name,
+              error: why,
+              onRetry: _ctl.saving ? null : () => unawaited(_ctl.flush()),
+              onExport: _ctl.busy ? null : _export,
+              onDiscard: _ctl.busy || _ctl.running ? null : () => unawaited(_ctl.discardAndClose()),
+            ),
           Expanded(
             child: ResizableSplit(
               axis: Axis.horizontal,

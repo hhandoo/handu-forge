@@ -26,6 +26,7 @@ import '../notebooks/notebook_controller.dart';
 import '../scheduler/scheduler_controller.dart';
 import '../warehouse/warehouse_controller.dart';
 import 'app_controller.dart';
+import 'document_saver.dart';
 import 'open_tabs.dart';
 import 'scope.dart';
 import 'shutdown.dart';
@@ -71,11 +72,11 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
   late final ModelerController _modeler = ModelerController(widget.engine, _app);
   late final SqlStudioController _sqlStudio = SqlStudioController(widget.engine, _app, _connections);
   late final PrepController _prep = PrepController(widget.engine, _app);
-  late final PipelinesController _pipelines = PipelinesController(widget.engine, _app);
+  late final PipelinesController _pipelines = PipelinesController(widget.engine, _app)..beforeRun = _saveBeforeRun;
   late final SourceControlController _sourceControl = SourceControlController(widget.engine, _app);
   late final WarehouseController _warehouse = WarehouseController(widget.engine, _app);
   late final NotebookController _notebooks = NotebookController(widget.engine, _app);
-  late final SchedulerController _scheduler = SchedulerController(widget.engine, _app);
+  late final SchedulerController _scheduler = _SavingScheduler(widget.engine, _app, saveFirst: _saveBeforeSchedule);
   late final CatalogController _catalog = CatalogController(widget.engine, _app);
   late final OpenTabsKeeper _openTabs = OpenTabsKeeper(
     engine: widget.engine,
@@ -87,8 +88,8 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
 
   AppLifecycleListener? _lifecycle;
 
-  /// Set once the app may exit: animations stop so no frame is drawn while
-  /// the window is taken down.
+  /// Set once the app may exit: no input is taken any more, and animations stop
+  /// so no frame is drawn while the window is taken down.
   bool _closing = false;
   late final WindowFrame _ownWindow = NoWindowFrame();
   WindowFrame get _window => widget.window ?? _ownWindow;
@@ -112,11 +113,49 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
   static Future<String?> _mobileDataDir() async =>
       Platform.isAndroid || Platform.isIOS ? (await getApplicationSupportDirectory()).path : null;
 
+  /// Runs and schedules read recipes, notebooks and the pipelines a pipeline
+  /// calls from their files: what is open is saved first, and what cannot be
+  /// is named. Returns why the pipeline [schedule] cannot be scheduled.
+  Future<String?> _saveReferenced({String? schedule}) async {
+    const limit = Duration(seconds: 5);
+    final (pipeline, recipe, notebook) = await (
+      _pipelines.flush().timeout(limit, onTimeout: () => false),
+      _prep.flush().timeout(limit, onTimeout: () => false),
+      _notebooks.flush(limit: limit),
+    ).wait;
+    if (!pipeline && _pipelines.pipeline?.id == schedule) {
+      return '"${_pipelines.pipeline?.name}" is not saved, so the schedule would run an older version. Save it in Pipelines first.';
+    }
+    final old = <String>[
+      if (!pipeline) 'The pipeline "${_pipelines.pipeline?.name}"',
+      if (!recipe) 'The recipe "${_prep.recipe?.name}"',
+      if (!notebook) 'The notebook ${_notebooks.path}',
+    ];
+    if (old.isNotEmpty) {
+      final what = schedule == null ? 'The run' : 'The schedule';
+      _app.notify('${old.map((String o) => '$o is not saved.').join(' ')} $what uses what was saved last.', isError: true);
+    }
+    return null;
+  }
+
+  Future<void> _saveBeforeRun() async => _saveReferenced();
+
+  Future<String?> _saveBeforeSchedule(String pipelineId) => _saveReferenced(schedule: pipelineId);
+
+  /// The page shown last; see [_onApp].
+  Workspace? _workspace;
+
   /// Set once the engine is ready and what depends on it was started.
   bool _workbenchStarted = false;
 
   void _onApp() {
     _followSplash();
+    if (_workspace != _app.workspace) {
+      _workspace = _app.workspace;
+      // The page goes with the next frame, and text typed in one of its fields
+      // would go with it when a shortcut left the page.
+      unawaited(commitFocusedField());
+    }
     if (_app.ready && !_workbenchStarted) {
       _workbenchStarted = true;
       unawaited(_openTabs.restore());
@@ -151,32 +190,48 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
   /// for the next launch at once. Work that cannot be saved keeps the app
   /// open unless the person gives it up.
   Future<AppExitResponse> _prepareExit() async {
+    Future<void>? stopped;
+    var leaving = true;
     if (_app.ready) {
-      final leaving = await _mayLeave();
-      if (leaving == null) {
-        return AppExitResponse.cancel;
+      switch (await _mayLeave()) {
+        case null:
+          return AppExitResponse.cancel;
+        case final bool saved:
+          leaving = saved;
       }
-      final stopped = _scheduler.stop();
+      stopped = _scheduler.stop();
       await stopped.timeout(const Duration(seconds: 8), onTimeout: () {});
-      // The window could still be used meanwhile. Work given up before is
-      // not asked about again.
-      if (leaving && await _mayLeave() == null) {
-        unawaited(stopped.then((_) => mounted ? _scheduler.start() : null));
-        return AppExitResponse.cancel;
-      }
     }
     // The window's size, if it changed a moment ago.
     await _window.flush().timeout(const Duration(milliseconds: 250), onTimeout: () {});
-    // Stop every animation and let the last frame finish before the engine
-    // takes the window down: on Linux a frame still being drawn as the
-    // window goes away could crash the process on its way out (ISSUE_REGISTER).
-    // A minimized or hidden window may draw no frames, so the wait is capped.
+    await _freeze();
+    // The window could be used until now. Work given up before is not asked
+    // about again.
+    if (_app.ready && leaving) {
+      switch (await _mayLeave()) {
+        case null:
+          unawaited(stopped?.then((_) => mounted ? _scheduler.start() : null));
+          return AppExitResponse.cancel;
+        case true:
+          break;
+        case false:
+          await _freeze();
+      }
+    }
+    return AppExitResponse.exit;
+  }
+
+  /// Takes no more input, stops every animation and lets the last frame finish
+  /// before the engine takes the window down: on Linux a frame still being
+  /// drawn as the window goes away could crash the process on its way out
+  /// (ISSUE_REGISTER). A minimized or hidden window may draw no frames, so the
+  /// wait is capped.
+  Future<void> _freeze() async {
     if (mounted) {
       setState(() => _closing = true);
       await WidgetsBinding.instance.endOfFrame.timeout(const Duration(milliseconds: 250), onTimeout: () {});
       await Future<void>.delayed(const Duration(milliseconds: 60));
     }
-    return AppExitResponse.exit;
   }
 
   /// Saves what is open. True when all of it is saved, false when the person
@@ -196,6 +251,9 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
   /// Shows the work that could not be saved and asks what to do. True when
   /// the person gives it up.
   Future<bool> _quitUnsaved(BuildContext context, List<UnsavedWork> unsaved) async {
+    if (_closing) {
+      setState(() => _closing = false);
+    }
     _app.setWorkspace(unsaved.first.workspace);
     final quit = await showDialog<bool>(
       context: context,
@@ -267,7 +325,10 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
           builder: (BuildContext context, Widget? child) => TickerMode(
             enabled: !_closing,
             child: _window.frame(
-              child ?? const SizedBox.shrink(),
+              AbsorbPointer(
+                absorbing: _closing,
+                child: ExcludeFocus(excluding: _closing, child: child ?? const SizedBox.shrink()),
+              ),
               modalDepth: _modals.depth,
               // The splash is dark in both themes, and so are the buttons on it.
               chromeOverride: _splashInView ? Brightness.dark : null,
@@ -338,6 +399,38 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
       _cover = null;
       _splashInView = true;
     }
+  }
+}
+
+/// Schedules take a pipeline from its file, so an open one is saved first.
+class _SavingScheduler extends SchedulerController {
+  _SavingScheduler(super.engine, super.app, {required this.saveFirst});
+
+  /// Why the pipeline with this id cannot be scheduled as it is on screen.
+  final Future<String?> Function(String pipelineId) saveFirst;
+
+  @override
+  Future<String?> save({
+    String? id,
+    required String name,
+    required String definitionJson,
+    required bool enabled,
+    required String pipelineId,
+    required int maxConcurrent,
+    String sourceCommit = '',
+  }) async {
+    // A schedule of a commit runs what the commit holds.
+    final refused = sourceCommit.isEmpty ? await saveFirst(pipelineId) : null;
+    return refused ??
+        await super.save(
+          id: id,
+          name: name,
+          definitionJson: definitionJson,
+          enabled: enabled,
+          pipelineId: pipelineId,
+          maxConcurrent: maxConcurrent,
+          sourceCommit: sourceCommit,
+        );
   }
 }
 

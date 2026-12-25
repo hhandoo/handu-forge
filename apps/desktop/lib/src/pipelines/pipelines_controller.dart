@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../app/app_controller.dart';
+import '../app/document_saver.dart';
 import '../engine/engine.dart';
 import 'pipeline_doc.dart';
 
@@ -20,6 +21,9 @@ String reviewMessage(List<RunReviewItemDto> items) {
 /// Pipelines state: the project's pipelines, the open pipeline with undo
 /// history and autosave, the engine's validation, and the runs of the open
 /// pipeline, followed while one is in progress.
+///
+/// A pipeline that cannot be saved stays open, and the project with it, until
+/// a save works or the edits are given up ([discardAndClose]).
 class PipelinesController extends ChangeNotifier {
   PipelinesController(
     this.engine,
@@ -28,7 +32,7 @@ class PipelinesController extends ChangeNotifier {
     this.validateDelay = const Duration(milliseconds: 300),
     this.pollInterval = const Duration(milliseconds: 500),
   }) {
-    app.addBeforeProjectChange(flush);
+    app.addBeforeProjectChange(_beforeProjectChange);
     app.addListener(_onApp);
     _projectPath = app.project?.path;
   }
@@ -45,8 +49,6 @@ class PipelinesController extends ChangeNotifier {
   bool loadingList = false;
   bool listLoaded = false;
   bool busy = false;
-  bool saving = false;
-  String? saveError;
 
   PipelineDoc? pipeline;
 
@@ -65,10 +67,19 @@ class PipelinesController extends ChangeNotifier {
 
   final List<String> _undo = <String>[];
   final List<String> _redo = <String>[];
-  String? _savedJson;
   String? _moveStart;
+  late final DocumentSaver _saver = DocumentSaver(
+    delay: autosaveDelay,
+    current: () => hasProject ? pipeline?.toJson() : null,
+    write: engine.savePipeline,
+    onError: (String why) {
+      if (!_disposed) {
+        app.notify('Could not save the pipeline: $why', isError: true);
+      }
+    },
+    changed: _notify,
+  );
   String? _projectPath;
-  Timer? _saveTimer;
   Timer? _validateTimer;
   Timer? _pollTimer;
   int _validateSeq = 0;
@@ -77,7 +88,11 @@ class PipelinesController extends ChangeNotifier {
   bool get hasProject => app.project != null;
   bool get canUndo => _undo.isNotEmpty;
   bool get canRedo => _redo.isNotEmpty;
-  bool get dirty => pipeline != null && pipeline!.toJson() != _savedJson;
+  bool get dirty => _saver.dirty;
+  bool get saving => _saver.saving;
+
+  /// Why the open pipeline is not saved, after a save that failed.
+  String? get saveError => _saver.error;
   bool get running => runs.any((PipelineRunDto r) => r.status == 'running');
   PipelineRunDto? get shown => runs.where((PipelineRunDto r) => r.id == shownRun).firstOrNull;
 
@@ -100,6 +115,9 @@ class PipelinesController extends ChangeNotifier {
     final path = app.project?.path;
     if (path != _projectPath) {
       _projectPath = path;
+      if (pipeline case final open? when open.toJson() != _saver.saved) {
+        app.notify('The last changes to "${open.name}" are lost: they were made while the project was closing.', isError: true);
+      }
       _reset();
       listLoaded = false;
       pipelines = <PipelineSummaryDto>[];
@@ -111,7 +129,6 @@ class PipelinesController extends ChangeNotifier {
   }
 
   void _reset() {
-    _saveTimer?.cancel();
     _validateTimer?.cancel();
     _pollTimer?.cancel();
     _validateSeq++;
@@ -123,8 +140,18 @@ class PipelinesController extends ChangeNotifier {
     attempts = <ActivityAttemptDto>[];
     _undo.clear();
     _redo.clear();
-    _savedJson = null;
-    saveError = null;
+    _saver.opened(null);
+  }
+
+  Future<void> _beforeProjectChange() async {
+    await commitFocusedField();
+    if (!await flush()) {
+      // What can be done about it is on the page.
+      app
+        ..setWorkspace(Workspace.pipelines)
+        ..notify('The project stays open: the pipeline "${pipeline?.name}" is not saved.', isError: true);
+      throw const ProjectChangeCancelled();
+    }
   }
 
   // ---- list ------------------------------------------------------------------------------
@@ -150,27 +177,55 @@ class PipelinesController extends ChangeNotifier {
   }
 
   Future<bool> create(String name) => _run(() async {
-    await flush();
-    _open(PipelineDoc.fromJson(await engine.createPipeline(name)));
+    await _saveOpen();
+    await _openInstead(await engine.createPipeline(name));
     await refresh();
   });
 
   Future<bool> open(String id) => _run(() async {
-    await flush();
-    _open(PipelineDoc.fromJson(await engine.loadPipeline(id)));
+    await _saveOpen();
+    await _openInstead(await engine.loadPipeline(id));
   });
+
+  /// Another pipeline may only take the place of a saved one.
+  Future<void> _saveOpen() async {
+    if (!await flush()) {
+      throw Exception('"${pipeline?.name}" is not saved, so it stays open.');
+    }
+  }
+
+  Future<void> _openInstead(String json) async {
+    final doc = PipelineDoc.fromJson(json);
+    // The open pipeline could still be edited while the engine worked.
+    await _saveOpen();
+    _open(doc);
+  }
 
   void _open(PipelineDoc doc) {
     _reset();
     pipeline = doc;
-    _savedJson = doc.toJson();
+    _saver.opened(doc.toJson());
     _notify();
     _scheduleValidate(immediate: true);
     unawaited(refreshRuns());
   }
 
+  /// Save pending edits and return to the list. A pipeline that cannot be
+  /// saved stays open.
   Future<void> close() async {
-    await flush();
+    if (await flush()) {
+      await _close();
+    }
+  }
+
+  /// Give up the unsaved edits and return to the list; callers confirm first.
+  /// The file keeps what was saved last.
+  Future<void> discardAndClose() async {
+    await _saver.exclusive(() async => _reset());
+    await _close();
+  }
+
+  Future<void> _close() async {
     _reset();
     _notify();
     await refresh();
@@ -178,19 +233,24 @@ class PipelinesController extends ChangeNotifier {
 
   /// Move the pipeline's file into the project history; callers confirm first.
   Future<bool> delete(String id) => _run(() async {
-    if (pipeline?.id == id) {
-      _reset();
+    // The copy in the history is the file, so it must hold the last edits.
+    if (pipeline?.id == id && !await flush()) {
+      throw Exception('"${pipeline?.name}" is not saved, so it was not deleted: the copy in the history would lack your changes.');
     }
-    await engine.deletePipeline(id);
+    await _saver.exclusive(() async {
+      await engine.deletePipeline(id);
+      if (pipeline?.id == id) {
+        _reset();
+      }
+    });
     app.notify('Pipeline deleted. A copy was kept in the project history.');
     await refresh();
   });
 
   Future<bool> importFile(String path) => _run(() async {
-    await flush();
-    final doc = PipelineDoc.fromJson(await engine.importPipelineFile(path));
+    await _saveOpen();
+    await _openInstead(await engine.importPipelineFile(path));
     await refresh();
-    _open(doc);
   });
 
   Future<bool> exportFile(String path) => _run(() async {
@@ -232,7 +292,7 @@ class PipelinesController extends ChangeNotifier {
       selected = null;
     }
     _notify();
-    _scheduleSave();
+    _saver.schedule();
     _scheduleValidate();
   }
 
@@ -417,7 +477,7 @@ class PipelinesController extends ChangeNotifier {
     if (before != null && pipeline != null && pipeline!.toJson() != before) {
       _push(before);
       _notify();
-      _scheduleSave();
+      _saver.schedule();
     }
   }
 
@@ -455,32 +515,47 @@ class PipelinesController extends ChangeNotifier {
 
   // ---- runs ------------------------------------------------------------------------------
 
+  /// Saves other open documents a run reads from their files, and says which
+  /// could not be; set by the app.
+  Future<void> Function()? beforeRun;
+
   /// Save, then run the pipeline as it is (a debug run). With [resumeFrom],
-  /// what succeeded in that run is reused.
+  /// what succeeded in that run is reused. What runs is what is on screen: a
+  /// pipeline that cannot be saved, or changes meanwhile, is not run.
   Future<void> startRun({int? resumeFrom}) async {
-    final p = pipeline;
-    if (p == null || busy) {
-      return;
-    }
-    await flush();
-    _validateTimer?.cancel();
-    await _validate();
-    if (pipeline != p) {
-      return;
-    }
-    if (issues.isNotEmpty) {
-      app.notify('Fix the problems listed before running the pipeline.', isError: true);
+    final id = pipeline?.id;
+    if (id == null || busy) {
       return;
     }
     await _run(() async {
-      if (!await _approve(p)) {
+      await commitFocusedField();
+      if (!await flush()) {
+        app.notify('"${pipeline?.name}" was not run, because it is not saved.', isError: true);
         return;
       }
-      final id = await engine.startPipelineRun(p.toJson(), resumeFrom: resumeFrom);
-      if (pipeline != p) {
+      await beforeRun?.call();
+      final json = pipeline?.toJson();
+      _validateTimer?.cancel();
+      await _validate();
+      if (json == null || pipeline?.id != id || _disposed) {
         return;
       }
-      shownRun = id;
+      if (issues.isNotEmpty) {
+        app.notify('Fix the problems listed before running the pipeline.', isError: true);
+        return;
+      }
+      if (!await _approve(id, json)) {
+        return;
+      }
+      if (pipeline!.toJson() != json) {
+        app.notify('"${pipeline!.name}" changed while it was being checked, so it was not run. Run it again.', isError: true);
+        return;
+      }
+      final run = await engine.startPipelineRun(json, resumeFrom: resumeFrom);
+      if (pipeline?.id != id) {
+        return;
+      }
+      shownRun = run;
       await refreshRuns();
     });
   }
@@ -490,11 +565,11 @@ class PipelinesController extends ChangeNotifier {
   /// shown. Without it such a run is refused.
   Future<bool> Function(String title, String message)? confirmReview;
 
-  /// Ask for and record approval of what a run of [p] needs approved; true
-  /// when the run may start.
-  Future<bool> _approve(PipelineDoc p) async {
-    final items = await engine.pipelineRunReview(p.toJson());
-    if (_disposed || pipeline != p) {
+  /// Ask for and record approval of what a run of pipeline [id], as in [json],
+  /// needs approved; true when the run may start.
+  Future<bool> _approve(String id, String json) async {
+    final items = await engine.pipelineRunReview(json);
+    if (_disposed || pipeline?.id != id) {
       return false;
     }
     if (items.isEmpty) {
@@ -506,11 +581,11 @@ class PipelinesController extends ChangeNotifier {
       return false;
     }
     final ok = await confirm('Run these activities?', reviewMessage(items));
-    if (!ok || _disposed || pipeline != p) {
+    if (!ok || _disposed || pipeline?.id != id) {
       return false;
     }
     await engine.approvePipelineActivities(<String>[for (final i in items) i.fingerprint]);
-    return !_disposed;
+    return !_disposed && pipeline?.id == id;
   }
 
   Future<void> cancelRun() async {
@@ -573,52 +648,22 @@ class PipelinesController extends ChangeNotifier {
 
   // ---- saving ----------------------------------------------------------------------------
 
-  void _scheduleSave() {
-    _saveTimer?.cancel();
-    _saveTimer = Timer(autosaveDelay, () => unawaited(_save()));
-  }
+  /// Save now until nothing is unsaved, edits made during a save included.
+  /// False when a save failed. Never throws.
+  Future<bool> flush() => _saver.flush();
 
-  /// Save now if there are unsaved edits.
-  Future<void> flush() async {
-    _saveTimer?.cancel();
-    await _save();
-  }
-
-  Future<void> _save() async {
-    final p = pipeline;
-    if (p == null || !hasProject) {
-      return;
-    }
-    final json = p.toJson();
-    if (json == _savedJson) {
-      return;
-    }
-    saving = true;
-    _notify();
-    try {
-      await engine.savePipeline(json);
-      _savedJson = json;
-      saveError = null;
-    } catch (e) {
-      final msg = describeError(e);
-      if (saveError != msg) {
-        app.notify('Could not save the pipeline: $msg', isError: true);
-      }
-      saveError = msg;
-    } finally {
-      saving = false;
-      _notify();
-    }
-  }
-
-  /// Save pending edits and stop a run in progress before the app exits.
-  Future<void> closeAll() async {
+  /// Save pending edits and stop a run in progress before the app exits. False
+  /// when the pipeline cannot be saved; it then stays open.
+  Future<bool> closeAll() async {
     if (running) {
       await cancelRun();
     }
-    await flush();
+    if (!await flush()) {
+      return false;
+    }
     _reset();
     _notify();
+    return true;
   }
 
   Future<bool> _run(Future<void> Function() action) async {
@@ -639,11 +684,12 @@ class PipelinesController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    app.removeBeforeProjectChange(flush);
+    app.removeBeforeProjectChange(_beforeProjectChange);
     app.removeListener(_onApp);
-    _saveTimer?.cancel();
     _validateTimer?.cancel();
     _pollTimer?.cancel();
+    // Best effort: what a save calls back does nothing after this.
+    unawaited(_saver.flush());
     super.dispose();
   }
 }

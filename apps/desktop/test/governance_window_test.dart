@@ -27,6 +27,18 @@ Future<AppScope> pumpSmall(WidgetTester tester, FakeEngine engine) async {
   return scope;
 }
 
+class _FullDisk extends FakeEngine {
+  bool full = false;
+
+  Never _refuse() => throw Exception('could not write /home/projects/Demo/file.json.tmp: No space left on device (os error 28)');
+
+  @override
+  Future<void> savePipeline(String pipelineJson) async => full ? _refuse() : super.savePipeline(pipelineJson);
+
+  @override
+  Future<void> saveRecipe(String recipeJson) async => full ? _refuse() : super.saveRecipe(recipeJson);
+}
+
 /// A rule of the orders table, not approved here.
 QualityRuleDto rule(String id, String name, {required String kind, String severity = 'failure'}) => QualityRuleDto(
   id: id,
@@ -128,5 +140,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(key('pipeline-resume')).hitTestable(), findsOneWidget);
     expect(find.byKey(key('pipeline-run')).hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('what can be done about a recipe or pipeline that is not saved is in reach', (WidgetTester tester) async {
+    final engine = _FullDisk();
+    final scope = await pumpSmall(tester, engine);
+    expect(await scope.prep.create('Orders by region and month', await engine.newRecipeSource('/data/orders.csv')), isTrue);
+    expect(await scope.pipelines.create('Nightly load of all orders'), isTrue);
+    engine.full = true;
+    scope.prep.addStep('distinct');
+    scope.pipelines.addActivity('wait');
+    for (final (kind, workspace) in <(String, Workspace)>[('recipe', Workspace.prep), ('pipeline', Workspace.pipelines)]) {
+      scope.app.setWorkspace(workspace);
+      await settle(tester);
+      for (final what in <String>['discard', 'export', 'retry']) {
+        expect(find.byKey(key('$kind-save-$what')).hitTestable(), findsOneWidget, reason: '$kind: $what');
+      }
+      expect(tester.takeException(), isNull);
+    }
   });
 }

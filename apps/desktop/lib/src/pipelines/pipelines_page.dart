@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app/app_controller.dart';
+import '../app/save_problem.dart';
 import '../app/scope.dart';
 import '../catalog/quality_table.dart';
 import '../connections/connection_dialogs.dart' show confirmAction;
@@ -328,6 +329,15 @@ class _PipelineEditorState extends State<_PipelineEditor> {
         children: <Widget>[
           _toolbar(context),
           if (_ctl.busy) const HdsActivityBar(),
+          if (_ctl.saveError case final String why)
+            SaveProblem(
+              kind: 'pipeline',
+              name: _ctl.pipeline!.name,
+              error: why,
+              onRetry: _ctl.saving ? null : () => unawaited(_ctl.flush()),
+              onExport: _ctl.busy ? null : _export,
+              onDiscard: _ctl.busy ? null : () => unawaited(_ctl.discardAndClose()),
+            ),
           Expanded(
             child: ResizableSplit(
               axis: Axis.vertical,
@@ -653,6 +663,7 @@ class _PipelineCanvasState extends State<_PipelineCanvas> {
                         if (positions.containsKey(d['activity']))
                           _Edge(positions[d['activity']]!, positions[a['id']]!, (d['condition'] as String?) ?? 'succeeded'),
                   ],
+                  boxes: boxes,
                   colors: c,
                   labelStyle:
                       context.text.labelSmall?.copyWith(color: c.textMuted) ?? HdsFonts.sansStyle(size: HdsType.chip, color: c.textMuted),
@@ -955,14 +966,18 @@ class _Edge {
 }
 
 class _EdgePainter extends CustomPainter {
-  _EdgePainter({required this.edges, required this.colors, required this.labelStyle});
+  _EdgePainter({required this.edges, required this.boxes, required this.colors, required this.labelStyle});
 
   final List<_Edge> edges;
+
+  /// Where the activities are; they are drawn over the links.
+  final List<Rect> boxes;
   final HdsColors colors;
   final TextStyle labelStyle;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final labels = <Rect>[];
     for (final e in edges) {
       final color = switch (e.condition) {
         'failed' => colors.danger,
@@ -996,13 +1011,35 @@ class _EdgePainter extends CustomPainter {
           textDirection: TextDirection.ltr,
         )..layout();
         final mid = Offset((start.dx + end.dx) / 2, (start.dy + end.dy) / 2);
-        final rect = Rect.fromCenter(center: mid, width: tp.width + 8, height: tp.height + 2);
+        final rect = _clearOf(Rect.fromCenter(center: mid, width: tp.width + 8, height: tp.height + 2), <Rect>[...boxes, ...labels]);
+        labels.add(rect);
         canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(HdsRadius.sm)), Paint()..color = colors.canvas);
         tp
           ..paint(canvas, rect.topLeft + const Offset(4, 1))
           ..dispose();
       }
     }
+  }
+
+  /// [label], moved up or down as little as needed so that it covers none of
+  /// [taken]; where it is when there is no such place.
+  static Rect _clearOf(Rect label, List<Rect> taken) {
+    final near = <Rect>[
+      for (final r in taken)
+        if (r.left < label.right && r.right > label.left) r.inflate(2),
+    ];
+    bool free(Rect at) => at.top >= 0 && !near.any(at.overlaps);
+    if (free(label)) {
+      return label;
+    }
+    // The nearest free place touches one of them.
+    final places = <Rect>[
+      for (final r in near) ...<Rect>[
+        Rect.fromLTWH(label.left, r.top - label.height, label.width, label.height),
+        Rect.fromLTWH(label.left, r.bottom, label.width, label.height),
+      ],
+    ].where(free).toList()..sort((Rect a, Rect b) => (a.top - label.top).abs().compareTo((b.top - label.top).abs()));
+    return places.firstOrNull ?? label;
   }
 
   @override
