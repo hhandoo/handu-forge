@@ -120,24 +120,44 @@ Rect? diagramBounds(Iterable<Rect> rects) {
 }
 
 /// A transform that shows all of [rects] inside [viewport], at most at 100 %.
-Matrix4 fitDiagram(Iterable<Rect> rects, Size viewport) {
+///
+/// When a box would end up below the [DiagramMinimap] in the bottom right
+/// corner, the diagram goes above or beside the map, where it is larger. Pass
+/// whether the map is shown as [overview]; by default it is taken to be there
+/// in a viewport at least twice its size.
+Matrix4 fitDiagram(Iterable<Rect> rects, Size viewport, {bool? overview}) {
   final bounds = diagramBounds(rects);
   if (bounds == null || viewport.isEmpty) {
     return Matrix4.identity();
   }
   final world = bounds.inflate(40);
-  final scale = math.min(viewport.width / world.width, viewport.height / world.height).clamp(0.2, 1.0);
-  final dx = (viewport.width - world.width * scale) / 2 - world.left * scale;
-  final dy = (viewport.height - world.height * scale) / 2 - world.top * scale;
-  return Matrix4.identity()
-    ..translateByDouble(dx, dy, 0, 1)
-    ..scaleByDouble(scale, scale, 1, 1);
+  const map = DiagramMinimap.size;
+  final whole = _fitInto(world, viewport);
+  if (!(overview ?? (viewport.width >= map.width * 2 && viewport.height >= map.height * 2))) {
+    return whole;
+  }
+  // The map keeps at most this distance from the edges.
+  const margin = HdsSpace.lg;
+  final corner = Rect.fromLTRB(viewport.width - map.width - margin, viewport.height - map.height - margin, viewport.width, viewport.height);
+  if (!rects.any((Rect r) => MatrixUtils.transformRect(whole, r).overlaps(corner))) {
+    return whole;
+  }
+  final above = _fitInto(world, Size(viewport.width, corner.top));
+  final beside = _fitInto(world, Size(corner.left, viewport.height));
+  return beside.getMaxScaleOnAxis() > above.getMaxScaleOnAxis() ? beside : above;
 }
 
-/// A transform that centres [r] at [zoom].
+/// A transform that shows [world] in the middle of the top left [area].
+Matrix4 _fitInto(Rect world, Size area) {
+  final scale = math.min(area.width / world.width, area.height / world.height).clamp(0.2, 1.0);
+  return centreDiagramOn(world, area, scale);
+}
+
+/// A transform that centres [r] at [zoom]. All axes are scaled alike, as
+/// [Matrix4.getMaxScaleOnAxis] tells the zoom from the largest.
 Matrix4 centreDiagramOn(Rect r, Size viewport, double zoom) => Matrix4.identity()
   ..translateByDouble(viewport.width / 2 - r.center.dx * zoom, viewport.height / 2 - r.center.dy * zoom, 0, 1)
-  ..scaleByDouble(zoom, zoom, 1, 1);
+  ..scaleByDouble(zoom, zoom, zoom, 1);
 
 /// An overview of the boxes of a diagram with the visible area; tapping or
 /// dragging moves the view there.
