@@ -9,7 +9,7 @@ import 'package:handu_forge/src/app/app_controller.dart';
 import 'package:handu_forge/src/app/scope.dart';
 import 'package:handu_forge/src/engine/engine.dart';
 import 'package:handu_forge/src/notebooks/notebook_controller.dart';
-import 'package:handu_forge/src/notebooks/notebook_page.dart' show networkLabel;
+import 'package:handu_forge/src/notebooks/notebook_page.dart' show NotebookPage, networkLabel;
 import 'package:handu_forge/src/notebooks/notebook_outputs.dart';
 import 'package:handu_forge/src/shell/shell.dart';
 import 'package:material_ui/material_ui.dart';
@@ -41,6 +41,70 @@ Future<AppScope> pumpNotebooks(
   scope.app.setWorkspace(Workspace.notebooks);
   await settle(tester);
   return scope;
+}
+
+/// A fake engine whose saves can be held or made to fail.
+class SaveEngine extends FakeEngine {
+  /// While set, saves wait for it.
+  Completer<void>? saveGate;
+
+  /// Why saving fails, for paths [failPath] accepts.
+  String? saveFailure;
+  bool Function(String path) failPath = (String _) => true;
+
+  /// The project path each save was made in: a notebook path means a file of
+  /// the project open at that moment.
+  final List<(String?, String)> savedIn = <(String?, String)>[];
+  String? _project;
+
+  @override
+  Future<ProjectSummary> createProject(String parentDir, String name) async {
+    final p = await super.createProject(parentDir, name);
+    _project = p.path;
+    return p;
+  }
+
+  @override
+  Future<ProjectSummary> openProject(String path) async {
+    if (path.contains('missing')) {
+      throw Exception('no project at $path');
+    }
+    final p = await super.openProject(path);
+    _project = p.path;
+    return p;
+  }
+
+  @override
+  Future<void> closeProject() async {
+    await super.closeProject();
+    _project = null;
+  }
+
+  @override
+  Future<NotebookSavedDto> notebookSave(NotebookDocDto notebook) async {
+    savedIn.add((_project, notebook.path));
+    await saveGate?.future;
+    if (saveFailure != null && failPath(notebook.path)) {
+      calls.add('notebookSaveFailed:${notebook.path}');
+      throw Exception(saveFailure);
+    }
+    return super.notebookSave(notebook);
+  }
+
+  String sourceOf(String name) => notebookFiles['notebooks/$name.ipynb']!.cells.first.source;
+}
+
+/// A [SaveEngine] with notebooks "analysis" and "other".
+SaveEngine twoNotebooks() {
+  final e = SaveEngine();
+  e.addNotebook('analysis', <NotebookCellDto>[code('a', 'saved')]);
+  e.addNotebook('other', <NotebookCellDto>[code('o', 'other')]);
+  return e;
+}
+
+Future<void> tapKey(WidgetTester tester, String k) async {
+  await tester.tap(find.byKey(key(k)));
+  await settle(tester);
 }
 
 ValueKey<String> key(String k) => ValueKey<String>(k);
@@ -618,6 +682,41 @@ void main() {
     expect(find.byKey(key('nb-kernel-state')), findsOneWidget);
   });
 
+  testWidgets('the workspace fits a narrow space, with everything in reach', (WidgetTester tester) async {
+    final engine = twoNotebooks()..saveFailure = 'the disk is full';
+    engine.warehouses['a-warehouse-with-a-long-name'] = FakeWarehouse();
+    final scope = await pumpNotebooks(tester, engine);
+    await scope.notebooks.open('notebooks/analysis.ipynb');
+    scope.notebooks.setWarehouse('a-warehouse-with-a-long-name');
+    await settle(tester);
+    final width = ValueNotifier<double>(1200);
+    addTearDown(width.dispose);
+    // The page alone, on top of the workbench.
+    unawaited(
+      Navigator.of(tester.element(find.byType(Shell))).push(
+        MaterialPageRoute<void>(
+          builder: (_) => Center(
+            child: ValueListenableBuilder<double>(
+              valueListenable: width,
+              builder: (_, double w, _) => SizedBox(width: w, height: 480, child: const NotebookPage()),
+            ),
+          ),
+        ),
+      ),
+    );
+    await settle(tester);
+    for (final w in <double>[1200, 1000, 900, 800, 700, 650]) {
+      width.value = w;
+      await settle(tester);
+      expect(tester.takeException(), isNull, reason: 'at $w');
+      expect(find.byKey(key('nb-kernel-state')).hitTestable(), findsOneWidget, reason: 'at $w');
+      expect(find.byKey(key('nb-save-state')).hitTestable(), findsOneWidget, reason: 'at $w');
+      expect(find.byKey(key('nb-save-copy')).hitTestable(), findsOneWidget, reason: 'at $w');
+      await tester.ensureVisible(find.byKey(key('nb-warehouse')));
+      expect(find.byKey(key('nb-warehouse')).hitTestable(), findsOneWidget, reason: 'at $w');
+    }
+  });
+
   test('inline Markdown: bold, italic, code and inert links; underscores stay', () {
     const mono = TextStyle(fontFamily: 'mono');
     final span = markdownInline(
@@ -651,5 +750,404 @@ void main() {
     await tester.tap(find.text('Title'));
     await settle(tester);
     expect(find.byKey(key('nb-editor-m')), findsOneWidget);
+  });
+
+  // ---- edits are never lost (HDS-150, HDS-151, HDS-152) ---------------------------------
+
+  testWidgets('edits made during a save are saved before another notebook opens', (WidgetTester tester) async {
+    final engine = twoNotebooks();
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+
+    final gate = engine.saveGate = Completer<void>();
+    await tester.enterText(find.byKey(key('nb-editor-a')), 'first');
+    await settle(tester);
+    expect(nb.saving, isTrue);
+    await tester.enterText(find.byKey(key('nb-editor-a')), 'second');
+    await tester.tap(find.byKey(key('nb-item-other')));
+    await tester.pump(const Duration(seconds: 1));
+    expect(nb.path, 'notebooks/analysis.ipynb', reason: 'the running save is awaited');
+    expect(nb.cells.single.source, 'second');
+    expect(engine.savedIn, hasLength(1), reason: 'saves do not overlap');
+
+    engine.saveGate = null;
+    gate.complete();
+    await settle(tester);
+    expect(engine.sourceOf('analysis'), 'second');
+    expect(nb.path, 'notebooks/other.ipynb');
+    expect(nb.dirty, isFalse);
+  });
+
+  testWidgets('flush saves until clean, and says so when it cannot', (WidgetTester tester) async {
+    final engine = twoNotebooks();
+    final scope = await pumpNotebooks(tester, engine);
+    final nb = scope.notebooks;
+    expect(await nb.flush(), isTrue, reason: 'nothing is open');
+    await openAnalysis(tester);
+
+    final gate = engine.saveGate = Completer<void>();
+    nb.setSource('a', 'one');
+    final flushed = nb.flush();
+    nb.setSource('a', 'two');
+    engine.saveGate = null;
+    gate.complete();
+    expect(await flushed, isTrue);
+    expect(engine.sourceOf('analysis'), 'two');
+
+    engine.saveFailure = 'the disk is full';
+    nb.setSource('a', 'three');
+    expect(await nb.flush(), isFalse);
+    expect(nb.dirty, isTrue);
+    await tester.pump();
+    expect(tester.widget<Text>(find.byKey(key('nb-save-state'))).data, 'Not saved');
+
+    // A save that hangs does not hold the caller longer than the limit.
+    engine.saveFailure = null;
+    final hang = engine.saveGate = Completer<void>();
+    bool? result;
+    unawaited(nb.flush(limit: const Duration(seconds: 2)).then((bool v) => result = v));
+    await tester.pump(const Duration(seconds: 1));
+    expect(result, isNull);
+    await tester.pump(const Duration(seconds: 2));
+    expect(result, isFalse);
+    engine.saveGate = null;
+    hang.complete();
+    await settle(tester);
+    expect(engine.sourceOf('analysis'), 'three');
+    expect(find.byKey(key('nb-save-problem')), findsNothing);
+  });
+
+  testWidgets('a failed save keeps the notebook open: keep editing, then retry', (WidgetTester tester) async {
+    final engine = twoNotebooks()..saveFailure = 'the disk is full';
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    await tester.enterText(find.byKey(key('nb-editor-a')), 'precious');
+    await tapKey(tester, 'nb-item-other');
+    expect(nb.path, 'notebooks/analysis.ipynb');
+    expect(find.text('precious'), findsOneWidget);
+    expect(find.textContaining('the disk is full'), findsWidgets);
+    expect(enabled(tester, 'nb-new'), isFalse, reason: 'one question at a time');
+
+    // Staying keeps the edits and the way out.
+    await tapKey(tester, 'nb-save-stay');
+    expect(nb.path, 'notebooks/analysis.ipynb');
+    expect(nb.dirty, isTrue);
+    expect(find.byKey(key('nb-save-stay')), findsNothing);
+    expect(find.byKey(key('nb-save-problem')), findsOneWidget);
+
+    // A retry that fails again asks again; the reason is announced once.
+    await tapKey(tester, 'nb-item-other');
+    await tapKey(tester, 'nb-save-retry');
+    expect(nb.path, 'notebooks/analysis.ipynb');
+    expect(find.byKey(key('nb-save-stay')), findsOneWidget);
+    expect(scope.app.notifications.records.where((r) => r.notice.message.contains('the disk is full')), hasLength(1));
+
+    engine.saveFailure = null;
+    await tapKey(tester, 'nb-save-retry');
+    expect(engine.sourceOf('analysis'), 'precious');
+    expect(nb.path, 'notebooks/other.ipynb');
+    expect(find.byKey(key('nb-save-problem')), findsNothing);
+  });
+
+  testWidgets('create, import and remove also wait for a failed save', (WidgetTester tester) async {
+    final engine = twoNotebooks()..saveFailure = 'the disk is full';
+    engine.importable['/downloads/shared.ipynb'] = <NotebookCellDto>[code('s', '1')];
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    nb.setSource('a', 'precious');
+    for (final leave in <Future<void> Function()>[
+      () => nb.create('fresh'),
+      () => nb.importFile('/downloads/shared.ipynb'),
+      () => nb.delete('notebooks/analysis.ipynb'),
+    ]) {
+      final done = leave();
+      await settle(tester);
+      expect(nb.leaving, isTrue);
+      nb.stay();
+      await done;
+      expect(nb.path, 'notebooks/analysis.ipynb');
+      expect(nb.cells.single.source, 'precious');
+    }
+    expect(engine.notebookFiles.keys, <String>['notebooks/analysis.ipynb', 'notebooks/other.ipynb']);
+  });
+
+  testWidgets('the edits go to a copy, or are discarded, and then the other notebook opens', (WidgetTester tester) async {
+    final engine = twoNotebooks()
+      ..saveFailure = 'the file is read-only'
+      ..failPath = ((String p) => p == 'notebooks/analysis.ipynb');
+    engine.addNotebook('analysis copy', <NotebookCellDto>[code('x', 'older copy')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+
+    nb.setSource('a', 'precious');
+    await tapKey(tester, 'nb-item-other');
+    await tapKey(tester, 'nb-save-copy');
+    expect(engine.sourceOf('analysis copy 2'), 'precious');
+    expect(engine.notebookFiles['notebooks/analysis copy 2.ipynb']!.trusted, isFalse);
+    expect(engine.sourceOf('analysis copy'), 'older copy');
+    expect(engine.sourceOf('analysis'), 'saved');
+    expect(nb.path, 'notebooks/other.ipynb');
+    expect(find.byKey(key('nb-item-analysis copy 2')), findsOneWidget);
+
+    await openAnalysis(tester);
+    nb.setSource('a', 'unwanted');
+    await tapKey(tester, 'nb-item-other');
+    await tapKey(tester, 'nb-save-discard');
+    expect(nb.path, 'notebooks/other.ipynb');
+    expect(engine.sourceOf('analysis'), 'saved');
+  });
+
+  testWidgets('without leaving, a copy becomes the open notebook and discard reads the file again', (WidgetTester tester) async {
+    final engine = twoNotebooks()
+      ..saveFailure = 'the file is read-only'
+      ..failPath = ((String p) => p == 'notebooks/analysis.ipynb');
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+
+    await tester.enterText(find.byKey(key('nb-editor-a')), 'unwanted');
+    await settle(tester);
+    await tapKey(tester, 'nb-save-discard');
+    expect(find.byKey(key('nb-save-problem')), findsNothing);
+    expect(find.text('saved'), findsOneWidget);
+    expect(nb.dirty, isFalse);
+
+    await tester.enterText(find.byKey(key('nb-editor-a')), 'precious');
+    await settle(tester);
+    await tapKey(tester, 'nb-save-copy');
+    expect(nb.path, 'notebooks/analysis copy.ipynb');
+    expect(nb.trusted, isFalse);
+    await tester.enterText(find.byKey(key('nb-editor-a')), 'precious and more');
+    await settle(tester);
+    expect(engine.sourceOf('analysis copy'), 'precious and more');
+    expect(engine.sourceOf('analysis'), 'saved');
+
+    // A copy that cannot be written leaves no empty notebook behind.
+    engine.failPath = (String _) => true;
+    nb.setSource('a', 'still here');
+    await settle(tester);
+    await tapKey(tester, 'nb-save-copy');
+    expect(engine.notebookFiles.keys, isNot(contains('notebooks/analysis copy copy.ipynb')));
+    expect(nb.cells.single.source, 'still here');
+    expect(noticed(scope, 'The copy could not be saved'), isTrue);
+  });
+
+  testWidgets('a project switch saves first, into the project the notebook belongs to', (WidgetTester tester) async {
+    final engine = twoNotebooks();
+    final scope = await pumpNotebooks(tester, engine);
+    final first = scope.app.project!.path;
+    await openAnalysis(tester);
+    scope.notebooks.setSource('a', 'precious');
+    await scope.app.createProject('/home/projects', 'Second');
+    await settle(tester);
+    expect(scope.app.project!.path, isNot(first));
+    expect(engine.savedIn, <(String?, String)>[(first, 'notebooks/analysis.ipynb')]);
+    expect(engine.sourceOf('analysis'), 'precious');
+    expect(scope.notebooks.path, isNull);
+  });
+
+  testWidgets('a project switch waits for a failed save and shows the choices', (WidgetTester tester) async {
+    final engine = twoNotebooks()..saveFailure = 'the disk is full';
+    final scope = await pumpNotebooks(tester, engine);
+    final first = scope.app.project!.path;
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    nb.setSource('a', 'precious');
+    scope.app.setWorkspace(Workspace.settings);
+    final closing = scope.app.closeProject();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 1));
+    expect(scope.app.project!.path, first, reason: 'the project waits');
+    expect(scope.app.workspace, Workspace.notebooks);
+    expect(find.byKey(key('nb-save-problem')), findsOneWidget);
+    expect(find.byKey(key('nb-save-stay')), findsNothing, reason: 'the change has begun and only waits');
+
+    engine.saveFailure = null;
+    await tester.tap(find.byKey(key('nb-save-retry')));
+    await closing;
+    await settle(tester);
+    expect(engine.sourceOf('analysis'), 'precious');
+    expect(engine.savedIn.map(((String?, String) s) => s.$1).toSet(), <String>{first});
+    expect(scope.app.project, isNull);
+    expect(scope.app.workspace, Workspace.settings);
+    expect(nb.path, isNull);
+  });
+
+  testWidgets('a project switch replaces the question of another notebook, and discarding lets it go on', (WidgetTester tester) async {
+    final engine = twoNotebooks()..saveFailure = 'the disk is full';
+    final scope = await pumpNotebooks(tester, engine, size: const Size(1280, 720));
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    nb.setSource('a', 'unwanted');
+    await tapKey(tester, 'nb-item-other');
+    expect(nb.canStay, isTrue);
+    final closing = scope.app.closeProject();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 1));
+    expect(nb.leaving, isTrue);
+    expect(nb.canStay, isFalse);
+    expect(nb.path, 'notebooks/analysis.ipynb', reason: 'the other notebook does not open any more');
+    await tester.tap(find.byKey(key('nb-save-discard')));
+    await closing;
+    await settle(tester);
+    expect(scope.app.project, isNull);
+    expect(nb.path, isNull);
+    expect(engine.sourceOf('analysis'), 'saved');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('discarded edits are unsaved again when the project does not change after all', (WidgetTester tester) async {
+    final engine = twoNotebooks()..saveFailure = 'the disk is full';
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    nb.setSource('a', 'precious');
+    final gate = Completer<void>();
+    // Other work before the change takes a while.
+    scope.app.addBeforeProjectChange(() => gate.future);
+    final opening = scope.app.openProject('/nowhere/missing.hdw');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    await tester.tap(find.byKey(key('nb-save-discard')));
+    await tester.pump();
+    expect(nb.locked, isTrue);
+    expect(tester.widget<TextField>(find.byKey(key('nb-editor-a'))).readOnly, isTrue);
+    engine.saveFailure = null;
+    gate.complete();
+    expect(await opening, isFalse);
+    expect(nb.locked, isFalse);
+    expect(nb.cells.single.source, 'precious');
+    await settle(tester);
+    expect(engine.sourceOf('analysis'), 'precious');
+  });
+
+  testWidgets('disposing hands the last edits to the engine, also during a save', (WidgetTester tester) async {
+    final engine = twoNotebooks();
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final gate = engine.saveGate = Completer<void>();
+    scope.notebooks.setSource('a', 'one');
+    unawaited(scope.notebooks.save());
+    scope.notebooks.setSource('a', 'two');
+    await tester.pumpWidget(const SizedBox.shrink());
+    engine.saveGate = null;
+    gate.complete();
+    await tester.pump();
+    expect(engine.sourceOf('analysis'), 'two');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('leaving during a run keeps what the cell printed and leaves the next notebook alone', (WidgetTester tester) async {
+    final engine = twoNotebooks();
+    engine.warehouses['sales'] = FakeWarehouse();
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    nb.setSource('a', 'time.sleep(60)');
+    engine.kernelGate = Completer<void>();
+    await tapKey(tester, 'nb-run-a');
+    expect(nb.cell('a')!.running, isTrue);
+    nb.cell('a')!.outputs = <Map<String, Object?>>[
+      <String, Object?>{'output_type': 'stream', 'name': 'stdout', 'text': 'half way'},
+    ];
+    await tapKey(tester, 'nb-item-other');
+    expect(engine.notebookFiles['notebooks/analysis.ipynb']!.cells.first.outputsJson, contains('half way'));
+    expect(nb.path, 'notebooks/other.ipynb');
+    if (!engine.kernelGate!.isCompleted) {
+      engine.kernelGate!.complete();
+    }
+    await settle(tester);
+    expect(nb.dirty, isFalse);
+    expect(badge(tester, 'nb-kernel-state'), 'No kernel');
+    expect(engine.kernels, isEmpty);
+  });
+
+  testWidgets('typing rebuilds the cell, not the workspace, and unchanged outputs are not encoded again', (WidgetTester tester) async {
+    final engine = twoNotebooks();
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    var whole = 0;
+    var cell = 0;
+    void count() => whole++;
+    nb.addListener(count);
+    nb.cells.single.addListener(() => cell++);
+    for (final t in <String>['p', 'pr', 'pri', 'prin']) {
+      nb.setSource('a', t);
+    }
+    expect(cell, 4);
+    expect(whole, 1, reason: 'only the save state changed, once');
+    nb.removeListener(count);
+
+    final c = nb.cells.single;
+    c.readOutputs('[{"output_type": "stream", "name": "stdout", "text": "hi"}]');
+    expect(c.outputsJson, '[{"output_type": "stream", "name": "stdout", "text": "hi"}]');
+    c.outputs = <Map<String, Object?>>[
+      <String, Object?>{'output_type': 'stream'},
+    ];
+    expect(c.outputsJson, '[{"output_type":"stream"}]');
+    expect(identical(c.outputsJson, c.outputsJson), isTrue);
+    c.readOutputs('[1, {"output_type": "stream"}]');
+    expect(c.outputsJson, '[{"output_type":"stream"}]', reason: 'what is not an output is dropped');
+    c.readOutputs('not JSON');
+    expect(c.outputsJson, '[]');
+    nb.setSource('a', 'print');
+    await settle(tester);
+    expect(find.text('print'), findsOneWidget);
+  });
+
+  testWidgets('a cell scrolled away or moved keeps its undo history', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    engine.addNotebook('analysis', <NotebookCellDto>[for (var i = 0; i < 40; i++) code('c$i', 'line $i')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final editor = find.byKey(key('nb-editor-c0'), skipOffstage: false);
+    await tester.tap(editor);
+    await settle(tester);
+    await tester.enterText(editor, 'changed');
+    await settle(tester);
+    final state = tester.state(find.descendant(of: editor, matching: find.byType(EditableText), skipOffstage: false));
+    final list = find.byKey(key('nb-cells'));
+    await tester.drag(list, const Offset(0, -2500));
+    await settle(tester);
+    expect(find.byKey(key('nb-editor-c0')), findsNothing);
+    expect(find.byKey(key('nb-editor-c1'), skipOffstage: false), findsNothing, reason: 'cells without focus are not kept');
+    await tester.drag(list, const Offset(0, 5000));
+    await settle(tester);
+    scope.notebooks.moveCell('c0', 1);
+    await settle(tester);
+    expect(tester.state(find.descendant(of: editor, matching: find.byType(EditableText))), same(state));
+    await tester.tap(editor);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+    await settle(tester);
+    expect(scope.notebooks.cell('c0')!.source, 'line 0');
+  });
+
+  testWidgets('a half-typed answer to input() survives scrolling', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    engine.addNotebook('analysis', <NotebookCellDto>[
+      code('ask', 'name = input("Your name: ")'),
+      for (var i = 0; i < 40; i++) code('c$i', 'line $i'),
+    ]);
+    await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    await tapKey(tester, 'nb-run-ask');
+    await tester.enterText(find.byKey(key('nb-input-field')), 'Ad');
+    await settle(tester);
+    final list = find.byKey(key('nb-cells'));
+    await tester.drag(list, const Offset(0, -2500));
+    await settle(tester);
+    expect(find.byKey(key('nb-input-field')), findsNothing);
+    await tester.drag(list, const Offset(0, 5000));
+    await settle(tester);
+    expect(tester.widget<TextField>(find.byKey(key('nb-input-field'))).controller!.text, 'Ad');
+    await tapKey(tester, 'nb-input-send');
+    expect(find.text('got Ad'), findsOneWidget);
   });
 }
