@@ -1120,11 +1120,25 @@ void main() {
     expect(scope.app.project!.path, first, reason: 'the project waits');
     expect(scope.app.workspace, Workspace.notebooks);
     expect(find.byKey(key('nb-save-problem')), findsOneWidget);
-    expect(find.byKey(key('nb-save-stay')), findsNothing, reason: 'the change has begun and only waits');
 
+    // Staying calls the change off, and nothing is lost.
+    await tester.tap(find.byKey(key('nb-save-stay')));
+    await closing;
+    await settle(tester);
+    expect(scope.app.project!.path, first);
+    expect(scope.app.busy, isFalse);
+    expect(nb.locked, isFalse);
+    expect(nb.cells.single.source, 'precious');
+    expect(find.byKey(key('nb-save-problem')), findsOneWidget);
+    expect(find.byKey(key('nb-save-stay')), findsNothing);
+
+    scope.app.setWorkspace(Workspace.settings);
+    final again = scope.app.closeProject();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 1));
     engine.saveFailure = null;
     await tester.tap(find.byKey(key('nb-save-retry')));
-    await closing;
+    await again;
     await settle(tester);
     expect(engine.sourceOf('analysis'), 'precious');
     expect(engine.savedIn.map(((String?, String) s) => s.$1).toSet(), <String>{first});
@@ -1140,12 +1154,11 @@ void main() {
     final nb = scope.notebooks;
     nb.setSource('a', 'unwanted');
     await tapKey(tester, 'nb-item-other');
-    expect(nb.canStay, isTrue);
+    expect(nb.leaving, isTrue);
     final closing = scope.app.closeProject();
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
     expect(nb.leaving, isTrue);
-    expect(nb.canStay, isFalse);
     expect(nb.path, 'notebooks/analysis.ipynb', reason: 'the other notebook does not open any more');
     await tester.tap(find.byKey(key('nb-save-discard')));
     await closing;
@@ -1488,13 +1501,18 @@ void main() {
     unawaited(scope.app.closeProject().then((_) => closed = true));
     await frames();
     expect(find.byKey(key('nb-conflict')), findsOneWidget);
-    await tester.tap(find.byKey(key('nb-conflict-later')));
-    await frames();
-    expect(find.byKey(key('nb-conflict')), findsNothing);
     expect(closed, isFalse);
-    expect(scope.notebooks.leaving, isTrue);
-    await tester.tap(find.byKey(key('nb-conflict-choose')));
+    await tester.tap(find.byKey(key('nb-conflict-later')));
+    await settle(tester);
+    expect(find.byKey(key('nb-conflict')), findsNothing);
+    expect(scope.app.project, isNotNull, reason: 'staying calls the change off');
+    expect(scope.notebooks.leaving, isFalse);
+    expect(scope.notebooks.conflict, isTrue);
+    closed = false;
+
+    unawaited(scope.app.closeProject().then((_) => closed = true));
     await frames();
+    expect(find.byKey(key('nb-conflict')), findsOneWidget);
     await tester.tap(find.byKey(key('nb-conflict-overwrite')));
     await settle(tester);
     expect(closed, isTrue);

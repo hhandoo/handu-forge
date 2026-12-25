@@ -121,7 +121,7 @@ class _ConflictDialogState extends State<_ConflictDialog> {
         TextButton(
           key: const ValueKey<String>('nb-conflict-later'),
           onPressed: () => Navigator.pop(context),
-          child: Text(ctl.canStay || !ctl.leaving ? 'Keep editing' : 'Decide later'),
+          child: const Text('Keep editing'),
         ),
       ],
       actions: <Widget>[

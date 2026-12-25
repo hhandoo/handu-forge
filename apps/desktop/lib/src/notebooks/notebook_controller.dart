@@ -325,7 +325,6 @@ class NotebookController extends ChangeNotifier {
 
   /// Set while leaving waits for the person's choice after a failed save.
   Completer<_Leave>? _ask;
-  bool _askForProject = false;
   Future<void>? _projectLeave;
   bool _navigating = false;
   bool _resolving = false;
@@ -382,10 +381,6 @@ class NotebookController extends ChangeNotifier {
 
   /// Whether leaving the notebook waits for the person's choice.
   bool get leaving => _ask != null;
-
-  /// Whether the notebook can stay open instead. A project change that has
-  /// begun only waits.
-  bool get canStay => _ask != null && !_askForProject;
 
   /// Whether the choices after a failed save can be used now.
   bool get canResolve => !_resolving && !(saving && _ask == null);
@@ -939,7 +934,6 @@ class NotebookController extends ChangeNotifier {
       }
       final ask = Completer<_Leave>();
       _ask = ask;
-      _askForProject = forProject;
       if (forProject) {
         // The choices are on the notebook's page.
         app.setWorkspace(Workspace.notebooks);
@@ -968,6 +962,7 @@ class NotebookController extends ChangeNotifier {
 
   /// The project closes, changes or is copied only after the notebook was
   /// dealt with: afterwards its path would mean a file of another project.
+  /// Throws [ProjectChangeCancelled] when the person chose to stay.
   Future<void> _beforeProjectChange() => _projectLeave ??= _leaveProject().whenComplete(() => _projectLeave = null);
 
   Future<void> _leaveProject() async {
@@ -979,9 +974,12 @@ class NotebookController extends ChangeNotifier {
     }
     _clearQueue();
     final back = app.workspace;
-    await _mayLeave(forProject: true);
+    final may = await _mayLeave(forProject: true);
     if (_disposed) {
       return;
+    }
+    if (!may) {
+      throw const ProjectChangeCancelled();
     }
     _locked = true;
     _saveTimer?.cancel();
@@ -1000,11 +998,10 @@ class NotebookController extends ChangeNotifier {
     }
   }
 
-  /// Keep the notebook open instead of leaving it.
+  /// Keep the notebook open instead of leaving it; a project change that
+  /// waits is called off.
   void stay() {
-    if (canStay) {
-      _answer(_Leave.stay);
-    }
+    _answer(_Leave.stay);
   }
 
   /// Give up the unsaved edits: whatever waited to leave goes on, or else

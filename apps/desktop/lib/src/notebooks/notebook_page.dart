@@ -1140,9 +1140,7 @@ class _SaveProblemBanner extends StatelessWidget {
     final can = ctl.canResolve;
     final next = !ctl.leaving
         ? 'Your changes are still here, and saving is tried again.'
-        : ctl.canStay
-        ? 'It stays open until you choose what happens to your changes.'
-        : 'The project waits until you choose what happens to your changes.';
+        : 'It stays open until you choose what happens to your changes.';
     return Container(
       key: const ValueKey<String>('nb-save-problem'),
       color: c.danger.withValues(alpha: 0.12),
@@ -1163,7 +1161,7 @@ class _SaveProblemBanner extends StatelessWidget {
             spacing: HdsSpace.sm,
             runSpacing: HdsSpace.xs,
             children: <Widget>[
-              if (ctl.canStay)
+              if (ctl.leaving)
                 TextButton(key: const ValueKey<String>('nb-save-stay'), onPressed: ctl.stay, child: const Text('Keep editing')),
               TextButton(
                 key: const ValueKey<String>('nb-save-discard'),
