@@ -524,7 +524,9 @@ fn every_source_of_lineage_says_how_it_is_known() {
 
     // A person's declaration: the file is not catalogued here.
     let crm = keys::file("assets/crm_export.csv");
-    assert_eq!(edge(&g, &crm, &customers).evidence, Evidence::Declared);
+    let declared = edge(&g, &crm, &customers);
+    assert_eq!(declared.evidence, Evidence::Declared);
+    assert_eq!(declared.via[0].1, "declared in the catalog");
     assert!(!g.node(&crm).expect("crm").catalogued);
 }
 

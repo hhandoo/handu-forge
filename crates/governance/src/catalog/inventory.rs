@@ -340,7 +340,7 @@ impl<'a> Inventory<'a> {
             .optional()?;
         match missing {
             None => Err(GovernanceError::Invalid(format!(
-                "{key} is not in this computer's catalogue"
+                "{key} is not in this computer's catalog"
             ))),
             Some(None) => Err(GovernanceError::Invalid(format!(
                 "{key} was found by the last scan; only missing assets can be forgotten"

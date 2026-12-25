@@ -334,9 +334,9 @@ impl<'a> Builder<'a> {
             kind: "db_table",
             name: name.clone(),
             location: if schema.is_empty() {
-                format!("{} · {db}", conn.name)
+                format!("{}, {db}", conn.name)
             } else {
-                format!("{} · {db} · {schema}", conn.name)
+                format!("{}, {db}, {schema}", conn.name)
             },
         };
         if self.entries.contains_key(exact.as_str()) {
@@ -884,7 +884,7 @@ impl<'a> Builder<'a> {
                 self.node(&view, || Seed {
                     kind: "warehouse_view",
                     name: v.name.clone(),
-                    location: format!("warehouse {} · {}", f.name, v.schema),
+                    location: format!("warehouse {}, {}", f.name, v.schema),
                 });
                 let refs = read_refs(&v.sql, SqlDialect::Duckdb);
                 for err in refs.errors() {
@@ -1064,7 +1064,7 @@ impl<'a> Builder<'a> {
     }
 
     fn declared(&mut self) {
-        let via = "declared in the catalogue";
+        let via = "declared in the catalog";
         for (key, a) in self.inputs.annotations {
             for up in &a.upstream {
                 let up = self.canonical(up);
@@ -1131,7 +1131,7 @@ fn seed_from_key(key: &str) -> Seed {
             "warehouse_table",
             last,
             format!(
-                "warehouse {} · {}",
+                "warehouse {}, {}",
                 parts.first().cloned().unwrap_or_default(),
                 parts.get(1).cloned().unwrap_or_default()
             ),
@@ -1139,7 +1139,7 @@ fn seed_from_key(key: &str) -> Seed {
         "connection" => (
             "db_table",
             last,
-            parts[..parts.len().saturating_sub(1)].join(" · "),
+            parts[..parts.len().saturating_sub(1)].join(", "),
         ),
         "file" => (
             "file",

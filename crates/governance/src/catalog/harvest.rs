@@ -83,7 +83,7 @@ fn warehouse_assets(name: &str, wh: &Warehouse, source: &str) -> GovernanceResul
             WhKind::External => (
                 AssetKind::WarehouseExternal,
                 format!(
-                    "external {} · {}",
+                    "external {}, {}",
                     o.format.as_deref().unwrap_or("files"),
                     o.location.as_deref().unwrap_or("")
                 ),
@@ -94,7 +94,7 @@ fn warehouse_assets(name: &str, wh: &Warehouse, source: &str) -> GovernanceResul
             kind,
             name: o.name.clone(),
             source: source.to_string(),
-            location: format!("warehouse {name} · {}", o.schema),
+            location: format!("warehouse {name}, {}", o.schema),
             detail,
             description: String::new(),
             columns,
@@ -163,9 +163,9 @@ pub fn connection(
                 };
                 let schema_s = schema.clone().unwrap_or_default();
                 let location = if schema_s.is_empty() {
-                    format!("{connection_name} · {database}")
+                    format!("{connection_name}, {database}")
                 } else {
-                    format!("{connection_name} · {database} · {schema_s}")
+                    format!("{connection_name}, {database}, {schema_s}")
                 };
                 out.push(Asset {
                     key: keys::connection(connection_name, database, &schema_s, &o.name),
@@ -198,8 +198,9 @@ pub fn connection(
                 truncated,
                 error: (!problems.is_empty()).then(|| {
                     format!(
-                        "{} object(s) could not be described: {}",
+                        "{} object{} could not be described: {}",
                         problems.len(),
+                        if problems.len() == 1 { "" } else { "s" },
                         problems.join("; ")
                     )
                 }),
@@ -250,9 +251,9 @@ pub fn project(root: &Path, datasets: &[Dataset]) -> Harvest {
         // project carries: a network path is not looked up, since on
         // Windows the lookup signs in to that server (HDS-088).
         if hds_file_engine::check_local_path(p).is_err() {
-            detail.push_str(" · not on this computer (network share, device or URL): not opened");
+            detail.push_str(", not on this computer (network share, device or URL): not opened");
         } else if !p.exists() {
-            detail.push_str(" · file not found");
+            detail.push_str(", file not found");
         }
         let mut a = asset(
             keys::file(&shown),
@@ -296,7 +297,7 @@ pub fn project(root: &Path, datasets: &[Dataset]) -> Harvest {
                 let detail = match &r.error {
                     Some(e) => format!("cannot be read: {e}"),
                     None => format!(
-                        "from {} · {} step{}",
+                        "from {}, {} step{}",
                         r.input,
                         r.steps,
                         if r.steps == 1 { "" } else { "s" }
@@ -368,7 +369,7 @@ pub fn project(root: &Path, datasets: &[Dataset]) -> Harvest {
                         e.name.clone(),
                         format!("model {}", model.name),
                         format!(
-                            "designed table · {} column{}",
+                            "designed table, {} column{}",
                             e.columns.len(),
                             if e.columns.len() == 1 { "" } else { "s" }
                         ),
