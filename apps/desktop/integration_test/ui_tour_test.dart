@@ -3,7 +3,8 @@
 // Run:
 //   xvfb-run -a flutter test integration_test/ui_tour_test.dart -d linux
 // Add --dart-define=HDS_SHOTS=<folder> to save a screenshot of each screen,
-// for reviewing the visual design.
+// for reviewing the visual design, and --dart-define=HDS_TOUR_DIR=<empty folder>
+// to keep the sample data there: the app shows it with HDS_DATA_DIR=<folder>/data.
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -25,6 +26,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 const String _shots = String.fromEnvironment('HDS_SHOTS');
+const String _keep = String.fromEnvironment('HDS_TOUR_DIR');
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -32,10 +34,12 @@ void main() {
   late Directory tmp;
   setUpAll(() async {
     await RustLib.init();
-    tmp = await Directory.systemTemp.createTemp('hds-tour-');
+    tmp = _keep.isEmpty ? await Directory.systemTemp.createTemp('hds-tour-') : await Directory(_keep).create(recursive: true);
   });
   tearDownAll(() async {
-    await tmp.delete(recursive: true);
+    if (_keep.isEmpty) {
+      await tmp.delete(recursive: true);
+    }
   });
 
   testWidgets('UI tour: every workspace with data, light and dark', (WidgetTester tester) async {
@@ -47,7 +51,7 @@ void main() {
     // Sample data: orders (CSV), and a SQLite shop database.
     final orders = File('${tmp.path}/orders.csv');
     final lines = <String>['order_id,customer_id,order_date,amount,status,channel'];
-    const statuses = <String>['shipped', 'pending', 'shipped', 'cancelled', 'delivered'];
+    const statuses = <String>['shipped', 'pending', 'shipped', 'canceled', 'delivered'];
     const channels = <String>['web', 'store', 'partner'];
     for (var i = 1; i <= 5000; i++) {
       final day = (i % 28) + 1;
@@ -184,13 +188,13 @@ void main() {
     scope.prep.addStep('group_by');
     await shot('07-prep');
 
-    // Pipelines: summarise on the connection, copy to a file, with a failure handler; one run.
+    // Pipelines: summarize on the connection, copy to a file, with a failure handler; one run.
     scope.app.setWorkspace(Workspace.pipelines);
     final pipes = scope.pipelines;
     expect(await pipes.create('Nightly summary'), isTrue);
     pipes
       ..addActivity('sql')
-      ..setField('sql_1', 'name', 'Summarise orders')
+      ..setField('sql_1', 'name', 'Summarize orders')
       ..setField('sql_1', 'connection_id', saved.id)
       ..setField(
         'sql_1',
@@ -328,7 +332,7 @@ void main() {
     await scm.refresh();
     await scm.stage(<String>['queries.sql']);
     await scm.select('notebooks/explore.ipynb', staged: false);
-    scm.setMessage('Summarise orders by region');
+    scm.setMessage('Summarize orders by region');
     await shot('07d-source-control-changes');
     await scm.select('queries.sql', staged: true);
     await shot('07e-source-control-text-diff');
@@ -420,7 +424,7 @@ void main() {
     }
     await shot('07l-notebook');
 
-    // Catalogue: what the project and the warehouse hold, described and searchable.
+    // Catalog: what the project and the warehouse hold, described and searchable.
     final cat = scope.catalog;
     scope.app.setWorkspace(Workspace.catalog);
     for (var i = 0; i < 300 && (cat.lastScan == null || cat.busy != null || cat.searching); i++) {
@@ -465,9 +469,9 @@ void main() {
       ),
     );
     expect(await cat.save(), isTrue);
-    await shot('07p-catalogue');
+    await shot('07p-catalog');
     cat.setView(CatalogView.glossary);
-    await shot('07q-catalogue-glossary');
+    await shot('07q-catalog-glossary');
     // Lineage of the orders table: the CSV load, the SCD2 dimension, the
     // notebook (when Python ran), and a view whose columns are followed.
     await scope.engine.warehouseCreateView(
@@ -477,9 +481,9 @@ void main() {
       'SELECT order_id, customer_id, amount FROM orders WHERE amount > 100',
     );
     await cat.showLineage('warehouse:sales/main/orders');
-    await shot('07r-catalogue-lineage');
+    await shot('07r-catalog-lineage');
     cat.lineage.selectColumn((node: 'warehouse:sales/main/orders', column: 'amount'));
-    await shot('07s-catalogue-lineage-column');
+    await shot('07s-catalog-lineage-column');
     cat.lineage.selectColumn(null);
 
     // Data quality: rules about the orders table, checked twice (a warning
@@ -524,7 +528,7 @@ void main() {
     for (final r in <QualityRuleDto>[
       qr('Every order has an amount', 'not_null', column: 'amount'),
       qr('Order ids are unique', 'unique', columns: <String>['order_id']),
-      qr('Known statuses', 'allowed_values', column: 'status', values: <String>['shipped', 'pending', 'cancelled', 'delivered']),
+      qr('Known statuses', 'allowed_values', column: 'status', values: <String>['shipped', 'pending', 'canceled', 'delivered']),
       qr('Amounts between 0 and 1000', 'range', column: 'amount', min: '0', max: '1000'),
       qr('At least 1,000 orders', 'row_count', min: '1000'),
       qr('No negative amounts', 'custom_sql', sql: 'SELECT order_id, amount FROM main.orders WHERE amount < 0'),
@@ -538,12 +542,12 @@ void main() {
     );
     await cat.quality.run(asset: ordersKey);
     expect(cat.quality.lastRun!.results.length, 7);
-    await shot('07t-catalogue-quality');
+    await shot('07t-catalog-quality');
     await tester.tap(find.byKey(const ValueKey<String>('q-rule-menu-every-order-has-an-amount')));
     await settle();
     await tester.tap(find.byKey(const ValueKey<String>('q-rule-edit-every-order-has-an-amount')));
     await settle();
-    await shot('07u-catalogue-quality-rule');
+    await shot('07u-catalog-quality-rule');
     await tester.tap(find.text('Cancel'));
     await settle();
     cat.setView(CatalogView.assets);
@@ -571,15 +575,15 @@ void main() {
       ('19-dark-warehouse', Workspace.warehouse),
       ('20-dark-notebook', Workspace.notebooks),
       ('20b-dark-schedules', Workspace.scheduler),
-      ('20c-dark-catalogue', Workspace.catalog),
+      ('20c-dark-catalog', Workspace.catalog),
     ]) {
       scope.app.setWorkspace(w);
       await shot(name);
     }
     scope.catalog.setView(CatalogView.lineage);
-    await shot('20d-dark-catalogue-lineage');
+    await shot('20d-dark-catalog-lineage');
     scope.catalog.setView(CatalogView.quality);
-    await shot('20e-dark-catalogue-quality');
+    await shot('20e-dark-catalog-quality');
     scope.catalog.setView(CatalogView.assets);
 
     // Small window.

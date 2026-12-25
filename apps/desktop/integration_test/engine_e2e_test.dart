@@ -23,6 +23,9 @@ import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sql_editor/sql_editor.dart';
 
+/// The tab of a [HdsViewTabs] with this label; other widgets may show the same words.
+Finder viewTab(String label) => find.descendant(of: find.byType(HdsViewTabs), matching: find.text(label));
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
@@ -776,7 +779,7 @@ void main() {
     }
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey<String>('sch-item-Morning export')), findsOneWidget);
-    expect(find.text('Hourly export · version 1'), findsOneWidget);
+    expect(find.text('Hourly export, version 1'), findsOneWidget);
     final trigger = sched.current!;
     expect(trigger.nextRun, isNotNull);
     final local = DateTime.parse(trigger.nextRun!).toLocal();
@@ -801,7 +804,7 @@ void main() {
     expect(runs.first.startedBy, 'run now: Morning export');
     await sched.refresh();
     await tester.pumpAndSettle();
-    expect(find.descendant(of: find.byKey(const ValueKey<String>('sch-history-0')), matching: find.text('succeeded')), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const ValueKey<String>('sch-history-0')), matching: find.text('Succeeded')), findsOneWidget);
 
     // An event trigger: a file arriving in a watched folder runs the pipeline.
     final drop = Directory('${tmp.path}/drop')..createSync();
@@ -1035,7 +1038,7 @@ void main() {
     await settle();
     await tester.enterText(find.byKey(k('wh-load-table')), 'orders');
     await tester.enterText(find.byKey(k('wh-load-path')), csv.path);
-    await tester.tap(find.byKey(k('wh-load-mode-incremental')));
+    await tester.tap(viewTab('Incremental'));
     await settle();
     await tester.enterText(find.byKey(k('wh-load-watermark')), 'day');
     await settle();
@@ -1049,7 +1052,7 @@ void main() {
     await tester.tap(find.byKey(k('wh-load')));
     await settle();
     await tester.enterText(find.byKey(k('wh-load-path')), csv.path);
-    await tester.tap(find.byKey(k('wh-load-mode-incremental')));
+    await tester.tap(viewTab('Incremental'));
     await settle();
     await tester.enterText(find.byKey(k('wh-load-watermark')), 'day');
     await settle();
@@ -1064,13 +1067,13 @@ void main() {
     // Merge from a query updates one row and inserts one.
     await tester.tap(find.byKey(k('wh-load')));
     await settle();
-    await tester.tap(find.byKey(k('wh-load-source-query')));
+    await tester.tap(viewTab('A query'));
     await settle();
     await tester.enterText(
       find.byKey(k('wh-load-sql')),
       "SELECT * FROM (VALUES (1, 15, DATE '2026-12-04'), (9, 90, DATE '2026-12-04')) v(id, amount, day)",
     );
-    await tester.tap(find.byKey(k('wh-load-mode-merge')));
+    await tester.tap(viewTab('Merge'));
     await settle();
     await tester.enterText(find.byKey(k('wh-load-keys')), 'id');
     await settle();
@@ -1102,7 +1105,7 @@ void main() {
 
     // External Parquet written by the SQL tab, registered through the dialog.
     final pq = '${tmp.path}/events.parquet';
-    await tester.tap(find.byKey(k('wh-tab-sql')));
+    await tester.tap(viewTab('SQL'));
     await settle();
     await tester.enterText(find.byKey(k('wh-sql')), "COPY (SELECT range AS id FROM range(5)) TO '$pq' (FORMAT parquet)");
     await tester.tap(find.byKey(k('wh-run')));
@@ -1119,7 +1122,7 @@ void main() {
     expect(wh.preview!.result.rows.length, 5);
 
     // Back up, delete rows, restore.
-    await tester.tap(find.byKey(k('wh-tab-backups')));
+    await tester.tap(viewTab('Backups'));
     await settle();
     await tester.tap(find.byKey(k('wh-backup-now')));
     await settle();
@@ -1135,12 +1138,12 @@ void main() {
     expect(wh.backups, hasLength(2));
     expect(wh.backups.where((WarehouseBackupDto b) => b.beforeRestore), hasLength(1));
 
-    await tester.tap(find.byKey(k('wh-tab-storage')));
+    await tester.tap(viewTab('Storage'));
     await settle();
     expect(wh.usage!.databaseBytes, greaterThan(0));
     expect(wh.usage!.backupCount, 2);
 
-    await tester.tap(find.byKey(k('wh-tab-loads')));
+    await tester.tap(viewTab('Load history'));
     await settle();
     expect(wh.history.map((WarehouseLoadDto h) => h.operation), <String>['scd2', 'scd2', 'merge', 'incremental', 'incremental']);
 
@@ -1288,6 +1291,49 @@ void main() {
     final cells = (saved['cells']! as List<Object?>).cast<Map<String, Object?>>();
     expect(cells.first['execution_count'], 1);
     expect(((saved['metadata']! as Map<String, Object?>)['hds']! as Map<String, Object?>)['warehouse'], 'sales');
+
+    // Something else changes the open notebook (HDS-153): its edit is neither
+    // replaced nor run over, and the cell that may not run keeps its output.
+    List<Map<String, Object?>> cellsOf(File f) =>
+        ((jsonDecode(f.readAsStringSync()) as Map<String, Object?>)['cells']! as List<Object?>).cast<Map<String, Object?>>();
+    String sourceOf(Map<String, Object?> cell) => switch (cell['source']) {
+      final List<Object?> lines => lines.join(),
+      final Object? text => '$text',
+    };
+    const theirs = 'print("changed outside")';
+    final outsideDoc = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+    ((outsideDoc['cells']! as List<Object?>).first! as Map<String, Object?>)['source'] = theirs;
+    file.writeAsStringSync(jsonEncode(outsideDoc));
+    await tester.scrollUntilVisible(
+      find.byKey(k('nb-editor-$first')),
+      -300,
+      scrollable: find.descendant(of: find.byKey(k('nb-cells')), matching: find.byType(Scrollable)).first,
+    );
+    await settle();
+    expect(find.textContaining('hello Ada'), findsOneWidget);
+    const mine = 'print("changed here")';
+    await tester.enterText(find.byKey(k('nb-editor-$first')), mine);
+    await waitFor('the save to find the change', () => nb.conflict);
+    expect(nb.saveState, SaveState.conflict);
+    expect(sourceOf(cellsOf(file).first), theirs, reason: 'the outside change is still on disk');
+    await tester.tap(find.byKey(k('nb-run-$first')));
+    await waitFor('the refusal', () => !nb.running);
+    expect(find.textContaining('hello Ada'), findsOneWidget, reason: 'the last output stays');
+    expect(find.text('changed here'), findsNothing);
+    expect(scope.app.notifications.records.any((r) => r.notice.message.contains('The cell was not run: this notebook')), isTrue);
+    expect(sourceOf(cellsOf(file).first), theirs);
+
+    // Overwriting first copies the other version to notebooks/.history.
+    if (find.byKey(k('nb-conflict')).evaluate().isEmpty) {
+      await tester.tap(find.byKey(k('nb-conflict-choose')));
+      await settle();
+    }
+    await tester.tap(find.byKey(k('nb-conflict-overwrite')));
+    await waitFor('the overwrite', () => !nb.conflict && nb.saveState == SaveState.saved);
+    expect(sourceOf(cellsOf(file).first), mine);
+    final kept = Directory('${file.parent.path}/.history').listSync().whereType<File>().toList();
+    expect(kept.map((File f) => sourceOf(cellsOf(f).first)), <String>[theirs]);
+    expect(nb.trusted, isFalse, reason: 'their code replaced the trusted file, so it is reviewed again');
 
     // A copy from outside the project is imported untrusted and cannot run.
     final outside = file.copySync('${tmp.path}/shared.ipynb');
