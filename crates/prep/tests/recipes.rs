@@ -1613,3 +1613,62 @@ fn network_paths_in_recipe_sql_are_refused_before_duckdb_sees_them() {
     assert!(states.iter().all(|st| st.error.is_none()), "{states:?}");
     assert_eq!(rows(&s, &r, At::End).len(), 7);
 }
+
+/// HDS-165: the decimals of a database keep all 30 digits, in what a recipe
+/// computes and in the file that a run writes.
+#[test]
+fn decimals_of_a_database_keep_every_digit() {
+    struct Amounts;
+    impl TableReader for Amounts {
+        fn read(
+            &mut self,
+            _table: &TableSource,
+            into: &mut hds_file_engine::stage::Stager<'_>,
+        ) -> Result<(), PrepError> {
+            let col = |n: &str, t: &str| hds_file_engine::cells::ColumnMeta {
+                name: n.into(),
+                data_type: t.into(),
+            };
+            into.columns(&[col("id", "INT4"), col("amount", "NUMERIC")])?;
+            into.row(&[v("1"), v("12345678901234567890.1234567899")])?;
+            into.row(&[v("2"), v("0.0000000001")])?;
+            Ok(())
+        }
+    }
+    let f = fixture();
+    let s = session();
+    let mut r = Recipe::new(
+        "r",
+        "Amounts",
+        Source {
+            id: "in".into(),
+            name: "amounts".into(),
+            table: Some(TableSource {
+                connection_id: "c1".into(),
+                database: "app".into(),
+                schema: None,
+                name: "amounts".into(),
+            }),
+            ..Default::default()
+        },
+    );
+    r.steps = vec![step(
+        0,
+        StepKind::Sql {
+            query: "SELECT sum(amount) AS total FROM input".into(),
+        },
+    )];
+    let loaded = stage_sources(&s, &r, &mut Amounts, false).unwrap();
+    assert!(loaded[0].text_columns.is_empty());
+    let amounts = rows(&s, &r, At::Source);
+    assert_eq!(
+        col(&amounts, "amount"),
+        [v("12345678901234567890.1234567899"), v("0.0000000001")]
+    );
+    let total = rows(&s, &r, At::End);
+    assert_eq!(col(&total, "total"), [v("12345678901234567890.1234567900")]);
+    let dest = f.root.join("total.csv");
+    run_to_file(&s, &r, &dest, ExportFormat::Csv, false).unwrap();
+    let text = std::fs::read_to_string(&dest).unwrap();
+    assert!(text.contains("12345678901234567890.1234567900"), "{text}");
+}
