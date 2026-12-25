@@ -5,6 +5,7 @@ use crate::state::{self, PREF_LAYOUT, PREF_NETWORK, PREF_OPEN_TABS, PREF_THEME};
 use anyhow::Result;
 use flutter_rust_bridge::frb;
 use hds_core::AppPaths;
+use parking_lot::Mutex;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -336,7 +337,11 @@ fn bundled_runtimes(dir: Option<&Path>, group: &str) -> Vec<ComponentVersion> {
     out
 }
 
+/// The folders to use. One caller at a time: on macOS the first call copies
+/// the data of the sandboxed alphas, and two copies would undo each other.
 fn paths_for(data_dir_override: Option<String>) -> Result<AppPaths> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock();
     Ok(match data_dir_override {
         Some(dir) if !dir.trim().is_empty() => AppPaths::rooted_at(dir),
         _ => AppPaths::resolve()?,
@@ -407,9 +412,7 @@ fn startup_line(stages: &[StartupStageDto]) -> Result<String> {
 /// Initialise the engine. `data_dir_override` supports portable mode and the
 /// sandboxed data directories of mobile platforms.
 pub fn init_engine(data_dir_override: Option<String>) -> Result<EngineStatus> {
-    let paths =
-        paths_for(data_dir_override).inspect_err(|_| startup::enter(startup::Stage::Failed))?;
-    let s = state::init(paths)?;
+    let s = state::init(|| paths_for(data_dir_override))?;
     let m = &s.app_migration;
     Ok(EngineStatus {
         info: app_info(),

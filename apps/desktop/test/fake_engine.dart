@@ -4198,6 +4198,7 @@ class FakeEngine implements Engine {
     if (d == null) {
       throw Exception('notebook "$path" was not found');
     }
+    _seenNotebooks[path] = d;
     return NotebookDocDto(
       path: d.path,
       cells: <NotebookCellDto>[for (final c in d.cells) _readCell(c)],
@@ -4229,6 +4230,9 @@ class FakeEngine implements Engine {
     );
   }
 
+  /// Each file as the engine last read it for the editor or wrote it.
+  final Map<String, NotebookDocDto> _seenNotebooks = <String, NotebookDocDto>{};
+
   /// Versions kept before a save replaced them, oldest first.
   final List<NotebookDocDto> notebookHistory = <NotebookDocDto>[];
 
@@ -4240,8 +4244,8 @@ class FakeEngine implements Engine {
       throw Exception('notebook "${notebook.path}" was not found');
     }
     // As the engine: a file the editor did not start from is not replaced
-    // unasked. (It also sees changes of outputs and text only.)
-    if (notebook.fingerprint != old.fingerprint) {
+    // unasked, also when only outputs or text changed.
+    if (notebook.fingerprint != old.fingerprint || !identical(_seenNotebooks[notebook.path] ?? old, old)) {
       if (!overwrite) {
         return NotebookSavedDto(trusted: notebook.trusted, fingerprint: notebook.fingerprint, conflict: true);
       }
@@ -4251,7 +4255,7 @@ class FakeEngine implements Engine {
     // trusted file on disk.
     final keeps = old.trusted && notebook.trusted && notebook.fingerprint == old.fingerprint;
     final fp = notebookFingerprint(notebook.cells, notebook.warehouse, notebook.environment);
-    notebookFiles[notebook.path] = NotebookDocDto(
+    _seenNotebooks[notebook.path] = notebookFiles[notebook.path] = NotebookDocDto(
       path: notebook.path,
       cells: notebook.cells,
       metadataJson: notebook.metadataJson,
@@ -4267,8 +4271,14 @@ class FakeEngine implements Engine {
   Future<void> notebookTrust(NotebookDocDto notebook) async {
     final path = notebook.path;
     calls.add('notebookTrust:$path');
-    final d = await notebookOpen(path);
-    notebookFiles[path] = NotebookDocDto(
+    final d = notebookFiles[path];
+    if (d == null) {
+      throw Exception('notebook "$path" was not found');
+    }
+    if (notebookFingerprint(notebook.cells, notebook.warehouse, notebook.environment) != d.fingerprint) {
+      throw Exception('the notebook changed on disk since it was shown: reopen it and review it again before trusting it');
+    }
+    final trusted = notebookFiles[path] = NotebookDocDto(
       path: d.path,
       cells: d.cells,
       metadataJson: d.metadataJson,
@@ -4277,6 +4287,10 @@ class FakeEngine implements Engine {
       environment: d.environment,
       fingerprint: d.fingerprint,
     );
+    // The file itself did not change: what was seen of it stays as it was.
+    if (identical(_seenNotebooks[path], d)) {
+      _seenNotebooks[path] = trusted;
+    }
   }
 
   @override
@@ -4301,6 +4315,7 @@ class FakeEngine implements Engine {
     if (notebookFiles.remove(path) == null) {
       throw Exception('notebook "$path" was not found');
     }
+    _seenNotebooks.remove(path);
     return 'notebooks/.history/${path.split('/').last}.20261219-120000';
   }
 

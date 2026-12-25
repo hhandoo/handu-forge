@@ -86,6 +86,11 @@ fn a_file_changed_outside_is_not_replaced_without_a_copy() {
     let r = nb::notebook_save(holding(&mine, "x = 3"), false).expect("save");
     assert!(r.conflict, "only the outputs differ");
     assert_eq!(read(), jupyter);
+    // Trusting the code does not make the other outputs seen.
+    nb::notebook_trust(holding(&mine, "x = 3")).expect("the same code");
+    let r = nb::notebook_save(holding(&mine, "x = 3"), false).expect("save");
+    assert!(r.conflict, "still not the version the editor holds");
+    assert_eq!(read(), jupyter);
     // Two copies in one second do not replace each other.
     nb::notebook_save(holding(&mine, "x = 3"), true).expect("save");
     std::fs::write(&file, "<<<<<<< ours").expect("write");

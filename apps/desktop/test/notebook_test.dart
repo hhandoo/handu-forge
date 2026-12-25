@@ -317,6 +317,42 @@ void main() {
     expect(find.byKey(key('nb-trust-banner')), findsOneWidget);
   });
 
+  testWidgets('trusting does not hide that outputs changed on disk (HDS-153)', (WidgetTester tester) async {
+    const p = 'notebooks/analysis.ipynb';
+    final engine = withNotebook(<NotebookCellDto>[code('a', 'print(1)')], trusted: false);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    expect(scope.notebooks.trusted, isFalse);
+
+    // Jupyter runs the same code and saves its result.
+    final d = engine.notebookFiles[p]!;
+    final theirs = <NotebookCellDto>[
+      const NotebookCellDto(
+        id: 'a',
+        cellType: 'code',
+        source: 'print(1)',
+        outputsJson: '[{"output_type":"stream","name":"stdout","text":"from Jupyter"}]',
+        metadataJson: '{}',
+      ),
+    ];
+    engine.notebookFiles[p] = NotebookDocDto(
+      path: p,
+      cells: theirs,
+      metadataJson: d.metadataJson,
+      trusted: false,
+      fingerprint: d.fingerprint,
+    );
+    await scope.notebooks.trust();
+    await settle(tester);
+    expect(scope.notebooks.trusted, isTrue);
+
+    scope.notebooks.setSource('a', 'print(2)');
+    await settle(tester);
+    expect(scope.notebooks.saveError, contains('changed on disk'));
+    expect(engine.notebookFiles[p]!.cells, theirs);
+    expect(scope.notebooks.cells.single.source, 'print(2)');
+  });
+
   testWidgets('SQL cells need a warehouse and show their result as a table', (WidgetTester tester) async {
     final engine = withNotebook(<NotebookCellDto>[code('q', 'SELECT * FROM orders', type: 'sql')]);
     engine.warehouses['sales'] = FakeWarehouse();

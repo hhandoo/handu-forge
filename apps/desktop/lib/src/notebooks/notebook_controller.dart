@@ -953,14 +953,15 @@ class NotebookController extends ChangeNotifier {
     if (!await _settle() || path != p) {
       return;
     }
+    final s = _session;
     final ok = await _runOk('Trusting…', () => engine.notebookTrust(_doc()), done: 'This notebook may now run');
-    if (ok) {
-      final d = await engine.notebookOpen(p);
-      if (path == p) {
-        trusted = d.trusted;
-        fingerprint = d.fingerprint;
-        _notify();
-      }
+    // The engine trusted the file because its code is the one shown, so the
+    // fingerprint stays. The file is not read again: outputs or text that
+    // something else wrote would then count as seen, and a save would
+    // replace them unasked (HDS-153).
+    if (ok && s == _session) {
+      trusted = true;
+      _notify();
     }
   }
 

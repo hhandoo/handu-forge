@@ -228,14 +228,17 @@ fn start_logging(paths: &AppPaths) {
 
 /// Initialise once. Subsequent calls return the existing state; after a
 /// failure the next call tries again. The steps are recorded in
-/// [`crate::startup`] and a failure in the local log.
-pub fn init(paths: AppPaths) -> Result<&'static AppState> {
+/// [`crate::startup`] and a failure in the local log. `paths` is part of
+/// the first step: finding the folders can take a while (on macOS older
+/// data is copied) and can fail.
+pub fn init(paths: impl FnOnce() -> Result<AppPaths>) -> Result<&'static AppState> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _guard = ONE_AT_A_TIME.lock();
     if let Some(s) = STATE.get() {
         return Ok(s);
     }
-    let result = init_steps(paths);
+    startup::enter(Stage::Folders);
+    let result = paths().and_then(init_steps);
     match &result {
         Ok(_) => startup::enter(Stage::Ready),
         Err(e) => {
@@ -247,7 +250,6 @@ pub fn init(paths: AppPaths) -> Result<&'static AppState> {
 }
 
 fn init_steps(paths: AppPaths) -> Result<&'static AppState> {
-    startup::enter(Stage::Folders);
     let folders = paths
         .ensure()
         .context("creating application data directories");

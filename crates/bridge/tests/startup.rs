@@ -14,6 +14,20 @@ fn a_failed_start_is_logged_and_can_be_repeated() {
     assert_eq!(paths.data_dir, root.join("data").display().to_string());
     assert!(!paths.logging);
 
+    // Finding the folders belongs to the start: it is shown and timed, and a
+    // failure there is one too.
+    let e = hds_bridge::state::init(|| {
+        assert_eq!(app::startup_progress().stage, "folders");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        anyhow::bail!("no home folder")
+    })
+    .err()
+    .expect("no folders");
+    assert!(e.to_string().contains("no home folder"), "{e}");
+    let p = app::startup_progress();
+    assert_eq!(p.stage, "failed");
+    assert!(p.elapsed_ms >= 20, "{}", p.elapsed_ms);
+
     // A file where the data folder should be; the log folder is fine.
     std::fs::create_dir(&root).expect("root");
     std::fs::write(root.join("data"), "in the way").expect("file");

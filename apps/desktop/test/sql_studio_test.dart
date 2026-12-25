@@ -225,7 +225,7 @@ void main() {
     await tester.pumpAndSettle();
     await ctrl(tester, LogicalKeyboardKey.keyE);
     expect(engine.executed.last.$3, 'EXPLAIN SELECT * FROM users');
-    expect(find.text('PLAN'), findsOneWidget);
+    expect(find.text('Plan'), findsOneWidget);
 
     // A statement without a plan is refused before anything is sent.
     final before = engine.executed.length;
