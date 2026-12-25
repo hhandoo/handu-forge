@@ -170,6 +170,74 @@ void main() {
     expect(engine.executed.last.$1, other.id, reason: 'asked for again, it runs on the new target');
   });
 
+  testWidgets('a connection opened again while its statements are checked does not get them', (WidgetTester tester) async {
+    final engine = _SlowCheckEngine();
+    final (scope, tab) = await connectedTab(tester, engine, 'postgres');
+    final id = (tab.target as ConnectionTarget).profileId;
+    await typeSql(tester, scope, 'SELECT 1');
+    final run = tab.run();
+    // It may now point at another database or server.
+    await scope.connections.disconnect(id);
+    await scope.connections.connect(id);
+    engine.checked.complete();
+    await run;
+    await tester.pumpAndSettle();
+    expect(engine.executed, isEmpty);
+    expect(scope.app.notifications.records.first.notice.message, contains('Nothing was run'));
+  });
+
+  testWidgets('a connection opened again during a script does not get the rest of it', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    final (scope, tab) = await connectedTab(tester, engine, 'postgres');
+    final id = (tab.target as ConnectionTarget).profileId;
+    await typeSql(tester, scope, 'SELECT 1; SELECT 2; SELECT 3');
+    engine.connectionGate = Completer<void>();
+    final run = tab.run(RunScope.script);
+    await tester.pump();
+    await scope.connections.disconnect(id);
+    await scope.connections.connect(id);
+    engine.connectionGate!.complete();
+    await run;
+    await tester.pumpAndSettle();
+    expect(engine.executed.map(((String, String?, String) e) => e.$3), <String>['SELECT 1']);
+    expect(tab.runs.map((StatementRun r) => r.status), <StatementStatus>[
+      StatementStatus.ok,
+      StatementStatus.error,
+      StatementStatus.skipped,
+    ]);
+    expect(tab.runs[1].error, contains('opened again'));
+  });
+
+  testWidgets('a result is exported only from the connection it came from', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    final (scope, tab) = await connectedTab(tester, engine, 'postgres');
+    final from = tab.target;
+    final other = await scope.connections.save(request('Production', password: 'secret'));
+    await scope.connections.connect(other!.id);
+    await typeSql(tester, scope, 'SELECT * FROM users');
+    await tab.run();
+    await tester.pumpAndSettle();
+    expect(tab.exportableSql, 'SELECT * FROM users');
+    tab.setTarget(ConnectionTarget(other.id));
+    await tester.pumpAndSettle();
+    expect(tab.exportableSql, isNull, reason: 'the export would run the query again, on Production');
+    tab.setTarget(const LocalTarget());
+    expect(tab.exportableSql, isNull);
+    tab.setTarget(from);
+    expect(tab.exportableSql, 'SELECT * FROM users');
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('a plan asked for on a closed connection says that it is closed', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    final (scope, tab) = await connectedTab(tester, engine, 'postgres');
+    await typeSql(tester, scope, 'SELECT 1');
+    await scope.connections.disconnect((tab.target as ConnectionTarget).profileId);
+    await tab.explain();
+    await tester.pumpAndSettle();
+    expect(scope.app.notifications.records.first.notice.message, contains('is not open'));
+  });
+
   testWidgets('the statement at the cursor is split like the target database splits it', (WidgetTester tester) async {
     final engine = FakeEngine();
     final (scope, tab) = await connectedTab(tester, engine, 'mysql');

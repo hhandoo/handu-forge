@@ -119,6 +119,10 @@ const List<int> sqlRowLimits = <int>[100, 1000, 10000, 100000];
 /// Explorer consoles' (which count up from 1).
 const int _localSessionBase = 1 << 20;
 
+/// A target and its session. A connection that was opened again has another
+/// session: with changed settings it can be another server or database.
+typedef _Place = ({SqlTarget target, SessionInfoDto? session});
+
 /// One SQL Studio editor tab.
 class SqlStudioTab extends ChangeNotifier {
   SqlStudioTab._(
@@ -162,6 +166,9 @@ class SqlStudioTab extends ChangeNotifier {
 
   /// The statements of the last run, in order.
   final List<StatementRun> runs = <StatementRun>[];
+
+  /// Where [runs] ran.
+  _Place? _ranOn;
   int activeRun = 0;
 
   /// What completion knows about the target. Columns load lazily.
@@ -185,6 +192,10 @@ class SqlStudioTab extends ChangeNotifier {
     ConnectionTarget(:final profileId) => _owner.connections.sessions[profileId],
     LocalTarget() => null,
   };
+
+  _Place get _place => (target: _target, session: session);
+
+  bool _isAt(_Place place) => _target == place.target && identical(session, place.session);
 
   /// Driver token, for what the engine decides (EXPLAIN and the check for
   /// changes). What differs in the SQL itself comes from [_sql].
@@ -368,6 +379,11 @@ class SqlStudioTab extends ChangeNotifier {
 
   /// Shows the plan of the current statement without running it.
   Future<void> explain() async {
+    final closed = unavailableReason;
+    if (closed != null) {
+      _owner.app.notify(closed, isError: true);
+      return;
+    }
     if (!canExplain) {
       _owner.app.notify('SQL Studio cannot show plans of $driverLabel.', isError: true);
       return;
@@ -386,15 +402,18 @@ class SqlStudioTab extends ChangeNotifier {
     await _execute(<(String, int)>[(sql, stmts.single.$2)], plan: true);
   }
 
-  /// Whether the tab can still run on [checked], the target its statements
+  /// Whether the tab can still run on [checked], the place its statements
   /// were checked for: what was read as one database's SQL must not reach
   /// another one. Says so when it cannot.
-  bool _stillOn(SqlTarget checked) {
-    final reason = _target == checked ? unavailableReason : 'The tab was switched to $targetLabel while its statements were checked.';
-    if (reason != null) {
-      _owner.app.notify('$reason Nothing was run.', isError: true);
+  bool _stillOn(_Place checked) {
+    if (_isAt(checked)) {
+      return true;
     }
-    return reason == null;
+    final reason = _target != checked.target
+        ? 'The tab was switched to $targetLabel while its statements were checked.'
+        : unavailableReason ?? '$targetLabel was opened again while the statements were checked.';
+    _owner.app.notify('$reason Nothing was run.', isError: true);
+    return false;
   }
 
   Future<void> _execute(List<(String, int)> statements, {required bool plan}) async {
@@ -409,7 +428,7 @@ class SqlStudioTab extends ChangeNotifier {
     if (!plan && _confirmsChanges && !(_target is LocalTarget && _editorKinds(statements).isEmpty)) {
       // A second run cannot start while this one is being checked.
       _checking = true;
-      final checked = _target;
+      final checked = _place;
       try {
         final Set<String> kinds;
         try {
@@ -438,7 +457,7 @@ class SqlStudioTab extends ChangeNotifier {
     _cancelRequested = false;
     runStartedAt = DateTime.now();
     notifyListeners();
-    final target = _target;
+    final place = _ranOn = _place;
     try {
       for (var i = 0; i < runs.length; i++) {
         final r = runs[i];
@@ -449,11 +468,21 @@ class SqlStudioTab extends ChangeNotifier {
           r.status = StatementStatus.skipped;
           continue;
         }
+        if (!_isAt(place)) {
+          // The rest was checked for the session the run started in.
+          r
+            ..status = StatementStatus.error
+            ..error = unavailableReason ?? '$targetLabel was opened again during the run. Run the remaining statements again.';
+          for (final rest in runs.skip(i + 1)) {
+            rest.status = StatementStatus.skipped;
+          }
+          break;
+        }
         r.status = StatementStatus.running;
         activeRun = i;
         notifyListeners();
         try {
-          switch (target) {
+          switch (place.target) {
             case LocalTarget():
               final out = await _engine.runSql(localSession, r.sql, maxRows);
               if (out.cancelled) {
@@ -467,7 +496,7 @@ class SqlStudioTab extends ChangeNotifier {
                 .._setRows(out.result)
                 ..status = StatementStatus.ok;
             case ConnectionTarget(:final profileId):
-              final out = await _engine.executeOnConnection(profileId, session?.currentDatabase, r.sql, maxRows);
+              final out = await _engine.executeOnConnection(profileId, place.session?.currentDatabase, r.sql, maxRows);
               r
                 ..truncated = out.truncated
                 ..elapsedMs = out.elapsedMs.toInt()
@@ -547,7 +576,8 @@ class SqlStudioTab extends ChangeNotifier {
 
   /// The query whose full result can be exported: the current result, when
   /// it came from a statement that returned rows. On a connection the
-  /// export runs the query again, without the row limit.
+  /// export runs the query again, without the row limit, so it is offered
+  /// only in the session the result came from.
   String? get exportableSql {
     final r = currentRun;
     if (running || r == null || r.isPlan || r.status != StatementStatus.ok || !r.returnsRows) {
@@ -556,8 +586,14 @@ class SqlStudioTab extends ChangeNotifier {
     if (_target is ConnectionTarget && session == null) {
       return null;
     }
-    return r.sql;
+    return resultsFromElsewhere ? null : r.sql;
   }
+
+  /// The results shown came from another target or an earlier session.
+  bool get resultsFromElsewhere => switch (_ranOn) {
+    final _Place p => !_isAt(p),
+    null => false,
+  };
 
   /// Parquet needs typed columns, which only the local engine has.
   List<ExportFormatDto> get exportFormats => _target is LocalTarget

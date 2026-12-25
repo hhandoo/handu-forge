@@ -353,7 +353,9 @@ class _Toolbar extends StatelessWidget {
     busy: tab.exporting,
     onCancel: tab.cancelExport,
     tooltip: tab.exportableSql == null
-        ? 'Run a query that returns rows to export it'
+        ? (tab.resultsFromElsewhere
+              ? 'These results came from another connection or an earlier session. Run the query again to export it.'
+              : 'Run a query that returns rows to export it')
         : tab.target is LocalTarget
         ? 'Export the full result of this statement (ignores the row limit)'
         : 'Export the full result: runs this query again on the connection, without the row limit',
