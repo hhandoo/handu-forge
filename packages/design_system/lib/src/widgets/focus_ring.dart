@@ -148,7 +148,47 @@ class HdsPressable extends StatefulWidget {
 class _HdsPressableState extends State<HdsPressable> {
   /// Keeps the focus when a tooltip around the [InkWell] comes or goes.
   final GlobalKey _ink = GlobalKey();
+
+  /// Used while the caller gives no node.
+  FocusNode? _own;
+  late FocusNode _node;
+
+  /// The focus is on this widget itself, not on a button inside it.
   bool _focused = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _attach();
+  }
+
+  @override
+  void didUpdateWidget(HdsPressable oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusNode != widget.focusNode) {
+      _node.removeListener(_onFocus);
+      _attach();
+    }
+  }
+
+  @override
+  void dispose() {
+    _node.removeListener(_onFocus);
+    _own?.dispose();
+    super.dispose();
+  }
+
+  void _attach() {
+    _node = widget.focusNode ?? (_own ??= FocusNode(debugLabel: 'HdsPressable'));
+    _node.addListener(_onFocus);
+    _focused = _node.hasPrimaryFocus;
+  }
+
+  void _onFocus() {
+    if (_focused != _node.hasPrimaryFocus) {
+      setState(() => _focused = _node.hasPrimaryFocus);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -177,9 +217,8 @@ class _HdsPressableState extends State<HdsPressable> {
       onTap: widget.onPressed,
       onDoubleTap: enabled ? widget.onDoubleTap : null,
       onSecondaryTapUp: widget.onSecondaryTapUp,
-      onFocusChange: (bool v) => setState(() => _focused = v),
       canRequestFocus: enabled,
-      focusNode: widget.focusNode,
+      focusNode: _node,
       autofocus: widget.autofocus,
       borderRadius: corners,
       hoverColor: widget.hoverColor ?? (widget.selected ? Colors.transparent : c.chromeHover),

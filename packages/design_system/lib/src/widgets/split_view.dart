@@ -94,6 +94,14 @@ class _ResizableSplitState extends State<ResizableSplit> {
         final sized = _clamp(_extent, total);
         final ring = _focused && FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
         final line = ring ? HdsSize.focusWidth : 1.0;
+        double moved(double delta) => _clamp(sized + (_sizedFirst ? delta : -delta), total);
+        // The part the first pane has, which is what grows on "increase".
+        String share(double v) => '${((_sizedFirst ? v : total - v) / total * 100).round()}%';
+        void step(double delta) {
+          _move(sized, delta, total);
+          widget.onExtentChanged?.call(_extent);
+        }
+
         final divider = Focus(
           onFocusChange: (bool v) => setState(() => _focused = v),
           onKeyEvent: (FocusNode node, KeyEvent e) {
@@ -103,8 +111,7 @@ class _ResizableSplitState extends State<ResizableSplit> {
             final dec = horizontal ? LogicalKeyboardKey.arrowLeft : LogicalKeyboardKey.arrowUp;
             final inc = horizontal ? LogicalKeyboardKey.arrowRight : LogicalKeyboardKey.arrowDown;
             if (e.logicalKey == dec || e.logicalKey == inc) {
-              _move(sized, e.logicalKey == inc ? 16 : -16, total);
-              widget.onExtentChanged?.call(_extent);
+              step(e.logicalKey == inc ? 16 : -16);
               return KeyEventResult.handled;
             }
             return KeyEventResult.ignored;
@@ -112,6 +119,11 @@ class _ResizableSplitState extends State<ResizableSplit> {
           child: Semantics(
             label: 'Resize panel',
             slider: true,
+            value: share(sized),
+            increasedValue: share(moved(16)),
+            decreasedValue: share(moved(-16)),
+            onIncrease: () => step(16),
+            onDecrease: () => step(-16),
             child: MouseRegion(
               cursor: horizontal ? SystemMouseCursors.resizeColumn : SystemMouseCursors.resizeRow,
               child: GestureDetector(

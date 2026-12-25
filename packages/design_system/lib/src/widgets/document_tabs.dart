@@ -34,8 +34,8 @@ class DocumentTab {
 /// (for example asking about unsaved text).
 ///
 /// Interactions: click to activate, middle-click or the close button to
-/// close, right-click for Close / Close Others / Close to the Right /
-/// Close All, and drag to reorder when [onReorder] is given. With the
+/// close, right-click for Close / Close others / Close to the right /
+/// Close all, and drag to reorder when [onReorder] is given. With the
 /// keyboard, Tab reaches the active tab, Left and Right switch, Delete or
 /// Ctrl+W closes. The active tab is scrolled into view when it changes.
 class DocumentTabStrip extends StatefulWidget {
@@ -181,19 +181,19 @@ class _DocumentTabStripState extends State<DocumentTabStrip> {
           value: 'others',
           height: HdsSize.controlHeight,
           enabled: widget.onCloseOthers != null && n > 1,
-          child: const Text('Close Others'),
+          child: const Text('Close others'),
         ),
         PopupMenuItem<String>(
           value: 'right',
           height: HdsSize.controlHeight,
           enabled: widget.onCloseToRight != null && index < n - 1,
-          child: const Text('Close to the Right'),
+          child: const Text('Close to the right'),
         ),
         PopupMenuItem<String>(
           value: 'all',
           height: HdsSize.controlHeight,
           enabled: widget.onCloseAll != null,
-          child: const Text('Close All'),
+          child: const Text('Close all'),
         ),
       ],
     );

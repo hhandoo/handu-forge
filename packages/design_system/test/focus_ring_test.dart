@@ -124,4 +124,40 @@ void main() {
       expect(Focus.of(tester.element(find.byIcon(Icons.play_arrow))).hasFocus, isTrue, reason: 'labels: $labels');
     }
   });
+  testWidgets('a row shows no ring while a button inside it has the focus', (WidgetTester tester) async {
+    final row = FocusNode();
+    addTearDown(row.dispose);
+    Widget host({FocusNode? node}) => _host(
+      HdsPressable(
+        focusNode: node,
+        onPressed: () {},
+        child: SizedBox(
+          width: 200,
+          height: 40,
+          child: Row(
+            children: <Widget>[
+              const Text('row'),
+              TextButton(onPressed: () {}, child: const Text('inner')),
+            ],
+          ),
+        ),
+      ),
+    );
+    for (final node in <FocusNode?>[null, row]) {
+      await tester.pumpWidget(host(node: node));
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      expect(_ring, findsOneWidget, reason: 'the row itself');
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      expect(Focus.of(tester.element(find.text('inner'))).hasPrimaryFocus, isTrue);
+      expect(_ring, findsNothing, reason: 'only the button inside');
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pump();
+      expect(_ring, findsOneWidget, reason: 'back on the row');
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
 }

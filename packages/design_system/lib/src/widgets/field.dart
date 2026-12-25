@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../tokens.dart';
@@ -6,7 +8,8 @@ import '../tokens.dart';
 ///
 /// The label is also the control's accessible name, so do not repeat it in
 /// the control's own decoration. An error turns the outline of a text field
-/// inside red and is announced when it appears.
+/// inside red and is announced when it appears. A [DropdownButtonFormField] is
+/// made as high as a text field.
 class HdsField extends StatelessWidget {
   const HdsField({super.key, required this.label, required this.child, this.helper, this.error, this.required = false, this.trailing});
 
@@ -41,7 +44,11 @@ class HdsField extends StatelessWidget {
                 border: deco.errorBorder,
               ),
             ),
-      child: Semantics(label: label, isRequired: required ? true : null, child: child),
+      child: Semantics(
+        label: label,
+        isRequired: required ? true : null,
+        child: child is DropdownButtonFormField<Object?> ? HdsDropdownHeight(child: child) : child,
+      ),
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -99,6 +106,42 @@ class HdsField extends StatelessWidget {
             child: Text(helper!, style: context.text.bodySmall?.copyWith(color: c.textMuted)),
           ),
       ],
+    );
+  }
+}
+
+/// Makes the [DropdownButtonFormField] in [child] as high as a text field.
+///
+/// Material gives a dropdown's value a row of at least 24 px, more than a line
+/// of text at the normal size. The difference comes off the padding here.
+/// [HdsField] does this itself.
+class HdsDropdownHeight extends StatelessWidget {
+  const HdsDropdownHeight({super.key, required this.child});
+
+  final Widget child;
+
+  static const double _rowHeight = 24;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final deco = theme.inputDecorationTheme;
+    final padding = (deco.contentPadding ?? EdgeInsets.zero).resolve(Directionality.of(context));
+    final text = TextPainter(
+      text: TextSpan(text: ' ', style: theme.textTheme.bodyLarge),
+      textDirection: TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(context),
+    );
+    final line = text.preferredLineHeight;
+    text.dispose();
+    final spare = math.max(0, _rowHeight - line) / 2;
+    return Theme(
+      data: theme.copyWith(
+        inputDecorationTheme: deco.copyWith(
+          contentPadding: padding.copyWith(top: math.max(0, padding.top - spare), bottom: math.max(0, padding.bottom - spare)),
+        ),
+      ),
+      child: child,
     );
   }
 }

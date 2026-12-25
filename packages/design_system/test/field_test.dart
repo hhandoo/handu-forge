@@ -66,4 +66,36 @@ void main() {
       expect(tester.state<EditableTextState>(find.byType(EditableText)).widget.focusNode.hasFocus, isTrue, reason: 'error: $error');
     }
   });
+
+  testWidgets('a text field and a dropdown are equally high, with larger text too', (WidgetTester tester) async {
+    for (final scale in <double>[1, 1.3, 2]) {
+      await tester.pumpWidget(
+        _host(
+          MediaQuery(
+            data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+            child: Column(
+              children: <Widget>[
+                const HdsField(label: 'Name', child: TextField()),
+                HdsField(
+                  label: 'Engine',
+                  child: DropdownButtonFormField<int>(
+                    initialValue: 1,
+                    items: const <DropdownMenuItem<int>>[DropdownMenuItem<int>(value: 1, child: Text('DuckDB'))],
+                    onChanged: (_) {},
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      final text = tester.getSize(find.byType(TextField)).height;
+      final choice = tester.getSize(find.byType(DropdownButtonFormField<int>)).height;
+      expect(choice, closeTo(text, scale == 1 ? 0.001 : 0.5), reason: 'text at $scale');
+      if (scale == 1) {
+        expect(text, closeTo(HdsSize.controlHeight, 0.5));
+      }
+      expect(tester.takeException(), isNull);
+    }
+  });
 }

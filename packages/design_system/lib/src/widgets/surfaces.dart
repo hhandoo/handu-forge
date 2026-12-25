@@ -28,8 +28,8 @@ extension HdsToneColors on HdsTone {
 }
 
 /// Title row at the top of a workspace: icon, title, subtitle and actions,
-/// with an optional row below (tabs, filters). Under 600 px the actions move
-/// below the title.
+/// with an optional row below (tabs, filters). Actions that do not fit beside
+/// the title wrap, and under 600 px they all move below it.
 class WorkspaceHeader extends StatelessWidget {
   const WorkspaceHeader({
     super.key,
@@ -49,6 +49,9 @@ class WorkspaceHeader extends StatelessWidget {
 
   /// Replaces the icon, for example with a back button.
   final Widget? leading;
+
+  /// What the title keeps when there are many actions.
+  static const double _titleRoom = 200;
 
   @override
   Widget build(BuildContext context) {
@@ -95,13 +98,15 @@ class WorkspaceHeader extends StatelessWidget {
                 if (actions.isEmpty) {
                   return heading;
                 }
+                final narrow = box.maxWidth < 600;
                 final buttons = Wrap(
+                  alignment: narrow ? WrapAlignment.start : WrapAlignment.end,
                   spacing: HdsSpace.md,
                   runSpacing: HdsSpace.md,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: actions,
                 );
-                if (box.maxWidth < 600) {
+                if (narrow) {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
@@ -115,7 +120,10 @@ class WorkspaceHeader extends StatelessWidget {
                   children: <Widget>[
                     Expanded(child: heading),
                     const SizedBox(width: HdsSpace.lg),
-                    buttons,
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: box.maxWidth - HdsSpace.lg - _titleRoom),
+                      child: buttons,
+                    ),
                   ],
                 );
               },
@@ -515,7 +523,14 @@ class ToolbarButton extends StatelessWidget {
               Icon(icon, size: HdsSize.iconMd, color: iconColor),
               if (showLabel) ...<Widget>[
                 const SizedBox(width: HdsSpace.sm),
-                Text(label, style: context.text.labelLarge?.copyWith(color: fg)),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: context.text.labelLarge?.copyWith(color: fg),
+                  ),
+                ),
               ],
             ],
           ),

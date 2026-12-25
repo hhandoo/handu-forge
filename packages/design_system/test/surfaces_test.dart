@@ -233,4 +233,58 @@ void main() {
     expect(tester.getSemantics(find.bySemanticsLabel('Test, in progress')).getSemanticsData().hasAction(SemanticsAction.tap), isFalse);
     handle.dispose();
   });
+  testWidgets('WorkspaceHeader wraps actions that do not fit beside the title', (WidgetTester tester) async {
+    for (final (double width, double scale) in <(double, double)>[(700, 1), (1000, 2), (320, 2)]) {
+      await tester.binding.setSurfaceSize(Size(width, 600));
+      await tester.pumpWidget(
+        _host(
+          MediaQuery(
+            data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: width,
+                child: WorkspaceHeader(
+                  title: 'Orders',
+                  subtitle: 'orders.parquet',
+                  actions: <Widget>[
+                    for (var i = 0; i < 5; i++) OutlinedButton(onPressed: () {}, child: Text('Export table $i')),
+                    ToolbarButton(icon: Icons.add, label: 'An action with a long name for this width', onPressed: () {}),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull, reason: '$width px at $scale');
+      expect(tester.getSize(find.text('Orders')).width, greaterThan(50), reason: 'the title keeps some room');
+      expect(tester.getTopRight(find.text('Export table 4')).dx, lessThanOrEqualTo(width - HdsSpace.xxl));
+    }
+    await tester.binding.setSurfaceSize(null);
+  });
+
+  testWidgets('a chip has a tick the size of its label and keeps its height', (WidgetTester tester) async {
+    Widget chips(bool selected) => _host(
+      Row(
+        children: <Widget>[
+          FilterChip(label: const Text('PK'), selected: selected, onSelected: (_) {}),
+          InputChip(label: const Text('region'), onDeleted: () {}),
+        ],
+      ),
+    );
+    await tester.pumpWidget(chips(false));
+    final before = tester.getSize(find.byType(FilterChip));
+    expect(before.height, 30);
+    await tester.pumpWidget(chips(true));
+    await tester.pumpAndSettle();
+    final after = tester.getSize(find.byType(FilterChip));
+    expect(after.height, before.height);
+    expect(after.width - before.width, 16, reason: 'the room of the tick');
+    // The button that removes a chip stays wide enough for the pointer.
+    final chip = tester.getRect(find.byType(InputChip));
+    expect(tester.getTopLeft(find.byIcon(Icons.clear)).dx, greaterThan(tester.getTopRight(find.text('region')).dx));
+    expect(chip.right - tester.getTopRight(find.text('region')).dx, greaterThanOrEqualTo(24));
+    expect(tester.takeException(), isNull);
+  });
 }

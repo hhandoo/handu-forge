@@ -98,23 +98,23 @@ void main() {
     final log = await _pump(tester);
     await tester.tap(find.text('File b'), buttons: kSecondaryButton);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Close to the Right'));
+    await tester.tap(find.text('Close to the right'));
     await tester.pumpAndSettle();
     expect(log, <String>['right b']);
     expect(find.text('File c'), findsNothing);
 
     await tester.tap(find.text('File a'), buttons: kSecondaryButton);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Close Others'));
+    await tester.tap(find.text('Close others'));
     await tester.pumpAndSettle();
     expect(log.last, 'others a');
     expect(find.text('File b'), findsNothing);
 
     await tester.tap(find.text('File a'), buttons: kSecondaryButton);
     await tester.pumpAndSettle();
-    final others = tester.widget<PopupMenuItem<String>>(find.widgetWithText(PopupMenuItem<String>, 'Close Others'));
+    final others = tester.widget<PopupMenuItem<String>>(find.widgetWithText(PopupMenuItem<String>, 'Close others'));
     expect(others.enabled, isFalse, reason: 'there is only one tab');
-    await tester.tap(find.text('Close All'));
+    await tester.tap(find.text('Close all'));
     await tester.pumpAndSettle();
     expect(log.last, 'all');
   });

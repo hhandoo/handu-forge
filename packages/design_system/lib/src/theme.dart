@@ -359,8 +359,12 @@ ThemeData buildHdsTheme(Brightness brightness) {
       labelStyle: HdsFonts.sansStyle(size: HdsType.chip, weight: FontWeight.w500, color: c.text),
       iconTheme: IconThemeData(size: HdsSize.iconSm, color: c.accent),
       checkmarkColor: c.accent,
-      padding: const EdgeInsets.symmetric(horizontal: 4),
+      // A chip is 32 px less its density. The tick and the remove button are
+      // as high as what the vertical padding leaves of that, so 8 makes them
+      // 16 px, like the label, and not the whole chip.
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
       labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+      deleteIconBoxConstraints: const BoxConstraints.tightFor(width: 24, height: 16),
     ),
     listTileTheme: ListTileThemeData(
       dense: true,
