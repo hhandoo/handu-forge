@@ -186,23 +186,52 @@ class SqlStudioTab extends ChangeNotifier {
     LocalTarget() => null,
   };
 
-  /// Driver token for EXPLAIN and identifier quoting.
+  /// Driver token, for what the engine decides (EXPLAIN and the check for
+  /// changes). What differs in the SQL itself comes from [_sql].
   String? get driver => switch (_target) {
     LocalTarget() => 'duckdb',
     ConnectionTarget() => session?.driver,
   };
 
-  /// Functions for signature help: the curated built-ins of the driver,
-  /// plus the database's own functions where the connector reports their
-  /// arguments (PostgreSQL).
-  List<SqlFunctionSignature> get functions => <SqlFunctionSignature>[...builtinSqlFunctions(driver), ...catalog.functions];
+  DriverInfoDto? get _driverInfo => switch (session) {
+    final SessionInfoDto s => _owner.connections.driver(s.driver),
+    null => null,
+  };
+
+  /// How the open connection's database writes SQL, as the engine describes
+  /// its driver; null on Local DuckDB or without a session.
+  DriverSqlDto? get _sql => _driverInfo?.sql;
+
+  /// The database product of the open connection, for people.
+  String? get driverLabel => _driverInfo?.label ?? session?.driver;
+
+  /// Functions for signature help: the curated built-ins of the target's
+  /// SQL, plus the database's own functions where the connector reports
+  /// their arguments.
+  List<SqlFunctionSignature> get functions => <SqlFunctionSignature>[...builtinSqlFunctions(dialect.name), ...catalog.functions];
 
   /// The lexical rules of the target database: statements are split,
   /// checked, formatted and highlighted as that database reads them.
-  SqlDialect get dialect => SqlDialect.forDriver(driver);
+  SqlDialect get dialect => switch (_target) {
+    LocalTarget() => SqlDialect.duckdb,
+    ConnectionTarget() => SqlDialect.forToken(_sql?.lexer),
+  };
 
-  SqlIdentifierQuote get quoteStyle =>
-      driver == 'mysql' || driver == 'mariadb' ? SqlIdentifierQuote.backtick : SqlIdentifierQuote.doubleQuote;
+  /// How completion quotes a name that needs it.
+  SqlIdentifierQuote get quoteStyle => _sql?.identOpen == '`' ? SqlIdentifierQuote.backtick : SqlIdentifierQuote.doubleQuote;
+
+  /// The target can show the plan of a statement.
+  bool get canExplain => _sql?.explain ?? true;
+
+  /// Where statements run, for people: the database and its product, or
+  /// null while the connection is closed.
+  String? get placeLabel => switch (_target) {
+    LocalTarget() => 'DuckDB, local files only',
+    ConnectionTarget() => switch (session) {
+      final SessionInfoDto s => '${s.currentDatabase} on $driverLabel',
+      null => null,
+    },
+  };
 
   /// Why the tab cannot run right now, or null.
   String? get unavailableReason => switch (_target) {
@@ -339,6 +368,10 @@ class SqlStudioTab extends ChangeNotifier {
 
   /// Shows the plan of the current statement without running it.
   Future<void> explain() async {
+    if (!canExplain) {
+      _owner.app.notify('SQL Studio cannot show plans of $driverLabel.', isError: true);
+      return;
+    }
     final stmts = statementsFor(RunScope.current);
     if (stmts.length != 1) {
       _owner.app.notify('Put the cursor in one statement (or select it) to see its plan.', isError: true);
@@ -353,6 +386,17 @@ class SqlStudioTab extends ChangeNotifier {
     await _execute(<(String, int)>[(sql, stmts.single.$2)], plan: true);
   }
 
+  /// Whether the tab can still run on [checked], the target its statements
+  /// were checked for: what was read as one database's SQL must not reach
+  /// another one. Says so when it cannot.
+  bool _stillOn(SqlTarget checked) {
+    final reason = _target == checked ? unavailableReason : 'The tab was switched to $targetLabel while its statements were checked.';
+    if (reason != null) {
+      _owner.app.notify('$reason Nothing was run.', isError: true);
+    }
+    return reason == null;
+  }
+
   Future<void> _execute(List<(String, int)> statements, {required bool plan}) async {
     if (running || _checking || statements.isEmpty) {
       return;
@@ -365,6 +409,7 @@ class SqlStudioTab extends ChangeNotifier {
     if (!plan && _confirmsChanges && !(_target is LocalTarget && _editorKinds(statements).isEmpty)) {
       // A second run cannot start while this one is being checked.
       _checking = true;
+      final checked = _target;
       try {
         final Set<String> kinds;
         try {
@@ -375,7 +420,7 @@ class SqlStudioTab extends ChangeNotifier {
           }
           return;
         }
-        if (_closed || (kinds.isNotEmpty && !await _confirmChanges(statements, kinds))) {
+        if (_closed || !_stillOn(checked) || (kinds.isNotEmpty && !await _confirmChanges(statements, kinds)) || !_stillOn(checked)) {
           return;
         }
       } finally {
@@ -638,8 +683,9 @@ class SqlStudioTab extends ChangeNotifier {
           final schemas = s.capabilities.schemas ? await _engine.listSchemas(profileId, db) : const <String>[];
           final relations = <SqlCatalogRelation>[];
           final functions = <SqlFunctionSignature>[];
-          // Only PostgreSQL lists routine arguments; elsewhere the detail is empty.
-          final withArguments = s.driver == 'postgres';
+          // Where the detail of a routine is not its argument list, there is
+          // nothing to show a signature from.
+          final withArguments = _owner.connections.driver(s.driver)?.sql.routineArguments ?? false;
           // Objects of each schema (at most 50 schemas, to keep this quick).
           for (final String? schema in schemas.isEmpty ? <String?>[null] : schemas.take(50).toList()) {
             final objects = await _engine.listDbObjects(profileId, db, schema);
@@ -740,8 +786,6 @@ class SqlStudioTab extends ChangeNotifier {
   }
 }
 
-/// SQL Studio: editor tabs against Local DuckDB or open connections, plus
-/// the project's query history and saved queries.
 /// The kind of change a statement may make (`DELETE`, `DROP`,
 /// `EXPLAIN ANALYZE`…), or null when it only reads, as [sqlChangeKinds]
 /// reads it with [dialect]. Several kinds come back sorted and joined.
@@ -750,6 +794,8 @@ String? destructiveKeyword(String sql, {SqlDialect dialect = SqlDialect.generic}
   return kinds.isEmpty ? null : kinds.join(', ');
 }
 
+/// SQL Studio: editor tabs against Local DuckDB or open connections, plus
+/// the project's query history and saved queries.
 class SqlStudioController extends ChangeNotifier {
   SqlStudioController(this.engine, this.app, this.connections) {
     app.addListener(_onApp);
@@ -799,12 +845,13 @@ class SqlStudioController extends ChangeNotifier {
   }
 
   void _onConnections() {
+    for (final t in tabs) {
+      // Does nothing when the dialect is the same.
+      t.editor.dialect = t.dialect;
+    }
     final open = connections.sessions.keys.toSet();
     if (open.length != _openSessions.length || !open.containsAll(_openSessions)) {
       final opened = open.difference(_openSessions);
-      for (final t in tabs) {
-        t.editor.dialect = t.dialect;
-      }
       _openSessions = open;
       for (final t in tabs) {
         final target = t.target;

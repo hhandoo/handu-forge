@@ -23,6 +23,17 @@ Future<(AppScope, SqlStudioTab)> connectedTab(WidgetTester tester, FakeEngine en
   return (scope, tab);
 }
 
+/// An engine whose check of a statement waits for the test.
+class _SlowCheckEngine extends FakeEngine {
+  final Completer<void> checked = Completer<void>();
+
+  @override
+  Future<List<String>> destructiveStatementKinds(String sql, {String? driver}) async {
+    await checked.future;
+    return super.destructiveStatementKinds(sql, driver: driver);
+  }
+}
+
 /// Runs [sql] with [scope] and checks that the confirmation appears and,
 /// when cancelled, nothing reaches the engine.
 Future<void> expectConfirmation(WidgetTester tester, FakeEngine engine, SqlStudioTab tab, AppScope scope, String sql, String kind) async {
@@ -136,6 +147,27 @@ void main() {
     // so the app asks rather than trust one reading.
     final (scope, tab) = await connectedTab(tester, engine, 'postgres');
     await expectConfirmation(tester, engine, tab, scope, "SELECT 1 # ';\n; DELETE FROM t; -- '", 'DELETE');
+  });
+
+  testWidgets('a target chosen while the statements are checked does not get them', (WidgetTester tester) async {
+    final engine = _SlowCheckEngine();
+    final (scope, tab) = await connectedTab(tester, engine, 'postgres');
+    final other = await scope.connections.save(request('Production', password: 'secret'));
+    await scope.connections.connect(other!.id);
+    await tester.pumpAndSettle();
+    final sent = engine.executed.length;
+    await typeSql(tester, scope, 'SELECT 1');
+    final run = tab.run();
+    tab.setTarget(ConnectionTarget(other.id));
+    engine.checked.complete();
+    await run;
+    await tester.pumpAndSettle();
+    expect(engine.executed, hasLength(sent), reason: 'what was checked for one database does not run on another');
+    expect(tab.runs, isEmpty);
+    expect(scope.app.notifications.records.first.notice.message, contains('Nothing was run'));
+
+    await tab.run();
+    expect(engine.executed.last.$1, other.id, reason: 'asked for again, it runs on the new target');
   });
 
   testWidgets('the statement at the cursor is split like the target database splits it', (WidgetTester tester) async {
