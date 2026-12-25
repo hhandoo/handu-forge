@@ -2582,6 +2582,24 @@ At `5cdc61a` with a copy of `scripts/dev/verify-local.sh` that downloads nothing
 
 Scenario 9 is new: it clicks Settings > Appearance > Title bar in the real window, and KWin draws its frame from the next start, and back. The notebook test of `engine_e2e_test.dart` now also changes a notebook outside the app with the real engine (HDS-153).
 
+### Review run, 2026-12-26
+
+The Rust checks ran at `11735c4`, the rest at `1e939a5`, which changes no Rust. The app checks ran with the copy of `verify-local.sh` that downloads nothing, in one go and without a failure.
+
+| Check | Result |
+| --- | --- |
+| `cargo fmt`, `cargo clippy`, `cargo test --workspace` with `HDS_TEST_PYTHON` | pass: 692 passed, 0 failed, 19 ignored |
+| Format and analyze, four Dart packages; `flutter test` | pass: design_system 88, data_grid 12, sql_editor 53, app 658 |
+| Licences; `cargo audit --no-fetch` | pass; pass with 9 allowed warnings |
+| The four integration tests with the real engine, together | pass: 16 |
+| Release build, background runtime, smoke test (no bundled Python) | pass |
+| `cross-check.sh` (compile and lint only) | pass |
+| Window harness, 1 to 9 on Wayland and X11, 11 at scale 1.5 | pass, 19 of 19 |
+| `minimum_window_test`, Catalog with text at 1.3 and 2 times the size | failed before the fix (HDS-183), pass after it |
+| `style_literals_test`, "the rules find what they name" | failed: the guard let `letterSpacing: 0.5` through. Pass after the fix; the app's code had none |
+
+The databases in containers and the check with Rust 1.89 were not repeated.
+
 ### Failures on the way
 
 | Run | Result |
