@@ -285,8 +285,9 @@ class NativeWindowFrame extends WindowFrame with WindowListener {
   /// Whether the plugin found the window. If not, the buttons still have to
   /// close the app: there may be no other way.
   bool _attached = false;
-  WindowSettings _settings = const WindowSettings();
+  bool _systemFrameNext = false;
   Timer? _saveLater;
+  Future<void> _saving = Future<void>.value();
   bool _maximized = false;
   bool _focused = true;
   bool _fullScreen = false;
@@ -301,7 +302,7 @@ class NativeWindowFrame extends WindowFrame with WindowListener {
   @override
   bool get canChooseFrame => store != null;
   @override
-  bool get systemFrameNext => _settings.systemFrame;
+  bool get systemFrameNext => _systemFrameNext;
   @override
   bool get frameForcedByEnvironment => forced;
 
@@ -353,7 +354,7 @@ class NativeWindowFrame extends WindowFrame with WindowListener {
       store: file == null ? null : WindowSettingsStore(file),
       forced: forced == '1' || forced == '0',
     );
-    f._settings = await f.store?.load() ?? f._settings;
+    f._systemFrameNext = (await f.store?.load())?.systemFrame ?? false;
     try {
       await windowManager.ensureInitialized();
       if (await windowManager.getId() != 0) {
@@ -416,48 +417,47 @@ class NativeWindowFrame extends WindowFrame with WindowListener {
     _saveLater?.cancel();
     _saveLater = Timer(const Duration(milliseconds: 500), () {
       _saveLater = null;
-      unawaited(_guard('save', _remember));
+      unawaited(_save());
     });
   }
 
+  Future<void> _save() => _saving = _guard('save', _remember);
+
   Future<void> _remember() async {
     final view = PlatformDispatcher.instance.implicitView;
-    var next = _settings.copyWith(maximized: _maximized);
-    if (!_maximized && !_fullScreen && view != null) {
+    final maximized = _maximized;
+    int? width;
+    int? height;
+    if (!maximized && !_fullScreen && view != null) {
       final size = view.physicalSize / view.devicePixelRatio;
       if (size.width >= WindowSettings.minWidth && size.height >= WindowSettings.minHeight) {
-        next = next.copyWith(width: size.width.round(), height: size.height.round());
+        width = size.width.round();
+        height = size.height.round();
       }
     }
-    if (next != _settings) {
-      _settings = next;
-      await store?.save(next);
-    }
+    await store?.update((WindowSettings s) => s.copyWith(width: width, height: height, maximized: maximized));
   }
 
   @override
   Future<void> flush() async {
-    if (_saveLater == null) {
-      return;
+    if (_saveLater != null) {
+      _saveLater?.cancel();
+      _saveLater = null;
+      unawaited(_save());
     }
-    _saveLater?.cancel();
-    _saveLater = null;
-    await _guard('save', _remember);
+    // Also one that has already begun.
+    await _saving;
   }
 
   @override
   Future<void> setSystemFrameNext(bool value) async {
     final s = store;
-    if (s == null || value == _settings.systemFrame) {
+    if (s == null) {
       return;
     }
-    // Set first: a size saved meanwhile must carry the new choice.
-    _settings = _settings.copyWith(systemFrame: value);
     try {
-      await s.save(_settings);
-    } on Object {
-      _settings = _settings.copyWith(systemFrame: !value);
-      rethrow;
+      await s.update((WindowSettings saved) => saved.copyWith(systemFrame: value));
+      _systemFrameNext = value;
     } finally {
       notifyListeners();
     }

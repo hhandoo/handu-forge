@@ -142,8 +142,20 @@ class WindowSettingsStore {
 
   /// Replaces the file in one step, so the next start never reads half of it.
   /// Saves run one after the other, in the order they were asked for.
-  Future<void> save(WindowSettings settings) {
-    final done = _last.then((_) => _write(settings));
+  Future<void> save(WindowSettings settings) => _next(() => _write(settings));
+
+  /// Changes the settings in the file as it is now: another window
+  /// (`--new-window`) may have saved since this one read it.
+  Future<void> update(WindowSettings Function(WindowSettings saved) change) => _next(() async {
+    final saved = await load();
+    final settings = change(saved);
+    if (settings != saved) {
+      await _write(settings);
+    }
+  });
+
+  Future<void> _next(Future<void> Function() action) {
+    final done = _last.then((_) => action());
     // A failed save is reported to its caller and does not stop later ones.
     _last = done.then((_) {}, onError: (Object _) {});
     return done;

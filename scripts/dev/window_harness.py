@@ -651,6 +651,8 @@ def main():
     unknown = [w for w in wanted if w not in SCENARIOS]
     if unknown:
         ap.error(f"unknown scenario {unknown[0]}")
+    if o.scale != 1 and o.session == "x11":
+        ap.error("--scale needs --session wayland")
     DBusGMainLoop(set_as_default=True)
     out = o.out / (o.session if o.scale == 1 else f"{o.session}-{o.scale:g}")
     out.mkdir(exist_ok=True)

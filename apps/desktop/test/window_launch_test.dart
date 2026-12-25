@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/shell/window_frame.dart';
 import 'package:handu_forge/src/shell/window_launch.dart';
@@ -115,6 +116,96 @@ void main() {
       Directory('${dir.path}/odd/inside').createSync(recursive: true);
       await expectLater(odd.save(const WindowSettings()), throwsA(isA<FileSystemException>()));
       expect(dir.listSync().where((FileSystemEntity e) => e.path.endsWith('.part')), isEmpty);
+    });
+  });
+
+  // The real frame, without a native window: what it saves and how it wraps
+  // the app do not need one.
+  group('NativeWindowFrame on Linux', () {
+    late Directory dir;
+    late String path;
+    WindowSettings saved() => WindowSettings.parse(File(path).readAsStringSync());
+    Future<NativeWindowFrame> open([FramePolicy frame = FramePolicy.app]) async =>
+        await NativeWindowFrame.start(WindowLaunch(frame: frame, file: path)) as NativeWindowFrame;
+
+    setUp(() {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      dir = Directory.systemTemp.createTempSync('hf-window');
+      path = '${dir.path}/config/window.ini';
+    });
+    tearDown(() => dir.deleteSync(recursive: true));
+
+    test('a window that saves its size keeps the frame chosen in another window', () async {
+      final first = await open();
+      final second = await open();
+      await second.setSystemFrameNext(true);
+      first.onWindowMaximize();
+      await first.flush();
+      expect(saved().maximized, isTrue);
+      expect(saved().systemFrame, isTrue);
+      // And the other way round: the choice keeps the size.
+      await second.setSystemFrameNext(false);
+      expect(saved().maximized, isTrue);
+      expect(saved().systemFrame, isFalse);
+      first.dispose();
+      second.dispose();
+    });
+
+    test('a frame choice that cannot be saved is reported and not kept', () async {
+      final window = await open(FramePolicy.system);
+      expect(window.buttons, WindowButtons.none);
+      expect(window.canChooseFrame, isTrue);
+      final blocker = File('${dir.path}/config')..writeAsStringSync('x');
+      await expectLater(window.setSystemFrameNext(true), throwsA(isA<FileSystemException>()));
+      expect(window.systemFrameNext, isFalse);
+      blocker.deleteSync();
+      window.onWindowMaximize();
+      await window.flush();
+      expect(saved(), isA<WindowSettings>().having((WindowSettings s) => s.systemFrame, 'systemFrame', isFalse));
+      window.dispose();
+    });
+
+    test('a size that could not be saved is saved the next time', () async {
+      final window = await open();
+      final blocker = File('${dir.path}/config')..writeAsStringSync('x');
+      window.onWindowMaximize();
+      await window.flush();
+      blocker.deleteSync();
+      window.onWindowMaximize();
+      await window.flush();
+      expect(saved().maximized, isTrue);
+      window.dispose();
+    });
+
+    test('flush also waits for a save that has begun', () async {
+      final window = await open();
+      window.onWindowMaximize();
+      final running = window.flush();
+      await window.flush();
+      expect(File(path).existsSync(), isTrue);
+      await running;
+      window.dispose();
+    });
+
+    testWidgets('its resize edges and border come and go without rebuilding the app', (WidgetTester tester) async {
+      final window = (await tester.runAsync(open))!;
+      Widget tree() => Directionality(
+        textDirection: TextDirection.ltr,
+        child: window.edges(StatefulBuilder(builder: (_, _) => const SizedBox.expand()), const Color(0xFF123456)),
+      );
+      State<StatefulWidget> state() => tester.state(find.byType(StatefulBuilder));
+      await tester.pumpWidget(tree());
+      final before = state();
+      expect(find.byType(GestureDetector), findsNWidgets(8));
+      window.onWindowMaximize();
+      await tester.pumpWidget(tree());
+      expect(find.byType(GestureDetector), findsNothing);
+      expect(state(), same(before));
+      window.onWindowUnmaximize();
+      await tester.pumpWidget(tree());
+      expect(find.byType(GestureDetector), findsNWidgets(8));
+      expect(state(), same(before));
+      window.dispose();
     });
   });
 }
