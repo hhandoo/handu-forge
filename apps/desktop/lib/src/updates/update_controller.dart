@@ -18,7 +18,19 @@ class UpdateController extends ChangeNotifier {
   DownloadProgress? download;
   bool downloading = false;
   String? error;
+
+  /// The update dialog while it is open; see `showUpdateDialog`.
+  Future<void>? openDialog;
   StreamSubscription<DownloadProgress>? _sub;
+  bool _disposed = false;
+
+  /// A check or download can finish after the app has closed its window.
+  @override
+  void notifyListeners() {
+    if (!_disposed) {
+      super.notifyListeners();
+    }
+  }
 
   /// True when a compatible update is available (drives badges).
   bool get updateAvailable => status?.state == UpdateState.available;
@@ -141,7 +153,8 @@ class UpdateController extends ChangeNotifier {
 
   @override
   void dispose() {
-    _sub?.cancel();
+    _disposed = true;
+    unawaited(_sub?.cancel());
     super.dispose();
   }
 }

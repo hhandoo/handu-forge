@@ -24,13 +24,16 @@ String formatBytes(int bytes) {
 /// "A new version is available" notification with Download / Release notes /
 /// Remind me later / Skip this version. Nothing is installed without the
 /// user confirming the verified install plan.
+///
+/// There is one such dialog at a time: a check the person started and the
+/// shell's own prompt both ask for it.
 Future<void> showUpdateDialog(BuildContext context) {
   final updates = AppScope.of(context).updates;
-  return showDialog<void>(
+  return updates.openDialog ??= showDialog<void>(
     context: context,
     barrierDismissible: false,
     builder: (BuildContext ctx) => _UpdateDialog(updates: updates),
-  );
+  ).whenComplete(() => updates.openDialog = null);
 }
 
 class _UpdateDialog extends StatelessWidget {
@@ -46,47 +49,72 @@ class _UpdateDialog extends StatelessWidget {
         final s = updates.status;
         final c = context.hds;
         if (s == null || s.state != UpdateState.available) {
-          return AlertDialog(
-            title: const Text('Updates'),
+          return HdsDialog(
+            title: 'Updates',
+            width: HdsSize.dialogSm,
             content: Text(s?.message ?? 'No update information.'),
             actions: <Widget>[TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
           );
         }
         final d = updates.download;
         final verified = d != null && d.done && d.error == null;
-        return AlertDialog(
-          title: Text(s.prerelease ? 'A new pre-release of handuFORGE is available' : 'A new version of handuFORGE is available'),
-          content: SizedBox(
-            width: 560,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                _kv(context, 'Installed version', s.currentVersion),
-                _kv(context, 'Available version', s.latestVersion ?? '?'),
-                if (s.publishedAt != null) _kv(context, 'Released', s.publishedAt!.split('T').first),
-                if (s.artifactName != null) _kv(context, 'Package', '${s.artifactName} (${formatBytes(s.artifactSize ?? 0)})'),
-                const SizedBox(height: HdsSpace.md),
-                Text("What's new", style: context.text.titleSmall),
-                const SizedBox(height: HdsSpace.xs),
-                Container(
-                  constraints: const BoxConstraints(maxHeight: 220),
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(HdsSpace.md),
-                  decoration: BoxDecoration(
-                    color: c.panelAlt,
-                    border: Border.all(color: c.border),
-                    borderRadius: BorderRadius.circular(HdsSize.radius),
+        final canVerify = updates.source.canVerifyDownloads;
+        return HdsDialog(
+          title: s.prerelease ? 'A new pre-release of handuFORGE is available' : 'A new version of handuFORGE is available',
+          width: HdsSize.dialogLg,
+          // A running download is stopped with Cancel or Remind me later.
+          closable: !updates.downloading,
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              KeyValueTable(
+                labelWidth: 140,
+                rows: <(String, String)>[
+                  ('Installed version', s.currentVersion),
+                  ('Available version', s.latestVersion ?? '?'),
+                  if (s.publishedAt != null) ('Released', s.publishedAt!.split('T').first),
+                  if (s.artifactName != null) ('Package', '${s.artifactName} (${formatBytes(s.artifactSize ?? 0)})'),
+                ],
+              ),
+              const SizedBox(height: HdsSpace.lg),
+              Row(
+                children: <Widget>[
+                  Expanded(child: Text('What’s new', style: context.text.titleSmall)),
+                  TextButton(
+                    onPressed: s.releaseUrl == null ? null : () => openGithubPage(s.releaseUrl!),
+                    child: const Text('View release notes'),
                   ),
-                  child: SingleChildScrollView(
-                    child: SelectableText(
-                      (s.releaseNotes ?? '').trim().isEmpty ? 'No release notes were published.' : s.releaseNotes!.trim(),
-                    ),
+                ],
+              ),
+              const SizedBox(height: HdsSpace.xs),
+              Container(
+                constraints: const BoxConstraints(maxHeight: 220),
+                padding: const EdgeInsets.all(HdsSpace.lg),
+                decoration: BoxDecoration(
+                  color: c.panelAlt,
+                  border: Border.all(color: c.border),
+                  borderRadius: BorderRadius.circular(HdsRadius.md),
+                ),
+                child: SingleChildScrollView(
+                  primary: false,
+                  child: SelectableText(
+                    (s.releaseNotes ?? '').trim().isEmpty ? 'No release notes were published.' : s.releaseNotes!.trim(),
                   ),
                 ),
-                if (updates.downloading || d != null) ...<Widget>[const SizedBox(height: HdsSpace.lg), _DownloadStatus(updates: updates)],
+              ),
+              if (!canVerify) ...<Widget>[
+                const SizedBox(height: HdsSpace.lg),
+                Text(
+                  'This build has no verification key, so it cannot check a download and does not offer one.',
+                  style: TextStyle(color: c.warning),
+                ),
               ],
-            ),
+              if (updates.downloading || d != null || updates.error != null) ...<Widget>[
+                const SizedBox(height: HdsSpace.lg),
+                _DownloadStatus(updates: updates),
+              ],
+            ],
           ),
           actions: verified
               ? <Widget>[
@@ -109,10 +137,6 @@ class _UpdateDialog extends StatelessWidget {
                 ]
               : <Widget>[
                   TextButton(
-                    onPressed: s.releaseUrl == null ? null : () => openGithubPage(s.releaseUrl!),
-                    child: const Text('View Release Notes'),
-                  ),
-                  TextButton(
                     onPressed: updates.downloading
                         ? null
                         : () async {
@@ -121,7 +145,7 @@ class _UpdateDialog extends StatelessWidget {
                               Navigator.pop(context);
                             }
                           },
-                    child: const Text('Skip This Version'),
+                    child: const Text('Skip this version'),
                   ),
                   TextButton(
                     onPressed: () async {
@@ -133,30 +157,17 @@ class _UpdateDialog extends StatelessWidget {
                         Navigator.pop(context);
                       }
                     },
-                    child: const Text('Remind Me Later'),
+                    child: const Text('Remind me later'),
                   ),
                   FilledButton(
-                    onPressed: updates.downloading || !updates.source.canVerifyDownloads ? null : updates.startDownload,
-                    child: Text(updates.source.canVerifyDownloads ? 'Download Update' : 'Download unavailable (no verification key)'),
+                    onPressed: updates.downloading || !canVerify ? null : updates.startDownload,
+                    child: const Text('Download update'),
                   ),
                 ],
         );
       },
     );
   }
-
-  Widget _kv(BuildContext context, String k, String v) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 1),
-    child: Row(
-      children: <Widget>[
-        SizedBox(
-          width: 140,
-          child: Text(k, style: TextStyle(color: context.hds.textMuted)),
-        ),
-        Expanded(child: Text(v)),
-      ],
-    ),
-  );
 }
 
 class _DownloadStatus extends StatelessWidget {
@@ -171,7 +182,7 @@ class _DownloadStatus extends StatelessWidget {
     if (updates.error != null) {
       return Row(
         children: <Widget>[
-          Icon(Icons.error_outline, size: 16, color: c.danger),
+          Icon(Icons.error_outline, size: HdsSize.iconMd, color: c.danger),
           const SizedBox(width: HdsSpace.sm),
           Expanded(
             child: Text(updates.error!, style: TextStyle(color: c.danger)),
@@ -189,12 +200,13 @@ class _DownloadStatus extends StatelessWidget {
           const SizedBox(height: HdsSpace.xs),
           Row(
             children: <Widget>[
-              Text(
-                d == null
-                    ? 'Starting download…'
-                    : 'Downloaded ${formatBytes(d.downloaded)}${total == null ? '' : ' of ${formatBytes(total)}'}',
+              Expanded(
+                child: Text(
+                  d == null
+                      ? 'Starting download…'
+                      : 'Downloaded ${formatBytes(d.downloaded)}${total == null ? '' : ' of ${formatBytes(total)}'}',
+                ),
               ),
-              const Spacer(),
               TextButton(onPressed: updates.cancelDownload, child: const Text('Cancel')),
             ],
           ),
@@ -206,9 +218,9 @@ class _DownloadStatus extends StatelessWidget {
       children: <Widget>[
         Row(
           children: <Widget>[
-            Icon(Icons.verified_outlined, size: 16, color: c.success),
+            Icon(Icons.verified_outlined, size: HdsSize.iconMd, color: c.success),
             const SizedBox(width: HdsSpace.sm),
-            const Text('Download verified: signature and SHA-256 checksum match.'),
+            const Expanded(child: Text('Download verified: signature and SHA-256 checksum match.')),
           ],
         ),
         const SizedBox(height: HdsSpace.sm),
@@ -218,9 +230,10 @@ class _DownloadStatus extends StatelessWidget {
           Row(
             children: <Widget>[
               Expanded(child: SelectableText(d.manualCommand!, style: context.mono)),
-              IconButton(
+              const SizedBox(width: HdsSpace.sm),
+              ToolbarIconButton(
                 tooltip: 'Copy command',
-                icon: const Icon(Icons.copy, size: 16),
+                icon: Icons.copy,
                 onPressed: () => Clipboard.setData(ClipboardData(text: d.manualCommand!)),
               ),
             ],
