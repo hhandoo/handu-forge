@@ -123,15 +123,53 @@ pub fn interpreter_in(dir: &Path) -> PathBuf {
     }
 }
 
-/// The folder of the app's own Python, whether or not this build has one.
-pub fn bundled_dir(exe: &Path) -> Option<PathBuf> {
-    Some(exe.parent()?.join("python"))
+/// The app's folder, given the executable `exe` that is running: the folder
+/// it is in, or the one above for the background runtime, which Linux
+/// packages keep in `lib` (`scripts/package/linux.sh`).
+pub(crate) fn app_dir(exe: &Path) -> Option<&Path> {
+    let dir = exe.parent()?;
+    let background = dir.file_name().is_some_and(|d| d == "lib")
+        && exe
+            .file_name()
+            .is_some_and(|f| f.to_string_lossy().starts_with("hds-runtime"));
+    if background { dir.parent() } else { Some(dir) }
 }
 
-/// Where the app's own Python is: a `python` folder next to the executable.
+/// The folder of the app's own Python, whether or not this build has one.
+pub fn bundled_dir(exe: &Path) -> Option<PathBuf> {
+    Some(app_dir(exe)?.join("python"))
+}
+
+/// Where the app's own Python is: a `python` folder in the app's folder.
 /// Linux release packages carry one (ADR-0051, `scripts/package/bundle_python.sh`);
 /// other builds have none, and the person chooses a Python.
 pub fn bundled_candidate(exe: &Path) -> Option<PathBuf> {
     let p = interpreter_in(&bundled_dir(exe)?);
     p.is_file().then_some(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Linux packages keep the background runtime in the app's `lib` folder
+    /// (`scripts/package/linux.sh`): scheduled notebooks use the same bundled
+    /// Python as the app, and protect it.
+    #[test]
+    fn the_background_runtime_finds_the_bundle_of_its_app() {
+        let app = Path::new("app");
+        let python = Some(app.join("python"));
+        assert_eq!(bundled_dir(&app.join("handu_forge")), python);
+        assert_eq!(bundled_dir(&app.join("lib").join("hds-runtime")), python);
+        // As Linux names a program whose file an update has replaced.
+        assert_eq!(
+            bundled_dir(&app.join("lib").join("hds-runtime (deleted)")),
+            python
+        );
+        // The private copy an AppImage makes, and other programs.
+        let copy = app.join("bin").join("hds-runtime");
+        assert_eq!(bundled_dir(&copy), Some(app.join("bin").join("python")));
+        let other = app.join("lib").join("handu_forge");
+        assert_eq!(bundled_dir(&other), Some(app.join("lib").join("python")));
+    }
 }

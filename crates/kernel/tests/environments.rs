@@ -238,6 +238,33 @@ fn package_operations_refuse_what_is_not_an_environment() {
     unchanged(&before, &snapshot(&runtime));
 }
 
+/// A link that leads nowhere keeps its name from being used, so it is
+/// listed and can be moved away like any other broken environment.
+#[test]
+fn a_link_that_leads_nowhere_is_listed_and_can_be_moved_away() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let envs = dir.path().join("envs");
+    fs::create_dir_all(&envs).expect("envs");
+    symlink(dir.path().join("gone"), envs.join("work")).expect("link");
+    let store = EnvStore::new(&envs, Protected::default());
+    let e = store
+        .create("work", Path::new("/nothing/python3"), true)
+        .expect_err("the name is taken");
+    assert!(matches!(e, KernelError::Exists(_)), "{e:?}");
+    let list = store.list().expect("list");
+    assert_eq!(list.len(), 1);
+    assert!(
+        list[0]
+            .problem
+            .as_deref()
+            .is_some_and(|p| p.contains("link")),
+        "{list:?}"
+    );
+    let moved = store.retire("work").expect("retire");
+    assert!(moved.is_symlink());
+    assert!(store.list().expect("list").is_empty());
+}
+
 /// An interpreter that says it installs somewhere else is not trusted, even
 /// when the folder looks right.
 #[test]

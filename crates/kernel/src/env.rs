@@ -341,7 +341,9 @@ impl EnvStore {
         for entry in entries {
             let entry = entry.map_err(|e| KernelError::io(&self.root, e))?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if validate_name(&name).is_err() || !entry.path().is_dir() {
+            // A link is listed wherever it leads: it takes the name.
+            let is_link = entry.file_type().is_ok_and(|t| t.is_symlink());
+            if validate_name(&name).is_err() || !(is_link || entry.path().is_dir()) {
                 continue;
             }
             let probed = self.interpreter(&name).and_then(|p| python::probe(&p));
@@ -544,7 +546,7 @@ impl EnvStore {
     /// link itself) moves, and nothing inside it changes.
     pub fn retire(&self, name: &str) -> KernelResult<PathBuf> {
         let dir = self.path(name)?;
-        if !dir.is_dir() {
+        if !dir.is_dir() && !dir.is_symlink() {
             return Err(KernelError::NotFound(format!("environment {name:?}")));
         }
         if self.protected.contains(&self.root) {

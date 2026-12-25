@@ -42,9 +42,9 @@ impl SparkRuntime {
         })
     }
 
-    /// The JRE and Spark bundled next to the executable `exe`.
+    /// The JRE and Spark in the folder of the app that `exe` belongs to.
     pub fn bundled(exe: &Path) -> Option<Self> {
-        let dir = exe.parent()?;
+        let dir = crate::python::app_dir(exe)?;
         Self::at(dir.join("jre"), dir.join("spark"))
     }
 
@@ -102,6 +102,9 @@ mod tests {
         let rt = SparkRuntime::bundled(&dir.path().join("app")).expect("found");
         assert_eq!(rt.spark_home, dir.path().join("spark"));
         assert_eq!(rt.java_home, dir.path().join("jre"));
+        // The background runtime of a Linux package is in the `lib` folder.
+        let runtime = dir.path().join("lib/hds-runtime");
+        assert_eq!(SparkRuntime::bundled(&runtime), Some(rt));
         assert!(SparkRuntime::bundled(&dir.path().join("elsewhere/app")).is_none());
         std::fs::remove_dir_all(dir.path().join("spark/jars")).expect("rm");
         assert!(SparkRuntime::bundled(&dir.path().join("app")).is_none());

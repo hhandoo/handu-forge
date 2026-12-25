@@ -910,6 +910,14 @@ mod tests {
         assert!(spec.protected_base);
         assert_eq!(spec.runtime.as_ref(), Some(&runtime));
 
+        // The background runtime is in the package's `lib` folder.
+        let daemon = dir.path().join("app/lib/hds-runtime");
+        let scheduled = NotebookSetup::from_app_settings(data.clone(), &store, Some(&daemon));
+        assert_eq!(scheduled.base_python, Ok(bin.join("python3")));
+        let spec = scheduled.kernel_spec(&notebook, None).expect("scheduled");
+        assert!(spec.protected_base);
+        assert_eq!(spec.runtime.as_ref(), Some(&runtime));
+
         let env = data.join("python-envs/work");
         std::fs::create_dir_all(env.join("bin")).expect("env");
         symlink(bin.join("python3"), env.join("bin/python3")).expect("link");
