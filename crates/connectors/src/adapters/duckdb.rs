@@ -7,6 +7,7 @@
 //! A view is previewed only after [`crate::duckdb_views`] checked what its
 //! stored SQL reads.
 
+use crate::registry::Adapter;
 use crate::{
     CancelHandle, ColumnInfo, ConnectionConfig, Connector, ConnectorError, ConnectorResult,
     ConstraintInfo, ConstraintKind, DbObject, Driver, IndexInfo, ObjectKind, ObjectPath,
@@ -22,6 +23,20 @@ use std::time::Instant;
 
 /// Separator for list values flattened to text in metadata queries.
 const SEP: char = '\u{1f}';
+
+/// Opens DuckDB files.
+pub(crate) struct DuckDbAdapter;
+
+impl Adapter for DuckDbAdapter {
+    fn connect(
+        &self,
+        config: &ConnectionConfig,
+        _password: &crate::Password,
+        _policy: &hds_core::NetworkPolicy,
+    ) -> ConnectorResult<Box<dyn Connector>> {
+        Ok(Box::new(DuckDbConnector::open(config)?))
+    }
+}
 
 pub(crate) struct DuckDbConnector {
     conn: Connection,

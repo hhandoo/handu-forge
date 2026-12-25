@@ -11,7 +11,6 @@ use std::sync::Arc;
 
 use hds_connectors::{ColumnMeta, ConnectorResult, RowSink};
 use hds_file_engine::sql_refs::check_read_query;
-use hds_governance::quality::dialect_of;
 use hds_runtime::ConditionProbe;
 
 use crate::activities::Connections;
@@ -38,7 +37,7 @@ impl SqlConditions {
         let reached = self
             .connections
             .with_conn(connection_id, &mut |conn, _| {
-                if let Err(e) = check_read_query(trimmed(sql), dialect_of(conn.driver())) {
+                if let Err(e) = check_read_query(trimmed(sql), conn.driver().sql().parser) {
                     refused = Some(format!("the condition's query is refused: {e}"));
                 }
                 Ok(serde_json::Value::Null)
@@ -86,14 +85,13 @@ impl ConditionProbe for SqlConditions {
         let mut refused = None;
         let outcome = self.connections.with_conn(connection_id, &mut |conn, _| {
             let sql = trimmed(sql);
-            if let Err(e) = check_read_query(sql, dialect_of(conn.driver())) {
+            if let Err(e) = check_read_query(sql, conn.driver().sql().parser) {
                 refused = Some(format!("the condition's query is refused: {e}"));
                 return Ok(serde_json::Value::Null);
             }
             let db = Some(database).filter(|d| !d.is_empty());
-            // On their own lines, so a trailing comment cannot hide the
-            // closing parenthesis; one row is all the database sends.
-            let one = format!("SELECT * FROM (\n{sql}\n) hds_condition LIMIT 1");
+            // One row is all the database sends.
+            let one = conn.driver().sql().first_rows(sql, 1);
             // The database refuses changes the query makes, where it can.
             conn.stream_query_read_only(db, &one, &mut first)?;
             Ok(serde_json::Value::Null)

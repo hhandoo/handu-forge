@@ -5,6 +5,7 @@
 //! parameters. MySQL has no schemas inside a database: the navigator shows
 //! objects directly under each database.
 
+use crate::registry::Adapter;
 use crate::util::{bytes_cell, bytes_exact, quote_mysql_ident};
 use crate::{
     CancelHandle, ColumnInfo, ColumnMeta, ConnectionConfig, Connector, ConnectorError,
@@ -13,7 +14,7 @@ use crate::{
     check_read_only, single_query,
 };
 use hds_core::NetworkPolicy;
-use hds_file_engine::sql_text::{Dialect, split_statements_in};
+use hds_file_engine::sql_text::split_statements_in;
 use mysql::prelude::Queryable;
 use mysql::{ClientIdentity, Conn, Opts, OptsBuilder, SslOpts, Value};
 use parking_lot::Mutex;
@@ -27,6 +28,24 @@ const ER_ACCESS_DENIED: u16 = 1045;
 const ER_DBACCESS_DENIED: u16 = 1044;
 const ER_QUERY_INTERRUPTED: u16 = 1317;
 const ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION: u16 = 1792;
+
+/// Opens servers that speak the MySQL protocol.
+pub(crate) struct MySqlAdapter;
+
+impl Adapter for MySqlAdapter {
+    fn connect(
+        &self,
+        config: &ConnectionConfig,
+        password: &Password,
+        policy: &NetworkPolicy,
+    ) -> ConnectorResult<Box<dyn Connector>> {
+        Ok(Box::new(MySqlConnector::connect(
+            config,
+            password,
+            policy.clone(),
+        )?))
+    }
+}
 
 pub(crate) struct MySqlConnector {
     conn: Conn,
@@ -342,6 +361,22 @@ impl Connector for MySqlConnector {
         self.driver
     }
 
+    /// MySQL and MariaDB answer to each other's clients.
+    fn engine_note(&self) -> Option<String> {
+        let answered = if self.mariadb {
+            Driver::MariaDb
+        } else {
+            Driver::MySql
+        };
+        (answered != self.driver).then(|| {
+            format!(
+                "The server is {}, and this connection is set up as {}.",
+                answered.label(),
+                self.driver.label()
+            )
+        })
+    }
+
     fn server_info(&mut self) -> ConnectorResult<ServerInfo> {
         let rows = self.rows("SELECT VERSION(), DATABASE()", vec![])?;
         let r = rows.into_iter().next().unwrap_or_default();
@@ -565,7 +600,7 @@ impl Connector for MySqlConnector {
         sql: &str,
         max_rows: usize,
     ) -> ConnectorResult<QueryOutcome> {
-        let statements = split_statements_in(sql, Dialect::MySql);
+        let statements = split_statements_in(sql, self.driver.dialect());
         if statements.is_empty() {
             return Err(ConnectorError::Query("nothing to execute".into()));
         }
@@ -914,6 +949,34 @@ mod tests {
             1,
         )
         .expect("ordinary script");
+    }
+
+    /// The other server than the profile names still works, and says so.
+    #[test]
+    #[ignore = "needs a MySQL or MariaDB server (HDS_TEST_MYSQL)"]
+    fn a_server_of_the_other_kind_is_noted() {
+        let Some((mut cfg, pw)) = config() else {
+            eprintln!("HDS_TEST_MYSQL not set; MySQL tests need a server");
+            return;
+        };
+        let mut notes = Vec::new();
+        let mut version = String::new();
+        for driver in [Driver::MySql, Driver::MariaDb] {
+            cfg.driver = driver;
+            let mut c = connect(&cfg, &pw, &NetworkPolicy::default()).expect("connect");
+            assert_eq!(c.driver(), driver);
+            version = c.server_info().expect("info").version;
+            notes.push(c.engine_note());
+        }
+        if version.to_ascii_lowercase().contains("mariadb") {
+            let note = notes[0].as_deref().expect("MySQL profile, MariaDB server");
+            assert!(note.starts_with("The server is MariaDB"), "{note}");
+            assert_eq!(notes[1], None);
+        } else {
+            assert_eq!(notes[0], None);
+            let note = notes[1].as_deref().expect("MariaDB profile, MySQL server");
+            assert!(note.starts_with("The server is MySQL"), "{note}");
+        }
     }
 
     #[test]

@@ -543,7 +543,12 @@ const REVIEWED_BY_0_2_1: [(&str, &str, &str); 15] = [
 #[test]
 fn the_review_of_0_2_1_pipelines_is_unchanged() {
     let load = |_: &str| Err("missing".to_string());
-    let items = review::review(&corpus_pipeline(), Some(Path::new("/p")), &load);
+    let items = review::review(
+        &corpus_pipeline(),
+        Some(Path::new("/p")),
+        &load,
+        &Driver::from_token,
+    );
     let got: Vec<_> = items
         .iter()
         .map(|i| (i.activity_id.as_str(), i.describe(), i.fingerprint.as_str()))

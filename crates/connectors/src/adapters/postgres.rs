@@ -6,6 +6,7 @@
 //! Column type names come from a `Describe` of the statement. Metadata
 //! queries use bound parameters.
 
+use crate::registry::Adapter;
 use crate::util::cell;
 use crate::{
     CancelHandle, ColumnInfo, ColumnMeta, ConnectionConfig, Connector, ConnectorError,
@@ -15,7 +16,7 @@ use crate::{
 };
 use futures_util::{StreamExt, pin_mut};
 use hds_core::NetworkPolicy;
-use hds_file_engine::sql_text::{Dialect, is_row_returning, quote_ident, split_statements_in};
+use hds_file_engine::sql_text::{is_row_returning, quote_ident, split_statements_in};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -31,7 +32,26 @@ enum Tls {
     Rustls(MakeRustlsConnect),
 }
 
+/// Opens servers that speak the PostgreSQL protocol.
+pub(crate) struct PostgresAdapter;
+
+impl Adapter for PostgresAdapter {
+    fn connect(
+        &self,
+        config: &ConnectionConfig,
+        password: &Password,
+        policy: &NetworkPolicy,
+    ) -> ConnectorResult<Box<dyn Connector>> {
+        Ok(Box::new(PgConnector::connect(
+            config,
+            password,
+            policy.clone(),
+        )?))
+    }
+}
+
 pub(crate) struct PgConnector {
+    driver: Driver,
     rt: Runtime,
     policy: NetworkPolicy,
     base: Config,
@@ -210,6 +230,7 @@ impl PgConnector {
         let mut clients = HashMap::new();
         clients.insert(default_db.clone(), client);
         Ok(Self {
+            driver: config.driver,
             rt,
             policy,
             base,
@@ -436,7 +457,7 @@ async fn stream_simple(
 
 impl Connector for PgConnector {
     fn driver(&self) -> Driver {
-        Driver::Postgres
+        self.driver
     }
 
     fn server_info(&mut self) -> ConnectorResult<ServerInfo> {
@@ -630,14 +651,14 @@ impl Connector for PgConnector {
         sql: &str,
         max_rows: usize,
     ) -> ConnectorResult<QueryOutcome> {
-        let statements = split_statements_in(sql, Dialect::Postgres);
+        let statements = split_statements_in(sql, self.driver.dialect());
         if statements.is_empty() {
             return Err(ConnectorError::Query("nothing to execute".into()));
         }
         let read_only = self.read_only;
         if read_only {
             for s in &statements {
-                check_read_only(Driver::Postgres, s)?;
+                check_read_only(self.driver, s)?;
             }
         }
         let started = Instant::now();
@@ -718,7 +739,7 @@ impl Connector for PgConnector {
         sql: &str,
         sink: &mut dyn RowSink,
     ) -> ConnectorResult<u64> {
-        let statement = single_query(Driver::Postgres, sql)?;
+        let statement = single_query(self.driver, sql)?;
         let read_only = self.read_only;
         let key = self.ensure(database)?;
         let client = &self.clients[&key];
@@ -752,7 +773,7 @@ impl Connector for PgConnector {
         if self.read_only {
             return self.stream_query(database, sql, sink);
         }
-        let statement = single_query(Driver::Postgres, sql)?;
+        let statement = single_query(self.driver, sql)?;
         let key = self.ensure(database)?;
         let client = &self.clients[&key];
         let rt = &self.rt;

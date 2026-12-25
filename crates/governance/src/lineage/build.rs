@@ -6,7 +6,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
+use hds_connectors::Driver;
+use hds_connectors::registry::DefaultDatabase;
 use hds_file_engine::sql_refs::{Relation, SqlDialect, SqlRefs, read_refs};
+use hds_file_engine::sql_traits::Naming;
 use hds_runtime::store::RunStore;
 use hds_runtime::{ActivityKind, Pipeline};
 use hds_warehouse::{LoadInput, LoadRecord, ObjectKind, Warehouse};
@@ -16,33 +19,14 @@ use super::{ColumnFlow, Edge, Evidence, LineageGraph, Node};
 use crate::catalog::harvest::project_path;
 use crate::catalog::{Annotation, AssetKind, Entry, keys};
 
-/// The database engine behind a connection profile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Engine {
-    Postgres,
-    Mysql,
-    Sqlite,
-    Duckdb,
-}
-
-impl Engine {
-    pub fn dialect(self) -> SqlDialect {
-        match self {
-            Engine::Postgres => SqlDialect::Postgres,
-            Engine::Mysql => SqlDialect::Mysql,
-            Engine::Sqlite => SqlDialect::Sqlite,
-            Engine::Duckdb => SqlDialect::Duckdb,
-        }
-    }
-}
-
 /// A saved connection, as lineage needs it. Nothing is opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnInfo {
     /// The profile's name, as catalogue keys use it.
     pub name: String,
-    pub engine: Engine,
-    /// The database the profile opens when an activity names none.
+    pub driver: Driver,
+    /// The database the profile opens when an activity names none
+    /// ([`Driver::default_database`]).
     pub default_database: String,
 }
 
@@ -319,24 +303,21 @@ impl<'a> Builder<'a> {
             database.trim().to_string()
         };
         let p = &rel.parts;
-        let (db, schema, name): (String, String, String) = match conn.engine {
-            Engine::Postgres | Engine::Duckdb => {
-                let default_schema = if conn.engine == Engine::Postgres {
-                    "public"
-                } else {
-                    "main"
-                };
-                match p.len() {
-                    3 => (p[0].clone(), p[1].clone(), p[2].clone()),
-                    2 => (db_default, p[0].clone(), p[1].clone()),
-                    _ => (db_default, default_schema.into(), rel.name().to_string()),
-                }
-            }
-            Engine::Mysql | Engine::Sqlite => {
-                let db_default = if conn.engine == Engine::Sqlite && db_default.is_empty() {
-                    "main".to_string()
-                } else {
-                    db_default
+        let sql = conn.driver.sql();
+        let (db, schema, name): (String, String, String) = match sql.naming {
+            Naming::SchemaTable | Naming::DbSchemaTable => match p.len() {
+                3 => (p[0].clone(), p[1].clone(), p[2].clone()),
+                2 => (db_default, p[0].clone(), p[1].clone()),
+                _ => (
+                    db_default,
+                    sql.default_schema.into(),
+                    rel.name().to_string(),
+                ),
+            },
+            Naming::DbTable => {
+                let db_default = match conn.driver.default_database {
+                    DefaultDatabase::Fixed(name) if db_default.is_empty() => name.to_string(),
+                    _ => db_default,
                 };
                 match p.len() {
                     1 => (db_default, String::new(), rel.name().to_string()),
@@ -1079,13 +1060,7 @@ impl<'a> Builder<'a> {
         else {
             return false;
         };
-        matches!(
-            (conn.engine, dialect),
-            (Engine::Postgres, hds_modeler::Dialect::Postgres)
-                | (Engine::Mysql, hds_modeler::Dialect::Mysql)
-                | (Engine::Sqlite, hds_modeler::Dialect::Sqlite)
-                | (Engine::Duckdb, hds_modeler::Dialect::Duckdb)
-        )
+        hds_modeler::Dialect::from_driver(conn.driver) == Some(dialect)
     }
 
     fn declared(&mut self) {
@@ -1138,7 +1113,7 @@ impl SqlTarget {
     fn dialect(&self) -> SqlDialect {
         match self {
             SqlTarget::Local { .. } => SqlDialect::Duckdb,
-            SqlTarget::Connection { conn, .. } => conn.engine.dialect(),
+            SqlTarget::Connection { conn, .. } => conn.driver.sql().parser,
         }
     }
 }

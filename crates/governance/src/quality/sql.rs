@@ -1,10 +1,7 @@
 //! The SQL a data-quality check runs, for each kind of database.
 //!
-//! Every query only reads. Names are quoted for the database (backticks
-//! for MySQL and MariaDB, double quotes elsewhere) and values are written
-//! as quoted literals (MySQL also doubles backslashes, and PostgreSQL text
-//! with a backslash is written as `E'…'` with them doubled), so nothing a rule
-//! holds is pasted into SQL as code. Custom SQL is the exception: it is
+//! Every query only reads. Names and values are quoted as the database needs
+//! ([`SqlTraits`]), so nothing a rule holds is pasted into SQL as code. Custom SQL is the exception: it is
 //! checked to be one query that reads and runs only once approved
 //! (ADR-0031).
 //!
@@ -12,8 +9,7 @@
 //! values and test them here, so they mean the same on every database.
 
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
-use hds_file_engine::sql_refs::SqlDialect;
-use hds_file_engine::sql_text;
+use hds_file_engine::sql_traits::SqlTraits;
 
 use crate::catalog::model::keys;
 use crate::quality::rules::{Bound, Check, ValueType, parse_bound};
@@ -82,58 +78,28 @@ impl Location {
     }
 
     /// The table's name as the database needs it, quoted.
-    pub fn table_sql(&self, d: SqlDialect) -> String {
-        let q = |s: &str| ident(d, s);
+    pub fn table_sql(&self, d: &SqlTraits) -> String {
         match self {
-            Self::Warehouse { schema, table, .. } => format!("{}.{}", q(schema), q(table)),
+            // A warehouse is one DuckDB file, open on its own.
+            Self::Warehouse { schema, table, .. } => {
+                format!("{}.{}", d.ident(schema), d.ident(table))
+            }
             Self::Connection {
                 database,
                 schema,
                 table,
                 ..
-            } => match d {
-                SqlDialect::Mysql | SqlDialect::Sqlite => format!("{}.{}", q(database), q(table)),
-                SqlDialect::Duckdb => {
-                    let schema = if schema.is_empty() { "main" } else { schema };
-                    format!("{}.{}.{}", q(database), q(schema), q(table))
-                }
-                SqlDialect::Postgres | SqlDialect::Generic => {
-                    let schema = if schema.is_empty() { "public" } else { schema };
-                    format!("{}.{}", q(schema), q(table))
-                }
-            },
+            } => d.table(database, schema, table),
         }
-    }
-}
-
-/// A quoted name.
-pub fn ident(d: SqlDialect, name: &str) -> String {
-    match d {
-        SqlDialect::Mysql => format!("`{}`", name.replace('`', "``")),
-        _ => sql_text::quote_ident(name),
-    }
-}
-
-/// A quoted text value.
-pub fn literal(d: SqlDialect, value: &str) -> String {
-    match d {
-        // MySQL reads backslashes in strings as escapes by default.
-        SqlDialect::Mysql => format!("'{}'", value.replace('\\', "\\\\").replace('\'', "''")),
-        // PostgreSQL reads them so in '…' when standard_conforming_strings is
-        // off (security scan C21); E'…' reads them so whatever the setting.
-        SqlDialect::Postgres if value.contains('\\') => {
-            format!("E'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
-        }
-        _ => sql_text::quote_literal(value),
     }
 }
 
 /// A range bound as SQL: a number as written by Rust (no exponent, so no
 /// code can pass), a date or time as a quoted literal.
-fn bound_sql(d: SqlDialect, text: &str) -> Result<String, String> {
+fn bound_sql(d: &SqlTraits, text: &str) -> Result<String, String> {
     match parse_bound(text)? {
         Bound::Number(n) => Ok(format!("{n}")),
-        Bound::Moment => Ok(literal(d, text.trim())),
+        Bound::Moment => Ok(d.literal(text.trim())),
     }
 }
 
@@ -155,16 +121,16 @@ pub enum Plan {
     Reconcile { sql: String, other: Location },
 }
 
-fn not_null_all(d: SqlDialect, alias: &str, cols: &[String]) -> String {
+fn not_null_all(d: &SqlTraits, alias: &str, cols: &[String]) -> String {
     cols.iter()
-        .map(|c| format!("{alias}{} IS NOT NULL", ident(d, c)))
+        .map(|c| format!("{alias}{} IS NOT NULL", d.ident(c)))
         .collect::<Vec<_>>()
         .join(" AND ")
 }
 
-fn list(d: SqlDialect, cols: &[String]) -> String {
+fn list(d: &SqlTraits, cols: &[String]) -> String {
     cols.iter()
-        .map(|c| ident(d, c))
+        .map(|c| d.ident(c))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -176,15 +142,15 @@ fn bare(sql: &str) -> &str {
 }
 
 /// The queries for `check` on the table at `loc`.
-pub fn plan(check: &Check, loc: &Location, d: SqlDialect) -> Result<Plan, String> {
+pub fn plan(check: &Check, loc: &Location, d: &SqlTraits) -> Result<Plan, String> {
     let t = loc.table_sql(d);
     let n = SAMPLE_ROWS;
     Ok(match check {
         Check::NotNull { column } => {
-            let c = ident(d, column);
+            let c = d.ident(column);
             Plan::Counts {
                 sql: format!("SELECT COUNT(*), COUNT(*) - COUNT({c}) FROM {t}"),
-                sample: Some(format!("SELECT * FROM {t} WHERE {c} IS NULL LIMIT {n}")),
+                sample: Some(d.select_top("*", &format!("FROM {t} WHERE {c} IS NULL"), n)),
             }
         }
         Check::Unique { columns } => {
@@ -196,9 +162,13 @@ pub fn plan(check: &Check, loc: &Location, d: SqlDialect) -> Result<Plan, String
                      (SELECT COALESCE(SUM(n), 0) FROM (SELECT COUNT(*) AS n FROM {t} WHERE {nn} \
                      GROUP BY {keys} HAVING COUNT(*) > 1) d)"
                 ),
-                sample: Some(format!(
-                    "SELECT {keys}, COUNT(*) AS copies FROM {t} WHERE {nn} GROUP BY {keys} \
-                     HAVING COUNT(*) > 1 ORDER BY COUNT(*) DESC LIMIT {n}"
+                sample: Some(d.select_top(
+                    &format!("{keys}, COUNT(*) AS copies"),
+                    &format!(
+                        "FROM {t} WHERE {nn} GROUP BY {keys} \
+                         HAVING COUNT(*) > 1 ORDER BY COUNT(*) DESC"
+                    ),
+                    n,
                 )),
             }
         }
@@ -217,20 +187,21 @@ pub fn plan(check: &Check, loc: &Location, d: SqlDialect) -> Result<Plan, String
                      (SELECT COALESCE(SUM(n - 1), 0) FROM (SELECT COUNT(*) AS n FROM {t} \
                      GROUP BY {keys} HAVING COUNT(*) > 1) d)"
                 ),
-                sample: Some(format!(
-                    "SELECT {keys}, COUNT(*) AS copies FROM {t} GROUP BY {keys} \
-                     HAVING COUNT(*) > 1 ORDER BY COUNT(*) DESC LIMIT {n}"
+                sample: Some(d.select_top(
+                    &format!("{keys}, COUNT(*) AS copies"),
+                    &format!("FROM {t} GROUP BY {keys} HAVING COUNT(*) > 1 ORDER BY COUNT(*) DESC"),
+                    n,
                 )),
             }
         }
         Check::Type { column, .. } | Check::Pattern { column, .. } => {
-            let c = ident(d, column);
+            let c = d.ident(column);
             Plan::Values {
                 sql: format!("SELECT {c} FROM {t} WHERE {c} IS NOT NULL"),
             }
         }
         Check::Range { column, min, max } => {
-            let c = ident(d, column);
+            let c = d.ident(column);
             let mut outside = Vec::new();
             if let Some(lo) = min {
                 outside.push(format!("{c} < {}", bound_sql(d, lo)?));
@@ -246,23 +217,26 @@ pub fn plan(check: &Check, loc: &Location, d: SqlDialect) -> Result<Plan, String
                 sql: format!(
                     "SELECT COUNT({c}), COALESCE(SUM(CASE WHEN {outside} THEN 1 ELSE 0 END), 0) FROM {t}"
                 ),
-                sample: Some(format!("SELECT * FROM {t} WHERE {outside} LIMIT {n}")),
+                sample: Some(d.select_top("*", &format!("FROM {t} WHERE {outside}"), n)),
             }
         }
         Check::AllowedValues { column, values } => {
-            let c = ident(d, column);
+            let c = d.ident(column);
             let vals = values
                 .iter()
-                .map(|v| literal(d, v))
+                .map(|v| d.literal(v))
                 .collect::<Vec<_>>()
                 .join(", ");
             Plan::Counts {
                 sql: format!(
                     "SELECT COUNT({c}), COALESCE(SUM(CASE WHEN {c} NOT IN ({vals}) THEN 1 ELSE 0 END), 0) FROM {t}"
                 ),
-                sample: Some(format!(
-                    "SELECT {c}, COUNT(*) AS copies FROM {t} WHERE {c} NOT IN ({vals}) GROUP BY {c} \
-                     ORDER BY COUNT(*) DESC LIMIT {n}"
+                sample: Some(d.select_top(
+                    &format!("{c}, COUNT(*) AS copies"),
+                    &format!(
+                        "FROM {t} WHERE {c} NOT IN ({vals}) GROUP BY {c} ORDER BY COUNT(*) DESC"
+                    ),
+                    n,
                 )),
             }
         }
@@ -280,7 +254,7 @@ pub fn plan(check: &Check, loc: &Location, d: SqlDialect) -> Result<Plan, String
             let matches = columns
                 .iter()
                 .zip(ref_columns)
-                .map(|(c, rc)| format!("r.{} = t.{}", ident(d, rc), ident(d, c)))
+                .map(|(c, rc)| format!("r.{} = t.{}", d.ident(rc), d.ident(c)))
                 .collect::<Vec<_>>()
                 .join(" AND ");
             let orphan = format!("{nn} AND NOT EXISTS (SELECT 1 FROM {r} r WHERE {matches})");
@@ -288,11 +262,11 @@ pub fn plan(check: &Check, loc: &Location, d: SqlDialect) -> Result<Plan, String
                 sql: format!(
                     "SELECT (SELECT COUNT(*) FROM {t} t WHERE {nn}), (SELECT COUNT(*) FROM {t} t WHERE {orphan})"
                 ),
-                sample: Some(format!("SELECT t.* FROM {t} t WHERE {orphan} LIMIT {n}")),
+                sample: Some(d.select_top("t.*", &format!("FROM {t} t WHERE {orphan}"), n)),
             }
         }
         Check::Freshness { column, .. } => Plan::Newest {
-            sql: format!("SELECT COUNT(*), MAX({}) FROM {t}", ident(d, column)),
+            sql: format!("SELECT COUNT(*), MAX({}) FROM {t}", d.ident(column)),
         },
         Check::Schema { .. } => Plan::Columns,
         Check::RowCount { .. } => Plan::RowCount {
@@ -314,7 +288,7 @@ pub fn plan(check: &Check, loc: &Location, d: SqlDialect) -> Result<Plan, String
                 // On their own lines, so a trailing comment cannot hide
                 // the closing parenthesis.
                 sql: format!("SELECT NULL, COUNT(*) FROM (\n{q}\n) q"),
-                sample: Some(format!("SELECT * FROM (\n{q}\n) q LIMIT {n}")),
+                sample: Some(d.first_rows(q, n)),
             }
         }
     })
@@ -395,16 +369,16 @@ mod tests {
 
     #[test]
     fn names_and_values_are_quoted_for_each_database() {
-        assert_eq!(ident(SqlDialect::Mysql, "a`b"), "`a``b`");
-        assert_eq!(ident(SqlDialect::Postgres, "a\"b"), "\"a\"\"b\"");
-        assert_eq!(literal(SqlDialect::Mysql, r"it's \x"), r"'it''s \\x'");
-        assert_eq!(literal(SqlDialect::Sqlite, r"it's \x"), r"'it''s \x'");
+        assert_eq!(SqlTraits::MYSQL.ident("a`b"), "`a``b`");
+        assert_eq!(SqlTraits::POSTGRES.ident("a\"b"), "\"a\"\"b\"");
+        assert_eq!(SqlTraits::MYSQL.literal(r"it's \x"), r"'it''s \\x'");
+        assert_eq!(SqlTraits::SQLITE.literal(r"it's \x"), r"'it''s \x'");
         let wh = Location::of("warehouse:sales/main/or%2Fders").expect("warehouse");
-        assert_eq!(wh.table_sql(SqlDialect::Duckdb), "\"main\".\"or/ders\"");
+        assert_eq!(wh.table_sql(&SqlTraits::DUCKDB), "\"main\".\"or/ders\"");
         let my = Location::of("connection:shop/shop_db//orders").expect("mysql");
-        assert_eq!(my.table_sql(SqlDialect::Mysql), "`shop_db`.`orders`");
+        assert_eq!(my.table_sql(&SqlTraits::MYSQL), "`shop_db`.`orders`");
         let pg = Location::of("connection:pg/hds/public/orders").expect("pg");
-        assert_eq!(pg.table_sql(SqlDialect::Postgres), "\"public\".\"orders\"");
+        assert_eq!(pg.table_sql(&SqlTraits::POSTGRES), "\"public\".\"orders\"");
         assert!(Location::of("pipeline:p1").is_err());
         assert!(Location::of("file:orders.csv").is_err());
     }
@@ -445,7 +419,7 @@ mod tests {
             "plain",
             r"\\'; SELECT pg_sleep(9) --",
         ] {
-            let lit = literal(SqlDialect::Postgres, value);
+            let lit = SqlTraits::POSTGRES.literal(value);
             for conforming in [true, false] {
                 let read = read_pg_literal(&lit, conforming);
                 assert_eq!(
@@ -456,7 +430,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(literal(SqlDialect::Postgres, "it's"), "'it''s'");
+        assert_eq!(SqlTraits::POSTGRES.literal("it's"), "'it''s'");
     }
 
     #[test]
@@ -467,13 +441,13 @@ mod tests {
             max: Some("1e3); DROP TABLE x; --".into()),
         };
         let loc = Location::of("warehouse:w/main/t").expect("loc");
-        assert!(plan(&check, &loc, SqlDialect::Duckdb).is_err());
+        assert!(plan(&check, &loc, &SqlTraits::DUCKDB).is_err());
         let ok = Check::Range {
             column: "day".into(),
             min: Some("2026-01-01".into()),
             max: None,
         };
-        let Plan::Counts { sql, .. } = plan(&ok, &loc, SqlDialect::Duckdb).expect("plan") else {
+        let Plan::Counts { sql, .. } = plan(&ok, &loc, &SqlTraits::DUCKDB).expect("plan") else {
             panic!("counts");
         };
         assert!(sql.contains("\"day\" < '2026-01-01'"), "{sql}");

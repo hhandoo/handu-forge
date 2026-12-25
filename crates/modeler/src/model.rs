@@ -123,14 +123,10 @@ impl Dialect {
         }
     }
 
-    pub fn from_driver(driver: hds_connectors::Driver) -> Dialect {
-        use hds_connectors::Driver;
-        match driver {
-            Driver::Sqlite => Dialect::Sqlite,
-            Driver::Postgres => Dialect::Postgres,
-            Driver::MySql | Driver::MariaDb => Dialect::Mysql,
-            Driver::DuckDb => Dialect::Duckdb,
-        }
+    /// The dialect models of this database are written in; `None` when the
+    /// modeler does not support it.
+    pub fn from_driver(driver: hds_connectors::Driver) -> Option<Dialect> {
+        driver.modeling.dialect.and_then(Dialect::from_token)
     }
 }
 

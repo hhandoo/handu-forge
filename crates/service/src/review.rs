@@ -87,6 +87,9 @@ pub enum Need {
     LocalDuckDb,
     /// Writes this file outside the project folder.
     OutsideProject(String),
+    /// Runs SQL on a connection whose database type is not known, so what
+    /// the statements do there cannot be said.
+    UnknownDatabase,
 }
 
 impl Need {
@@ -97,6 +100,9 @@ impl Need {
                 "runs SQL on Local DuckDB, which can read and write your files".to_string()
             }
             Self::OutsideProject(dest) => format!("writes {dest}, outside the project folder"),
+            Self::UnknownDatabase => {
+                "runs SQL on a connection whose database type is not known here".to_string()
+            }
         }
     }
 }
@@ -258,8 +264,17 @@ pub fn pragma_changes(statement: &str, dialect: Dialect) -> bool {
     }
 }
 
-/// Every driver, for checking SQL whose connection is not known yet.
-pub const ALL_DRIVERS: [Driver; Driver::ALL.len()] = Driver::ALL;
+/// The databases whose reading of an activity's SQL is always checked, next
+/// to the one its own connection uses. Fixed: a database added to the
+/// application must not make pipelines ask that were reviewed before, so do
+/// not add to this list.
+pub const REVIEW_BASE: [Driver; 5] = [
+    Driver::Postgres,
+    Driver::MySql,
+    Driver::MariaDb,
+    Driver::Sqlite,
+    Driver::DuckDb,
+];
 
 /// A Copy activity exports what one query reads: refuse a query that
 /// would also change data (a data-modifying `WITH` passes the read-only
@@ -412,17 +427,30 @@ pub fn needs_without_connection(kind: &ActivityKind, project: Option<&Path>) -> 
     needs
 }
 
-/// Everything `kind` may need approval for, whatever its connection is.
-pub fn needs(kind: &ActivityKind, project: Option<&Path>) -> Vec<Need> {
+/// Everything `kind` may need approval for. `driver_of` gives the database
+/// type of a connection id, `None` when it is not known (the connection does
+/// not exist here, or needs a newer version); SQL that would run there always
+/// needs approval.
+pub fn needs(
+    kind: &ActivityKind,
+    project: Option<&Path>,
+    driver_of: &dyn Fn(&str) -> Option<Driver>,
+) -> Vec<Need> {
     let mut out = Vec::new();
     if let ActivityKind::Sql {
         connection_id, sql, ..
     } = kind
         && !connection_id.is_empty()
     {
-        let kinds = data_changes(sql, &ALL_DRIVERS);
+        let own = driver_of(connection_id);
+        let mut drivers = REVIEW_BASE.to_vec();
+        drivers.extend(own.filter(|d| !REVIEW_BASE.contains(d)));
+        let kinds = data_changes(sql, &drivers);
         if !kinds.is_empty() {
             out.push(Need::ChangesData(kinds));
+        }
+        if own.is_none() {
+            out.push(Need::UnknownDatabase);
         }
     }
     out.extend(needs_without_connection(kind, project));
@@ -435,14 +463,16 @@ const MAX_DEPTH: usize = hds_runtime::MAX_PIPELINE_DEPTH + 1;
 /// The activities of `pipeline`, and of the pipelines it runs (their
 /// pinned copies, or else as `load` reads them), that need approval.
 /// Called before a run from the editor and before a schedule is saved.
+/// `driver_of`: see [`needs`].
 pub fn review(
     pipeline: &Pipeline,
     project: Option<&Path>,
     load: &dyn Fn(&str) -> Result<Pipeline, String>,
+    driver_of: &dyn Fn(&str) -> Option<Driver>,
 ) -> Vec<ReviewItem> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    walk(pipeline, project, load, 0, &mut seen, &mut out);
+    walk(pipeline, project, load, driver_of, 0, &mut seen, &mut out);
     out
 }
 
@@ -450,12 +480,13 @@ fn walk(
     pipeline: &Pipeline,
     project: Option<&Path>,
     load: &dyn Fn(&str) -> Result<Pipeline, String>,
+    driver_of: &dyn Fn(&str) -> Option<Driver>,
     depth: usize,
     seen: &mut HashSet<String>,
     out: &mut Vec<ReviewItem>,
 ) {
     for a in &pipeline.activities {
-        let needs = needs(&a.kind, project);
+        let needs = needs(&a.kind, project, driver_of);
         if !needs.is_empty() {
             let fingerprint = fingerprint(&a.kind);
             if seen.insert(fingerprint.clone()) {
@@ -484,7 +515,7 @@ fn walk(
                 None => load(child_id).ok(),
             };
             if let Some(child) = child {
-                walk(&child, project, load, depth + 1, seen, out);
+                walk(&child, project, load, driver_of, depth + 1, seen, out);
             }
         }
     }
@@ -604,7 +635,7 @@ mod tests {
             ("SET search_path = x", "SET"),
             ("SELECT 1; GRANT ALL ON t TO bob", "GRANT"),
         ] {
-            let kinds = data_changes(text, &ALL_DRIVERS);
+            let kinds = data_changes(text, &REVIEW_BASE);
             assert!(kinds.contains(&kind.to_string()), "{text}: {kinds:?}");
         }
         for text in [
@@ -613,7 +644,7 @@ mod tests {
             "SELECT 'DELETE FROM t'",
             "WITH a AS (SELECT 1) SELECT * FROM a",
         ] {
-            assert!(data_changes(text, &ALL_DRIVERS).is_empty(), "{text}");
+            assert!(data_changes(text, &REVIEW_BASE).is_empty(), "{text}");
         }
     }
 
@@ -828,13 +859,38 @@ mod tests {
                 "{text:?}"
             );
         }
-        assert!(data_changes("SELECT '--\r; DROP TABLE t'", &ALL_DRIVERS).is_empty());
+        assert!(data_changes("SELECT '--\r; DROP TABLE t'", &REVIEW_BASE).is_empty());
     }
 
+    /// The list decides what earlier pipelines ask for, so it never grows.
+    /// A new database's own reading comes from the connection.
     #[test]
-    fn every_driver_is_checked() {
-        assert!(ALL_DRIVERS.contains(&Driver::MariaDb));
-        assert_eq!(ALL_DRIVERS.len(), Driver::ALL.len());
+    fn the_base_of_the_review_is_fixed() {
+        let tokens: Vec<_> = REVIEW_BASE.iter().map(|d| d.token()).collect();
+        assert_eq!(tokens, ["postgres", "mysql", "mariadb", "sqlite", "duckdb"]);
+    }
+
+    /// What a statement does on a database that is not known cannot be said,
+    /// so SQL that would run there asks, even a plain query.
+    #[test]
+    fn sql_on_an_unknown_database_needs_approval() {
+        let known = |_: &str| Some(Driver::Postgres);
+        let unknown = |_: &str| None;
+        let read = sql("c1", "SELECT 1");
+        assert!(needs(&read, None, &known).is_empty());
+        assert_eq!(needs(&read, None, &unknown), [Need::UnknownDatabase]);
+        assert_eq!(
+            needs(&sql("c1", "DROP TABLE t"), None, &unknown),
+            [
+                Need::ChangesData(vec!["DROP".into()]),
+                Need::UnknownDatabase
+            ]
+        );
+        // Local DuckDB is not a connection.
+        assert_eq!(
+            needs(&sql("", "SELECT 1"), None, &unknown),
+            [Need::LocalDuckDb]
+        );
     }
 
     /// Review: two approvals at once both stay recorded.
@@ -885,7 +941,9 @@ mod tests {
                 Err("missing".to_string())
             }
         };
-        let items = review(&top, Some(Path::new("/p")), &load);
+        let items = review(&top, Some(Path::new("/p")), &load, &|_| {
+            Some(Driver::Sqlite)
+        });
         let ids: Vec<_> = items
             .iter()
             .map(|i| (i.pipeline_id.as_str(), i.activity_id.as_str()))

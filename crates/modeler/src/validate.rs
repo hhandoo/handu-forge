@@ -94,12 +94,7 @@ pub fn fragment_problem(sql: &str) -> Option<&'static str> {
     } else if sql.contains('$') {
         return Some("contains '$'");
     }
-    for dialect in [
-        sql_text::Dialect::DuckDb,
-        sql_text::Dialect::Postgres,
-        sql_text::Dialect::MySql,
-        sql_text::Dialect::Sqlite,
-    ] {
+    for dialect in sql_text::Dialect::COMMON {
         if sql_text::tokenize(sql, dialect).iter().any(|t| !t.closed) {
             return Some("has a quote or name that is not closed for every database");
         }

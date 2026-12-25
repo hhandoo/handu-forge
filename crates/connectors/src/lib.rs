@@ -20,16 +20,21 @@
 
 mod adapters;
 mod duckdb_views;
+mod engines;
 pub mod profiles;
+pub mod registry;
 mod tls;
 mod util;
 
 use hds_core::{NetworkPolicy, NetworkPurpose};
 use hds_file_engine::sql_text::{Dialect, leading_keyword_in, split_statements_in};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
+
+pub use registry::Driver;
 
 pub use hds_file_engine::cells::{ColumnMeta, RowSet};
 pub use hds_file_engine::export::{ExportFormat, ExportOptions, ExportOutcome};
@@ -51,173 +56,6 @@ pub struct QueryOutcome {
 
 // ---- configuration ----------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Driver {
-    Postgres,
-    MySql,
-    MariaDb,
-    Sqlite,
-    DuckDb,
-}
-
-impl Driver {
-    pub const ALL: [Driver; 5] = [
-        Driver::Postgres,
-        Driver::MySql,
-        Driver::MariaDb,
-        Driver::Sqlite,
-        Driver::DuckDb,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Driver::Postgres => "PostgreSQL",
-            Driver::MySql => "MySQL",
-            Driver::MariaDb => "MariaDB",
-            Driver::Sqlite => "SQLite",
-            Driver::DuckDb => "DuckDB",
-        }
-    }
-
-    pub fn token(self) -> &'static str {
-        match self {
-            Driver::Postgres => "postgres",
-            Driver::MySql => "mysql",
-            Driver::MariaDb => "mariadb",
-            Driver::Sqlite => "sqlite",
-            Driver::DuckDb => "duckdb",
-        }
-    }
-
-    /// The lexical rules of this engine's SQL.
-    pub fn dialect(self) -> Dialect {
-        match self {
-            Driver::Postgres => Dialect::Postgres,
-            Driver::MySql | Driver::MariaDb => Dialect::MySql,
-            Driver::Sqlite => Dialect::Sqlite,
-            Driver::DuckDb => Dialect::DuckDb,
-        }
-    }
-
-    pub fn from_token(token: &str) -> Option<Driver> {
-        Driver::ALL.into_iter().find(|d| d.token() == token)
-    }
-
-    /// The statement that shows the plan of `statement` without running it,
-    /// or `None` when it is not a single statement whose kind has a plan on
-    /// this engine. Plain `EXPLAIN` (never `ANALYZE`) on every engine, and
-    /// `EXPLAIN QUERY PLAN` on SQLite, so nothing is executed.
-    pub fn explain_sql(self, statement: &str) -> Option<String> {
-        let mut parts = split_statements_in(statement, self.dialect());
-        if parts.len() != 1 {
-            return None;
-        }
-        let stmt = parts.pop()?;
-        let kw = leading_keyword_in(&stmt, self.dialect());
-        let plannable = match kw.as_str() {
-            "select" | "with" | "values" | "insert" | "update" | "delete" => true,
-            "table" => self != Driver::Sqlite,
-            "from" => self == Driver::DuckDb,
-            _ => false,
-        };
-        if !plannable {
-            return None;
-        }
-        let prefix = match self {
-            Driver::Sqlite => "EXPLAIN QUERY PLAN",
-            Driver::Postgres | Driver::MySql | Driver::MariaDb | Driver::DuckDb => "EXPLAIN",
-        };
-        Some(format!("{prefix} {stmt}"))
-    }
-
-    /// File-based engines run in-process; server engines use the network.
-    pub fn is_file_based(self) -> bool {
-        matches!(self, Driver::Sqlite | Driver::DuckDb)
-    }
-
-    pub fn default_port(self) -> u16 {
-        match self {
-            Driver::Postgres => 5432,
-            Driver::MySql | Driver::MariaDb => 3306,
-            Driver::Sqlite | Driver::DuckDb => 0,
-        }
-    }
-
-    pub fn capabilities(self) -> Capabilities {
-        match self {
-            Driver::Postgres => Capabilities {
-                multiple_databases: true,
-                schemas: true,
-                views: true,
-                materialized_views: true,
-                functions: true,
-                procedures: true,
-                sequences: true,
-                indexes: true,
-                foreign_keys: true,
-                check_constraints: true,
-                table_ddl: false,
-                tls: true,
-                tls_prefer: true,
-                cancel: true,
-                read_only: true,
-            },
-            Driver::MySql | Driver::MariaDb => Capabilities {
-                multiple_databases: true,
-                schemas: false,
-                views: true,
-                materialized_views: false,
-                functions: true,
-                procedures: true,
-                sequences: self == Driver::MariaDb,
-                indexes: true,
-                foreign_keys: true,
-                check_constraints: true,
-                table_ddl: true,
-                tls: true,
-                tls_prefer: false,
-                cancel: true,
-                read_only: true,
-            },
-            Driver::Sqlite => Capabilities {
-                multiple_databases: true, // attached databases
-                schemas: false,
-                views: true,
-                materialized_views: false,
-                functions: false,
-                procedures: false,
-                sequences: false,
-                indexes: true,
-                foreign_keys: true,
-                check_constraints: false,
-                table_ddl: true,
-                tls: false,
-                tls_prefer: false,
-                cancel: true,
-                read_only: true,
-            },
-            Driver::DuckDb => Capabilities {
-                multiple_databases: true,
-                schemas: true,
-                views: true,
-                materialized_views: false,
-                functions: false,
-                procedures: false,
-                sequences: true,
-                indexes: true,
-                foreign_keys: true,
-                check_constraints: true,
-                table_ddl: true,
-                tls: false,
-                tls_prefer: false,
-                cancel: true,
-                read_only: true,
-            },
-        }
-    }
-}
-
 /// What a connector can do. The navigator hierarchy and available actions
 /// are derived from this.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,6 +68,9 @@ pub struct Capabilities {
     pub materialized_views: bool,
     pub functions: bool,
     pub procedures: bool,
+    /// A routine's `detail` lists its arguments.
+    #[serde(default)]
+    pub routine_arguments: bool,
     pub sequences: bool,
     pub indexes: bool,
     pub foreign_keys: bool,
@@ -302,21 +143,41 @@ pub struct ConnectionConfig {
     /// Seconds after which a running query is cancelled; 0 = no limit.
     #[serde(default)]
     pub query_timeout_secs: u32,
+    /// How to sign in: the token of one of the engine's methods
+    /// ([`registry::AuthMethod`]). Not written when it is `password`, so
+    /// settings of the engines that have only that stay as older versions
+    /// read them.
+    #[serde(default = "default_auth", skip_serializing_if = "is_default_auth")]
+    pub auth: String,
+    /// Settings only this engine has, by the key of their form field
+    /// ([`registry::FieldKey::Option`]). Never a password or token.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub options: BTreeMap<String, String>,
 }
 
 fn default_connect_timeout() -> u32 {
     15
 }
 
+fn default_auth() -> String {
+    registry::AUTH_PASSWORD.into()
+}
+
+fn is_default_auth(auth: &str) -> bool {
+    auth == registry::AUTH_PASSWORD
+}
+
 impl ConnectionConfig {
+    /// The settings a new profile starts with.
     pub fn new(driver: Driver) -> Self {
+        let host = driver
+            .fields
+            .iter()
+            .find(|f| f.key == registry::FieldKey::Host)
+            .map_or("", |f| f.default);
         Self {
             driver,
-            host: if driver.is_file_based() {
-                String::new()
-            } else {
-                "localhost".into()
-            },
+            host: host.into(),
             port: driver.default_port(),
             database: String::new(),
             username: String::new(),
@@ -325,58 +186,12 @@ impl ConnectionConfig {
             read_only: false,
             connect_timeout_secs: default_connect_timeout(),
             query_timeout_secs: 0,
+            auth: driver
+                .auth
+                .first()
+                .map_or_else(default_auth, |m| m.token.into()),
+            options: BTreeMap::new(),
         }
-    }
-
-    /// Check the settings before any connection attempt.
-    ///
-    /// Every file the profile names (the database file, the CA, client
-    /// certificate and key files) must be on this computer's own disks: an
-    /// imported profile may name a network share, and on Windows opening
-    /// one signs in to that server with the user's hash (HDS-088). File
-    /// drivers do not consult the network policy, so this is the only guard.
-    pub fn validate(&self) -> ConnectorResult<()> {
-        let bad = |m: &str| Err(ConnectorError::Config(m.into()));
-        let local = |what: &str, path: &str| -> ConnectorResult<()> {
-            hds_core::local_path::check_str(path.trim())
-                .map_err(|e| ConnectorError::Config(format!("{what}: {e}")))
-        };
-        if self.driver.is_file_based() {
-            if self.file_path.trim().is_empty() {
-                return bad("choose a database file");
-            }
-            return local("database file", &self.file_path);
-        }
-        for (what, path) in [
-            ("CA certificate file", &self.tls.ca_cert_path),
-            ("client certificate file", &self.tls.client_cert_path),
-            ("client key file", &self.tls.client_key_path),
-        ] {
-            if !path.trim().is_empty() {
-                local(what, path)?;
-            }
-        }
-        if self.host.trim().is_empty() {
-            return bad("enter a host name");
-        }
-        if self.port == 0 {
-            return bad("enter a port");
-        }
-        if self.username.trim().is_empty() {
-            return bad("enter a user name");
-        }
-        if self.connect_timeout_secs == 0 {
-            return bad("the connect timeout must be at least one second");
-        }
-        if self.tls.mode == TlsMode::Prefer && !self.driver.capabilities().tls_prefer {
-            return bad(
-                "TLS \"prefer\" is not available for this database; choose disable, require or verify-full",
-            );
-        }
-        if self.tls.client_cert_path.is_empty() != self.tls.client_key_path.is_empty() {
-            return bad("a client certificate needs both a certificate file and a key file");
-        }
-        Ok(())
     }
 
     fn connect_timeout(&self) -> Duration {
@@ -573,6 +388,16 @@ pub trait Connector: Send {
     fn capabilities(&self) -> Capabilities {
         self.driver().capabilities()
     }
+    /// What keeps this connection from changing data when it is read-only.
+    /// The engine's own level, unless the server that answered offers less.
+    fn read_only_enforcement(&self) -> registry::ReadOnlyEnforcement {
+        self.driver().read_only
+    }
+    /// What a person should know about the server that answered, when it is
+    /// not the one the settings name.
+    fn engine_note(&self) -> Option<String> {
+        None
+    }
     fn server_info(&mut self) -> ConnectorResult<ServerInfo>;
     /// Cheap round trip used by health checks.
     fn ping(&mut self) -> ConnectorResult<()>;
@@ -644,30 +469,11 @@ pub(crate) fn single_query(driver: Driver, sql: &str) -> ConnectorResult<String>
 /// `SELECT * FROM` the object, qualified and quoted as its driver needs
 /// (the same form the connectors' previews use).
 pub fn select_all_sql(driver: Driver, object: &ObjectPath) -> String {
-    use hds_file_engine::sql_text::quote_ident;
-    let target = match driver {
-        Driver::Postgres => format!(
-            "{}.{}",
-            quote_ident(object.schema.as_deref().unwrap_or("public")),
-            quote_ident(&object.name)
-        ),
-        Driver::MySql | Driver::MariaDb => format!(
-            "{}.{}",
-            util::quote_mysql_ident(&object.database),
-            util::quote_mysql_ident(&object.name)
-        ),
-        Driver::Sqlite => format!(
-            "{}.{}",
-            quote_ident(&object.database),
-            quote_ident(&object.name)
-        ),
-        Driver::DuckDb => format!(
-            "{}.{}.{}",
-            quote_ident(&object.database),
-            quote_ident(object.schema.as_deref().unwrap_or("main")),
-            quote_ident(&object.name)
-        ),
-    };
+    let target = driver.sql().table(
+        &object.database,
+        object.schema.as_deref().unwrap_or_default(),
+        &object.name,
+    );
     format!("SELECT * FROM {target}")
 }
 
@@ -788,21 +594,7 @@ pub fn connect(
         read_only = config.read_only,
         "opening database connection"
     );
-    let conn: Box<dyn Connector> = match config.driver {
-        Driver::Postgres => Box::new(adapters::postgres::PgConnector::connect(
-            config,
-            password,
-            policy.clone(),
-        )?),
-        Driver::MySql | Driver::MariaDb => Box::new(adapters::mysql::MySqlConnector::connect(
-            config,
-            password,
-            policy.clone(),
-        )?),
-        Driver::Sqlite => Box::new(adapters::sqlite::SqliteConnector::open(config)?),
-        Driver::DuckDb => Box::new(adapters::duckdb::DuckDbConnector::open(config)?),
-    };
-    Ok(conn)
+    config.driver.adapter.connect(config, password, policy)
 }
 
 /// Run `execute_script` with the configured query timeout: when it elapses,
@@ -837,12 +629,15 @@ pub fn execute_with_timeout(
 /// modes) remains in force; this guard additionally keeps session settings
 /// that could lift it (`SET`, `BEGIN`, …) from being sent at all.
 pub fn check_read_only(driver: Driver, statement: &str) -> ConnectorResult<()> {
-    let kw = leading_keyword_in(statement, driver.dialect());
+    // The rules belong to how the engine reads SQL, so engines that share a
+    // dialect share them.
+    let dialect = driver.dialect();
+    let kw = leading_keyword_in(statement, dialect);
     let allowed = matches!(
         kw.as_str(),
         "select" | "with" | "values" | "table" | "show" | "explain" | "describe" | "desc"
-    ) || (kw == "pragma" && driver == Driver::Sqlite)
-        || (kw == "from" && driver == Driver::DuckDb);
+    ) || (kw == "pragma" && dialect == Dialect::Sqlite)
+        || (kw == "from" && dialect == Dialect::DuckDb);
     if !allowed {
         return Err(ConnectorError::ReadOnly(format!(
             "this connection is read-only: {} statements are not allowed",
@@ -853,7 +648,7 @@ pub fn check_read_only(driver: Driver, statement: &str) -> ConnectorResult<()> {
             }
         )));
     }
-    if matches!(driver, Driver::MySql | Driver::MariaDb) {
+    if dialect == Dialect::MySql {
         // OUTFILE or DUMPFILE anywhere in the text, whatever comments, quotes
         // or spaces surround it: where it is code depends on the server
         // (`/*!…*/` and MariaDB's `/*M!…*/` run; NO_BACKSLASH_ESCAPES and
@@ -867,7 +662,7 @@ pub fn check_read_only(driver: Driver, statement: &str) -> ConnectorResult<()> {
             ));
         }
     }
-    if driver == Driver::Postgres
+    if dialect == Dialect::Postgres
         && let Some(name) = postgres_outside_effect(statement)
     {
         return Err(ConnectorError::ReadOnly(format!(
@@ -875,7 +670,7 @@ pub fn check_read_only(driver: Driver, statement: &str) -> ConnectorResult<()> {
              not allowed"
         )));
     }
-    if driver == Driver::DuckDb {
+    if dialect == Dialect::DuckDb {
         hds_file_engine::analytics::check_statement_allowed(statement)?;
     }
     Ok(())
@@ -894,6 +689,12 @@ pub fn check_read_only(driver: Driver, statement: &str) -> ConnectorResult<()> {
 /// data-changing keyword it holds, and `EXPLAIN ANALYZE`, which runs its
 /// statement, by the statement it explains.
 pub fn destructive_kinds(sql: &str) -> Vec<String> {
+    destructive_kinds_for(sql, None)
+}
+
+/// [`destructive_kinds`] for text that `driver` will run: its own reading
+/// is added to the common ones when it is not one of them.
+pub fn destructive_kinds_for(sql: &str, driver: Option<Driver>) -> Vec<String> {
     use hds_file_engine::sql_text::words_in;
     const DESTRUCTIVE: &[&str] = &[
         "delete", "drop", "truncate", "alter", "update", "rename", "grant", "revoke", "merge",
@@ -901,12 +702,10 @@ pub fn destructive_kinds(sql: &str) -> Vec<String> {
     ];
     const CHANGES: &[&str] = &["delete", "update", "merge"];
     let mut kinds: Vec<String> = Vec::new();
-    for dialect in [
-        Dialect::DuckDb,
-        Dialect::Postgres,
-        Dialect::MySql,
-        Dialect::Sqlite,
-    ] {
+    let own = driver
+        .map(Driver::dialect)
+        .filter(|d| !Dialect::COMMON.contains(d));
+    for dialect in Dialect::COMMON.into_iter().chain(own) {
         for stmt in split_statements_in(sql, dialect) {
             let words = words_in(&stmt, dialect);
             let mut first = leading_keyword_in(&stmt, dialect);
@@ -1159,14 +958,14 @@ pub(crate) fn check_export(c: &mut dyn Connector, database: Option<&str>, table:
 
     // Streamed values are whole: long text and binary values are not
     // shortened as they are for display (HDS-058).
-    let (long, blob) = match c.driver() {
-        Driver::Sqlite => (
+    let (long, blob) = match c.driver().dialect() {
+        Dialect::Sqlite => (
             "replace(hex(zeroblob(2500)), '00', 'xx')",
             "x'abababababababababababababababababababababababababababababababababababababababab'",
         ),
-        Driver::Postgres => ("repeat('x', 5000)", "decode(repeat('ab', 40), 'hex')"),
-        Driver::MySql | Driver::MariaDb => ("REPEAT('x', 5000)", "UNHEX(REPEAT('AB', 40))"),
-        Driver::DuckDb => ("repeat('x', 5000)", "unhex(repeat('ab', 40))"),
+        Dialect::Postgres => ("repeat('x', 5000)", "decode(repeat('ab', 40), 'hex')"),
+        Dialect::MySql => ("REPEAT('x', 5000)", "UNHEX(REPEAT('AB', 40))"),
+        Dialect::DuckDb => ("repeat('x', 5000)", "unhex(repeat('ab', 40))"),
     };
     struct Keep(Vec<Vec<Option<String>>>);
     impl RowSink for Keep {

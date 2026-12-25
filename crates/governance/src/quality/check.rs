@@ -4,8 +4,9 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 use chrono::{DateTime, Local, TimeZone, Utc};
-use hds_connectors::{ColumnMeta, Connector, ConnectorResult, Driver, ObjectPath, RowSink};
-use hds_file_engine::sql_refs::{SqlDialect, check_read_query};
+use hds_connectors::{ColumnMeta, Connector, ConnectorResult, ObjectPath, RowSink};
+use hds_file_engine::sql_refs::check_read_query;
+use hds_file_engine::sql_traits::SqlTraits;
 use hds_warehouse::Warehouse;
 use regex::{Regex, RegexBuilder};
 use rusqlite::Connection;
@@ -19,7 +20,7 @@ use crate::quality::store;
 /// A database a check can read: one warehouse, or one database of an open
 /// connection.
 pub trait QualitySource {
-    fn dialect(&self) -> SqlDialect;
+    fn sql(&self) -> SqlTraits;
     /// Runs one query that reads; every row goes to `row`. Returns the
     /// column names.
     fn read(
@@ -60,8 +61,8 @@ pub struct WarehouseSource<'a> {
 }
 
 impl QualitySource for WarehouseSource<'_> {
-    fn dialect(&self) -> SqlDialect {
-        SqlDialect::Duckdb
+    fn sql(&self) -> SqlTraits {
+        SqlTraits::DUCKDB
     }
 
     fn read(
@@ -103,15 +104,6 @@ pub struct ConnectionSource<'a> {
     pub database: String,
 }
 
-pub fn dialect_of(driver: Driver) -> SqlDialect {
-    match driver {
-        Driver::Postgres => SqlDialect::Postgres,
-        Driver::MySql | Driver::MariaDb => SqlDialect::Mysql,
-        Driver::Sqlite => SqlDialect::Sqlite,
-        Driver::DuckDb => SqlDialect::Duckdb,
-    }
-}
-
 struct Sink<'a> {
     names: Vec<String>,
     row: &'a mut dyn FnMut(&[Option<String>]),
@@ -130,8 +122,8 @@ impl RowSink for Sink<'_> {
 }
 
 impl QualitySource for ConnectionSource<'_> {
-    fn dialect(&self) -> SqlDialect {
-        dialect_of(self.conn.driver())
+    fn sql(&self) -> SqlTraits {
+        self.conn.driver().sql()
     }
 
     fn read(
@@ -486,12 +478,12 @@ fn find(
         });
     }
     let src = sources.source(loc)?;
-    let d = src.dialect();
+    let d = src.sql();
     if let Check::CustomSql { sql } = check {
         // Checked again with the database's own dialect before it runs.
-        check_read_query(sql, d)?;
+        check_read_query(sql, d.parser)?;
     }
-    match plan(check, loc, d)? {
+    match plan(check, loc, &d)? {
         Plan::Counts { sql, sample: s } => {
             let row = first_row(src, &sql)?;
             let checked = parse_count(row.first())?;
@@ -694,10 +686,7 @@ fn find(
             let there_src = sources
                 .source(&other)
                 .map_err(|e| format!("{}: {e}", other.table()))?;
-            let other_sql = format!(
-                "SELECT COUNT(*) FROM {}",
-                other.table_sql(there_src.dialect())
-            );
+            let other_sql = format!("SELECT COUNT(*) FROM {}", other.table_sql(&there_src.sql()));
             let there = parse_count(first_row(there_src, &other_sql)?.first())?.unwrap_or(0);
             #[allow(clippy::cast_precision_loss)]
             let diff = if there == 0 {

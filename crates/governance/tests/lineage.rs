@@ -11,7 +11,7 @@ use hds_connectors::{ConnectionConfig, Driver, Password};
 use hds_core::network::{NetworkPolicy, NetworkSettings};
 use hds_governance::catalog::{CatalogFiles, Inventory, harvest, keys};
 use hds_governance::lineage::{
-    ConnInfo, Direction, Engine, Evidence, LineageGraph, LineageInputs, around, build, observed,
+    ConnInfo, Direction, Evidence, LineageGraph, LineageInputs, around, build, observed,
     warehouse_facts,
 };
 use hds_project::Project;
@@ -196,7 +196,7 @@ fn fixture() -> Fixture {
         "c1".to_string(),
         ConnInfo {
             name: "Shop".into(),
-            engine: Engine::Sqlite,
+            driver: Driver::Sqlite,
             default_database: "main".into(),
         },
     )]);

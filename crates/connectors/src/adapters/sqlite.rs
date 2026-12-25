@@ -4,6 +4,7 @@
 //! empty database. Read-only connections open the file read-only and set
 //! `query_only`.
 
+use crate::registry::Adapter;
 use crate::util::{bytes_cell, bytes_exact, cell};
 use crate::{
     CancelHandle, ColumnInfo, ColumnMeta, ConnectionConfig, Connector, ConnectorError,
@@ -17,6 +18,20 @@ use rusqlite::{Connection, InterruptHandle, OpenFlags};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// Opens SQLite files.
+pub(crate) struct SqliteAdapter;
+
+impl Adapter for SqliteAdapter {
+    fn connect(
+        &self,
+        config: &ConnectionConfig,
+        _password: &crate::Password,
+        _policy: &hds_core::NetworkPolicy,
+    ) -> ConnectorResult<Box<dyn Connector>> {
+        Ok(Box::new(SqliteConnector::open(config)?))
+    }
+}
 
 pub(crate) struct SqliteConnector {
     conn: Connection,

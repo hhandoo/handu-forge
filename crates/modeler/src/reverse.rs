@@ -1,7 +1,8 @@
 //! Reverse engineering: a model from a live database's tables and keys.
 
 use hds_connectors::{
-    Connector, ConnectorResult, ConstraintKind, ObjectKind, ObjectPath, TableDetails,
+    Connector, ConnectorError, ConnectorResult, ConstraintKind, ObjectKind, ObjectPath,
+    TableDetails,
 };
 
 use crate::layout::auto_layout;
@@ -16,7 +17,9 @@ pub const MAX_TABLES: usize = 500;
 
 pub struct ReverseResult {
     pub model: DataModel,
-    /// Tables that were skipped because [`MAX_TABLES`] was reached.
+    /// Tables that were skipped because [`MAX_TABLES`] was reached. Pass it
+    /// on when the result is compared
+    /// ([`crate::DiffOptions::live_tables_not_read`]).
     pub truncated: usize,
     /// Foreign keys whose referenced table was not imported.
     pub unresolved_foreign_keys: Vec<String>,
@@ -32,6 +35,13 @@ pub fn reverse_engineer(
     model_id: &str,
     model_name: &str,
 ) -> ConnectorResult<ReverseResult> {
+    let driver = conn.driver();
+    let dialect = Dialect::from_driver(driver).ok_or_else(|| {
+        ConnectorError::Unsupported(format!(
+            "the data modeler does not support {}",
+            driver.label()
+        ))
+    })?;
     let mut names: Vec<String> = conn
         .list_objects(database, schema)?
         .into_iter()
@@ -51,7 +61,8 @@ pub fn reverse_engineer(
         };
         described.push((name, conn.describe(&path)?));
     }
-    let dialect = Dialect::from_driver(conn.driver());
+    // Engines without schemas have no name to keep.
+    let schema = schema.filter(|_| conn.capabilities().schemas);
     let (model, unresolved) = build_model(model_id, model_name, dialect, schema, &described);
     Ok(ReverseResult {
         model,
@@ -60,7 +71,8 @@ pub fn reverse_engineer(
     })
 }
 
-/// The pure part of [`reverse_engineer`], separated for testing.
+/// The pure part of [`reverse_engineer`], separated for testing. `schema` is
+/// `None` for engines without schemas.
 pub fn build_model(
     model_id: &str,
     model_name: &str,
@@ -70,7 +82,6 @@ pub fn build_model(
 ) -> (DataModel, Vec<String>) {
     let mut model = DataModel::new(model_id, model_name, dialect);
     model.description = "Imported from the database".into();
-    let keep_schema = dialect != Dialect::Sqlite;
     for (ti, (name, details)) in tables.iter().enumerate() {
         let entity_id = format!("e{}", ti + 1);
         let pk_cols: Vec<&str> = details
@@ -118,11 +129,7 @@ pub fn build_model(
         model.entities.push(Entity {
             id: entity_id,
             name: name.clone(),
-            schema: if keep_schema {
-                schema.map(str::to_string)
-            } else {
-                None
-            },
+            schema: schema.map(str::to_string),
             role: EntityRole::Table,
             description: String::new(),
             columns,
