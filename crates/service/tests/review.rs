@@ -407,3 +407,150 @@ fn destinations_through_folder_links_need_approval() {
     }
     h.close();
 }
+
+/// Pipelines as 0.2.1 reviewed them: `(connection, SQL)` for SQL activities
+/// (the connection's id names its database; empty is Local DuckDB).
+const CORPUS: [(&str, &str); 18] = [
+    ("postgres", "SELECT data->>'name' FROM events"),
+    (
+        "postgres",
+        "SELECT * FROM orders WHERE note ~ 'x'; SHOW server_version",
+    ),
+    (
+        "postgres",
+        "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d",
+    ),
+    ("postgres", "SELECT E'\\''; DROP TABLE t; --'"),
+    ("postgres", "SELECT pg_advisory_lock(1)"),
+    ("postgres", "TABLE orders"),
+    ("mysql", "SELECT `id` FROM `shop`.`orders`"),
+    ("mysql", "SELECT 1 --1; DELETE FROM t"),
+    ("mysql", "/*!40101 SET NAMES utf8 */"),
+    ("mysql", "SELECT 'outfile'"),
+    ("mariadb", "INSERT INTO t VALUES (1)"),
+    ("mariadb", "SHOW TABLES"),
+    ("sqlite", "PRAGMA table_info(orders)"),
+    ("sqlite", "PRAGMA user_version = 7"),
+    ("sqlite", "SELECT [a'] ; DROP TABLE t; --']"),
+    ("duckdb", "FROM orders SELECT count(*)"),
+    ("duckdb", "EXPLAIN ANALYZE UPDATE t SET a = 1"),
+    ("", "SELECT 1"),
+];
+
+fn corpus_pipeline() -> hds_runtime::Pipeline {
+    let mut p = hds_runtime::Pipeline::new("corpus", "Corpus");
+    for (i, (conn, text)) in CORPUS.iter().enumerate() {
+        let mut a = sql(conn, text);
+        a.id = format!("s{i}");
+        p.activities.push(a);
+    }
+    for (i, (conn, dest)) in [
+        ("postgres", "/p/out/x.csv"),
+        ("mysql", "/elsewhere/x.csv"),
+        ("", "/p/out/y.csv"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut a = copy(conn, "SELECT * FROM orders", Path::new(dest));
+        a.id = format!("c{i}");
+        p.activities.push(a);
+    }
+    p
+}
+
+/// What the corpus needed approval for in 0.2.1, with the fingerprint an
+/// approval records. Approvals and schedules of existing installations stay
+/// valid only while this does not change.
+const REVIEWED_BY_0_2_1: [(&str, &str, &str); 15] = [
+    (
+        "s2",
+        "changes the database (DELETE)",
+        "ea33201232e386d2d432e076950a6396121bc334d090e91dd2f52c27aaac16ea",
+    ),
+    (
+        "s3",
+        "changes the database (DROP, SQL)",
+        "3acae5c52afa8d15499ee82560c9508759f3db3306cbd9a312199826a79d0e59",
+    ),
+    (
+        "s4",
+        "changes the database (SELECT)",
+        "97df83cf80559a3f1a3df1d518a6054dd22abce95db4e752863110883b24d6bf",
+    ),
+    (
+        "s7",
+        "changes the database (DELETE)",
+        "402fd364fddf55988db933f6ca426f562cfbd0a32580b813f4a9e1eac6391d31",
+    ),
+    (
+        "s8",
+        "changes the database (SQL)",
+        "84f6aa233e213cbc4446354d2209488e0447fff09c0861cbe57cee7003dc3def",
+    ),
+    (
+        "s9",
+        "changes the database (SELECT)",
+        "8ebd32aeb22bde47119ce56bfec3437ac523bc922cee216cd0adfbf3bb4756de",
+    ),
+    (
+        "s10",
+        "changes the database (INSERT)",
+        "cb402a835a44186ebde802e1d983ab98d44659a5b79a5ce0c123f4cc28a42f24",
+    ),
+    (
+        "s12",
+        "changes the database (PRAGMA)",
+        "56d297b4e25f141978a37c64c716bccb3316721741e872f73c49cd54c72586f4",
+    ),
+    (
+        "s13",
+        "changes the database (PRAGMA)",
+        "2e7a0d9eb60a07b0e9e9d3b7ff570758f33735e990515a4ab880a6057a6c89d1",
+    ),
+    (
+        "s14",
+        "changes the database (DROP)",
+        "9e1b88cdd811952e14fbba7d946e4f50c57974ad2b8842638db77cf09e262c86",
+    ),
+    (
+        "s15",
+        "changes the database (FROM)",
+        "8217bb70d3631ed09c7e30f2a07f9adc29fe8830bf561013c6e08523ecf34e4b",
+    ),
+    (
+        "s16",
+        "changes the database (UPDATE)",
+        "cb38477d82619b39385bff3b1cc36b433a82e22a1794d85dfe304d85676c2853",
+    ),
+    (
+        "s17",
+        "runs SQL on Local DuckDB, which can read and write your files",
+        "292b5fe06f93789674949bbe18147a7ef58667dd172269194d040513f497f12a",
+    ),
+    (
+        "c1",
+        "writes /elsewhere/x.csv, outside the project folder",
+        "c442c0185405b342e07adb4609bca9dcfc6120acc37f2c05a54f2de87b9d5f48",
+    ),
+    (
+        "c2",
+        "runs SQL on Local DuckDB, which can read and write your files",
+        "0de27fd876e8794b55b503107f0e5d2212418758a2ad3e55052b4678581b83c0",
+    ),
+];
+
+#[test]
+fn the_review_of_0_2_1_pipelines_is_unchanged() {
+    let load = |_: &str| Err("missing".to_string());
+    let items = review::review(&corpus_pipeline(), Some(Path::new("/p")), &load);
+    let got: Vec<_> = items
+        .iter()
+        .map(|i| (i.activity_id.as_str(), i.describe(), i.fingerprint.as_str()))
+        .collect();
+    let want: Vec<_> = REVIEWED_BY_0_2_1
+        .iter()
+        .map(|(id, needs, print)| (*id, needs.to_string(), *print))
+        .collect();
+    assert_eq!(got, want);
+}
