@@ -782,6 +782,14 @@ fn a_scheduled_notebook_holds_the_environment_of_its_project() {
     let f = Fixture::new(py.clone());
     let envs = hds_service::python_setup::env_store(&f.setup.paths, Default::default());
     envs.create("etl-sales", &py, true).expect("environment");
+    // A real environment can be described for the project.
+    let info = envs.list().expect("list").remove(0);
+    let packages = envs.packages("etl-sales").expect("packages");
+    let own = hds_service::ProjectEnvironment::describe(&info, &packages).expect("describe");
+    let version = &info.python.as_ref().expect("python").version;
+    assert!(own.inherit && own.allows_python(version), "{own:?}");
+    assert!(own.to_install().is_empty(), "{own:?}");
+
     let host = scheduled(&f, Some(&py));
     let started = f.project.join("started");
     let mut nb = notebook(

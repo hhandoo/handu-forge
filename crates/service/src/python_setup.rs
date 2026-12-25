@@ -13,13 +13,15 @@
 //!   asks for is checked, and it cannot name an address, a path or an
 //!   option of pip.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use hds_core::{AppPaths, fs_guard};
-use hds_kernel::env::{normalise_requirements, validate_name};
-use hds_kernel::{EnvInfo, EnvStore, Package, Protected, python, runtime_copy};
+use hds_kernel::env::{normalise_requirements, validate_name, validate_new_name};
+use hds_kernel::{
+    EnvInfo, EnvStore, Integrity, Package, Protected, integrity, python, runtime_copy,
+};
 use hds_metadata::AppStore;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -63,9 +65,9 @@ pub struct BasePython {
 }
 
 /// The interpreter that runs notebooks without an environment: the one the
-/// person chose, then the one that came with the app `exe`, then a private
-/// copy of one, then `HDS_PYTHON`. It is not run here, so it may still turn
-/// out not to work.
+/// person chose, then the one that came with the app `exe`, then the newest
+/// private copy of one, then `HDS_PYTHON`. It is not run here, so it may
+/// still turn out not to work.
 pub fn base_python(store: &AppStore, exe: Option<&Path>, paths: &AppPaths) -> Option<BasePython> {
     let chosen = store.get_pref::<String>(PREF_PYTHON).ok().flatten();
     first_of(
@@ -84,17 +86,26 @@ fn first_of(
 ) -> Option<BasePython> {
     let found = |path, source| BasePython { path, source };
     let named = |p: &PathBuf| !p.as_os_str().is_empty();
-    // An AppImage's own Python has another path at each start: one chosen
-    // there means the bundled Python, wherever that is now.
-    let gone = |p: &PathBuf| runtime_copy::is_temporary(p) && !p.is_file();
-    chosen
-        .filter(|p| named(p) && !gone(p))
-        .map(|p| found(p, PythonSource::Configured))
-        .or_else(|| {
-            exe.and_then(python::bundled_candidate)
-                .map(|p| found(p, PythonSource::Bundled))
-        })
+    let bundled = exe.and_then(python::bundled_candidate);
+    // An AppImage's own Python is there only while the app runs, and has
+    // another path at each start: one chosen there means the bundled
+    // Python, wherever that is now. The background runtime outlives the
+    // app, so it takes the lasting copy first.
+    let (passing, lasting): (Option<_>, Option<_>) = match chosen.filter(named) {
+        Some(p) if runtime_copy::is_temporary(&p) => (Some(p).filter(|p| p.is_file()), None),
+        other => (None, other),
+    };
+    let (now, later) = match bundled {
+        Some(_) => (passing, None),
+        None => (None, passing),
+    };
+    let configured = |p| found(p, PythonSource::Configured);
+    lasting
+        .or(now)
+        .map(configured)
+        .or_else(|| bundled.map(|p| found(p, PythonSource::Bundled)))
         .or_else(|| private_copy(copies).map(|p| found(p, PythonSource::Copy)))
+        .or_else(|| later.map(configured))
         .or_else(|| {
             development
                 .filter(named)
@@ -102,14 +113,11 @@ fn first_of(
         })
 }
 
-/// The interpreter of the newest undamaged copy below `copies`. Checking a
-/// copy looks at all its files, so the answer is kept while it is there.
+/// The interpreter of the newest copy below `copies` that kernels run on.
+/// Checking a copy looks at all its files, so a good answer is kept.
 fn private_copy(copies: &Path) -> Option<PathBuf> {
-    static FOUND: Mutex<BTreeMap<PathBuf, PathBuf>> = Mutex::new(BTreeMap::new());
-    let mut known = FOUND.lock();
-    if let Some(python) = known.get(copies).filter(|p| p.is_file()) {
-        return Some(python.clone());
-    }
+    static GOOD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    let mut good = GOOD.lock();
     let mut dirs: Vec<_> = std::fs::read_dir(copies)
         .ok()?
         .flatten()
@@ -121,16 +129,27 @@ fn private_copy(copies: &Path) -> Option<PathBuf> {
         .map(|e| (e.metadata().and_then(|m| m.modified()).ok(), e.path()))
         .collect();
     dirs.sort();
-    let python = dirs.iter().rev().find_map(|(_, dir)| {
-        let copy = runtime_copy::existing(dir, copies).filter(|c| c == dir);
-        if copy.is_none() {
-            tracing::warn!("a private copy of Python is damaged and is not used");
+    dirs.into_iter().rev().find_map(|(_, dir)| {
+        let python = python::interpreter_in(&dir);
+        if !python.is_file() {
+            return None;
         }
-        copy.map(|c| python::interpreter_in(&c))
-            .filter(|p| p.is_file())
-    })?;
-    known.insert(copies.to_path_buf(), python.clone());
-    Some(python)
+        if !good.contains(&dir) {
+            // As strict as the start of a kernel: byte code that a terminal
+            // left there does no harm.
+            let usable = match integrity::quick(&dir) {
+                Integrity::Ok { .. } => true,
+                Integrity::Changed(damage) => !damage.blocks_kernels(),
+                Integrity::NotBundled | Integrity::NoManifest => false,
+            };
+            if !usable {
+                tracing::warn!("a private copy of Python is damaged and is not used");
+                return None;
+            }
+            good.insert(dir);
+        }
+        Some(python)
+    })
 }
 
 /// The person's environments. No operation touches `protected`.
@@ -310,7 +329,10 @@ fn checked(requirements: &[String]) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for r in requirements {
         // One at a time, so that no entry continues in the next one.
-        let line = normalise_requirements(r).map_err(|e| format!("{r:?}: {e}"))?;
+        let line = normalise_requirements(r).map_err(|e| {
+            let start: String = r.chars().take(80).collect();
+            format!("{start:?}: {e}")
+        })?;
         out.extend(line.lines().map(str::to_string));
     }
     Ok(out)
@@ -433,6 +455,8 @@ impl ProjectEnvironment {
     /// name. Returns the file.
     pub fn write(self, project: &Path) -> Result<PathBuf, String> {
         let env = self.check()?;
+        // Everyone who shares the project must be able to have the file.
+        validate_new_name(&env.name).map_err(|e| e.to_string())?;
         let path = Self::file(project, &env.name)?;
         fs_guard::create_dir_all_within(project, &Self::folder(project))
             .and_then(|()| fs_guard::check_within(project, &path))
@@ -445,6 +469,8 @@ impl ProjectEnvironment {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::time::Duration;
 
     fn strings(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
@@ -500,8 +526,14 @@ mod tests {
 
         // One chosen inside an AppImage counts while that is open.
         let inside = mount.join("bin/python3").display().to_string();
-        let open = pick(Some(&inside), None).expect("found");
+        let open = pick(Some(&inside), Some(&exe)).expect("found");
         assert_eq!(open.0, PythonSource::Configured);
+        // A scheduled run would lose it when the app closes: it uses the
+        // copy, and this one only while there is none.
+        assert_eq!(pick(Some(&inside), None), copied);
+        let none = dir.path().join("none");
+        let only = first_of(Some(PathBuf::from(&inside)), None, &none, None);
+        assert_eq!(only.map(|b| b.source), Some(PythonSource::Configured));
         std::fs::remove_dir_all(&mount).expect("closed");
         assert_eq!(pick(Some(&inside), None), copied);
     }
@@ -515,7 +547,7 @@ mod tests {
             let from = dir.path().join(text);
             runtime(&from, text);
             let copy = runtime_copy::ensure(&from, &copies, &mut Default::default()).expect("copy");
-            let at = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+            let at = std::time::SystemTime::now() - Duration::from_secs(age);
             let folder = std::fs::File::open(&copy).expect("folder");
             folder.set_modified(at).expect("time");
             copy
@@ -523,10 +555,37 @@ mod tests {
         let (old, new) = (make("old", 60), make("new", 0));
         std::fs::create_dir_all(copies.join(".x.part/bin")).expect("part");
         assert_eq!(private_copy(&copies), Some(new.join("bin/python3")));
+        // A newer version of the app makes another copy.
+        std::fs::File::open(&new)
+            .and_then(|f| f.set_modified(std::time::SystemTime::now() - Duration::from_secs(30)))
+            .expect("time");
+        let newer = make("newer", 0);
+        assert_eq!(private_copy(&copies), Some(newer.join("bin/python3")));
+        std::fs::remove_file(newer.join("bin/python3")).expect("damage");
         // Removed, and the older one takes its place.
         std::fs::remove_file(new.join("bin/python3")).expect("damage");
         assert_eq!(private_copy(&copies), Some(old.join("bin/python3")));
         std::fs::remove_file(old.join("bin/python3")).expect("damage");
+        assert_eq!(private_copy(&copies), None);
+    }
+
+    /// Python in a terminal leaves its byte code beside the modules. Kernels
+    /// run all the same, so scheduled notebooks must too.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_with_harmless_added_files_is_used() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let copies = dir.path().join("copies");
+        let from = dir.path().join("from");
+        runtime(&from, "python");
+        let copy = runtime_copy::ensure(&from, &copies, &mut Default::default()).expect("copy");
+        std::fs::create_dir_all(copy.join("lib/__pycache__")).expect("dir");
+        std::fs::write(copy.join("lib/__pycache__/a.pyc"), "x").expect("byte code");
+        assert_eq!(private_copy(&copies), Some(copy.join("bin/python3")));
+        // Code that runs at every start is damage.
+        let copies = dir.path().join("others");
+        let copy = runtime_copy::ensure(&from, &copies, &mut Default::default()).expect("copy");
+        std::fs::write(copy.join("x.pth"), "import x").expect("added");
         assert_eq!(private_copy(&copies), None);
     }
 
@@ -617,6 +676,12 @@ mod tests {
         assert!(!elsewhere.is_locked_here());
         assert_eq!(elsewhere.to_install(), env.requirements);
         elsewhere.write(project).expect("in its place");
+        // Windows could not check out a project with this file.
+        let device = ProjectEnvironment {
+            name: "aux".into(),
+            ..env.clone()
+        };
+        device.write(project).expect_err("a name Windows reserves");
         let left = std::fs::read_dir(project.join("python/environments")).expect("dir");
         assert_eq!(left.count(), 1);
     }
@@ -710,6 +775,11 @@ mod tests {
         ] {
             read(bad.clone()).expect_err("refused");
         }
+        // A message does not repeat a whole file.
+        let long = format!("x/{}", "x".repeat(100_000));
+        let e = read(serde_json::json!({"schema": 1, "name": "etl", "requirements": [long]}))
+            .expect_err("a path");
+        assert!(e.len() < 500, "{} characters", e.len());
         // An entry does not reach into the next one, and what is not known
         // has no effect.
         let env = read(serde_json::json!({
