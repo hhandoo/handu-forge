@@ -1,8 +1,10 @@
 /// SQL editing support: a dialect-aware tokenizer, statement ranges, the
 /// data-change check, a layout-only formatter, catalog-driven completion, function signature
 /// help and a
-/// [TextEditingController] that renders syntax highlighting.
+/// [CodeController] that renders syntax highlighting.
 library;
+
+import 'package:code_editor/code_editor.dart' show CodeController;
 
 export 'src/classify.dart';
 export 'src/completion.dart';

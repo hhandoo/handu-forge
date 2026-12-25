@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:code_editor/code_editor.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -193,14 +194,7 @@ class SqlCodeEditorState extends State<SqlCodeEditor> {
   }
 
   /// The text field's render object, once laid out.
-  RenderEditable? get _editable {
-    final state = _fieldKey.currentState;
-    if (state is! TextSelectionGestureDetectorBuilderDelegate) {
-      return null;
-    }
-    final editable = (state as TextSelectionGestureDetectorBuilderDelegate).editableTextKey.currentState?.renderEditable;
-    return editable != null && editable.attached && editable.hasSize ? editable : null;
-  }
+  RenderEditable? get _editable => renderEditableOf(_fieldKey);
 
   /// Places the list of [_completion] at the caret, inside the editor: below
   /// its line, or above it when only there is room. Where neither side is
@@ -373,112 +367,14 @@ class SqlCodeEditorState extends State<SqlCodeEditor> {
           ),
       ],
     );
-    final lines = '\n'.allMatches(widget.tab.editor.text).length + 1;
-    final gutterWidth = 20.0 + 8.0 * '$lines'.length.clamp(2, 6);
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        ExcludeSemantics(
-          child: Container(
-            width: gutterWidth,
-            decoration: BoxDecoration(
-              color: c.panelAlt,
-              border: Border(right: BorderSide(color: c.border)),
-            ),
-            child: ClipRect(
-              child: CustomPaint(
-                key: const ValueKey<String>('sql-gutter'),
-                painter: _GutterPainter(
-                  editable: () => _editable,
-                  stack: () => _stackKey.currentContext?.findRenderObject() as RenderBox?,
-                  controller: widget.tab.editor,
-                  repaint: Listenable.merge(<Listenable>[_editorScroll, widget.tab.editor]),
-                  style: style.copyWith(fontSize: HdsType.small, color: c.textSubtle),
-                  activeColor: c.text,
-                ),
-              ),
-            ),
-          ),
-        ),
+        CodeGutter(controller: widget.tab.editor, fieldKey: _fieldKey, focusNode: _focus, scrollController: _editorScroll, groupId: this),
         Expanded(child: editor),
       ],
     );
   }
-}
-
-/// Paints line numbers beside the editor, at the y of each line's first
-/// character as the editor laid it out, so wrapped lines stay aligned.
-/// Only visible lines are measured (found by binary search), so long
-/// scripts cost the same as short ones.
-class _GutterPainter extends CustomPainter {
-  _GutterPainter({
-    required this.editable,
-    required this.stack,
-    required this.controller,
-    required super.repaint,
-    required this.style,
-    required this.activeColor,
-  });
-
-  final RenderEditable? Function() editable;
-
-  /// The editor's stack: it shares its top edge with the gutter.
-  final RenderBox? Function() stack;
-  final TextEditingController controller;
-  final TextStyle style;
-  final Color activeColor;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final r = editable();
-    final top = stack();
-    if (r == null || top == null || !top.attached) {
-      return;
-    }
-    final text = controller.text;
-    final starts = <int>[0];
-    for (var i = 0; i < text.length; i++) {
-      if (text.codeUnitAt(i) == 0x0A) {
-        starts.add(i + 1);
-      }
-    }
-    final caret = controller.selection.isValid ? controller.selection.extentOffset : -1;
-    // The editable sits inside the field's content padding.
-    final dy = r.localToGlobal(Offset.zero, ancestor: top).dy;
-    double yOf(int line) => r.getLocalRectForCaret(TextPosition(offset: starts[line])).top;
-    // First line whose top is at or below the view's top, minus one.
-    var lo = 0;
-    var hi = starts.length - 1;
-    while (lo < hi) {
-      final mid = (lo + hi) ~/ 2;
-      if (yOf(mid) < -40 - dy) {
-        lo = mid + 1;
-      } else {
-        hi = mid;
-      }
-    }
-    for (var line = lo; line < starts.length; line++) {
-      final rect = r.getLocalRectForCaret(TextPosition(offset: starts[line]));
-      final y = rect.top + dy;
-      if (y > size.height) {
-        break;
-      }
-      final next = line + 1 < starts.length ? starts[line + 1] : text.length + 1;
-      final current = caret >= starts[line] && caret < next;
-      final tp = TextPainter(
-        text: TextSpan(
-          text: '${line + 1}',
-          style: current ? style.copyWith(color: activeColor, fontWeight: FontWeight.w600) : style,
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      tp.paint(canvas, Offset(size.width - tp.width - 8, y + (rect.height - tp.height) / 2));
-      tp.dispose();
-    }
-  }
-
-  @override
-  bool shouldRepaint(_GutterPainter old) => old.style != style || old.activeColor != activeColor || old.controller != controller;
 }
 
 /// The surface of what floats over the editor.

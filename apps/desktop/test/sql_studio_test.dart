@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:code_editor/code_editor.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -168,7 +169,7 @@ void main() {
     final scope = await pumpStudio(tester, engine);
     scope.sqlStudio.newTab(sql: 'SELECT 1;\nSELECT 2;\nSELECT 3;');
     await tester.pumpAndSettle();
-    final gutter = find.byKey(const ValueKey<String>('sql-gutter'));
+    final gutter = find.byType(CodeGutter);
     expect(gutter, findsOneWidget);
     // One painted number per line.
     expect(
@@ -179,6 +180,22 @@ void main() {
         ..paragraph(),
     );
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a click on a line number selects the line to run it', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    final scope = await pumpStudio(tester, engine);
+    final tab = scope.sqlStudio.newTab(sql: 'SELECT 1;\nSELECT 2;\nSELECT 3;');
+    await tester.pumpAndSettle();
+    final field = tester.state<EditableTextState>(find.descendant(of: find.byType(SqlCodeEditor), matching: find.byType(EditableText)));
+    final line = field.renderEditable.getLocalRectForCaret(const TextPosition(offset: 10));
+    final y = field.renderEditable.localToGlobal(line.center).dy;
+    await tester.tapAt(Offset(tester.getCenter(find.byType(CodeGutter)).dx, y), kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    expect(tab.editor.selection.textInside(tab.editor.text), 'SELECT 2;\n');
+    expect(field.widget.focusNode.hasFocus, isTrue);
+    await ctrl(tester, LogicalKeyboardKey.enter);
+    expect(sqlCalls(engine), <String>['sql:SELECT 2']);
   });
 
   testWidgets('a selection runs only the selected statements', (WidgetTester tester) async {

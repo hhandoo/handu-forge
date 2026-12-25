@@ -19,6 +19,8 @@ dependencies:
     path: rust_builder
   design_system:
     path: ../../packages/design_system
+  code_editor:
+    path: ../../packages/code_editor
   data_grid:
     path: ../../packages/data_grid
   sql_editor:
