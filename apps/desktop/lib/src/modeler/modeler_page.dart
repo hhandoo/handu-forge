@@ -55,8 +55,8 @@ class _ModelerPageState extends State<ModelerPage> {
               title: 'Data models are kept in a project',
               message: 'Create or open a project to design tables and relationships, generate DDL, or import a database schema.',
               actions: <Widget>[
-                FilledButton(onPressed: a.newProject, child: const Text('New Project')),
-                OutlinedButton(onPressed: a.openProject, child: const Text('Open Project')),
+                FilledButton(onPressed: a.newProject, child: const Text('New project')),
+                OutlinedButton(onPressed: a.openProject, child: const Text('Open project')),
               ],
             ),
           );
@@ -112,7 +112,7 @@ class _ModelList extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          PanelHeader(title: 'Data Models', actions: actions),
+          PanelHeader(title: 'Data models', actions: actions),
           if (ctl.loadingList || ctl.busy) const HdsActivityBar(),
           Expanded(
             child: ctl.models.isEmpty
@@ -124,49 +124,18 @@ class _ModelList extends StatelessWidget {
                       FilledButton(
                         key: const ValueKey<String>('new-model'),
                         onPressed: ctl.busy ? null : () => _newModel(context, ctl),
-                        child: const Text('New Model'),
+                        child: const Text('New model'),
                       ),
                       OutlinedButton(
                         onPressed: ctl.busy ? null : () => reverseEngineerFlow(context, ctl),
-                        child: const Text('Import from Database'),
+                        child: const Text('Import from database'),
                       ),
-                      OutlinedButton(onPressed: ctl.busy ? null : () => _importModel(context, ctl), child: const Text('Import File')),
+                      OutlinedButton(onPressed: ctl.busy ? null : () => _importModel(context, ctl), child: const Text('Import file')),
                     ],
                   )
                 : ListView(
-                    children: <Widget>[
-                      for (final m in ctl.models)
-                        ListTile(
-                          key: ValueKey<String>('model-${m.id}'),
-                          leading: Icon(
-                            m.error == null ? Icons.schema_outlined : Icons.error_outline,
-                            color: m.error == null ? null : c.danger,
-                          ),
-                          title: Text(m.name),
-                          subtitle: Text(
-                            m.error ?? '${m.entities} tables · ${m.relationships} relationships · ${describeTime(m.modified)}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          onTap: m.error == null && !ctl.busy ? () => ctl.open(m.id) : null,
-                          trailing: IconButton(
-                            tooltip: 'Delete model',
-                            icon: const Icon(Icons.delete_outline, size: 18),
-                            onPressed: ctl.busy
-                                ? null
-                                : () async {
-                                    final ok = await confirmAction(
-                                      context,
-                                      title: 'Delete "${m.name}"?',
-                                      message: 'The model is removed from the project. A copy is kept in the project history folder.',
-                                    );
-                                    if (ok) {
-                                      await ctl.delete(m.id);
-                                    }
-                                  },
-                          ),
-                        ),
-                    ],
+                    padding: const EdgeInsets.all(HdsSpace.md),
+                    children: <Widget>[for (final m in ctl.models) _ModelRow(controller: ctl, model: m)],
                   ),
           ),
         ],
@@ -174,6 +143,75 @@ class _ModelList extends StatelessWidget {
     );
   }
 }
+
+/// One model of the project: its name over its size, and when it changed.
+class _ModelRow extends StatelessWidget {
+  const _ModelRow({required this.controller, required this.model});
+
+  final ModelerController controller;
+  final ModelSummaryDto model;
+
+  Future<void> _delete(BuildContext context) async {
+    final ok = await confirmAction(
+      context,
+      title: 'Delete "${model.name}"?',
+      message: 'The model is removed from the project. A copy is kept in the project history folder.',
+    );
+    if (ok) {
+      await controller.delete(model.id);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.hds;
+    final m = model;
+    final quiet = context.text.bodySmall?.copyWith(color: c.textMuted);
+    return Row(
+      children: <Widget>[
+        Expanded(
+          child: HdsPressable(
+            key: ValueKey<String>('model-${m.id}'),
+            onPressed: m.error == null && !controller.busy ? () => controller.open(m.id) : null,
+            padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.md),
+            child: Row(
+              children: <Widget>[
+                Icon(
+                  m.error == null ? Icons.schema_outlined : Icons.error_outline,
+                  size: HdsSize.iconMd,
+                  color: m.error == null ? c.textMuted : c.danger,
+                ),
+                const SizedBox(width: HdsSpace.lg),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(m.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      Text(
+                        m.error ?? '${countOf(m.entities, 'table')}, ${countOf(m.relationships, 'relationship')}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: m.error == null ? quiet : quiet?.copyWith(color: c.danger),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: HdsSpace.lg),
+                Text(describeTime(m.modified), style: quiet),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: HdsSpace.xs),
+        ToolbarIconButton(icon: Icons.delete_outline, tooltip: 'Delete model', onPressed: controller.busy ? null : () => _delete(context)),
+      ],
+    );
+  }
+}
+
+/// One command of the editor: a button in the toolbar, or an entry of its
+/// "More" menu where the window is too narrow for the button.
+typedef _Command = ({IconData icon, String label, VoidCallback? run});
 
 class _ModelEditorView extends StatefulWidget {
   const _ModelEditorView({required this.controller});
@@ -254,6 +292,21 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
     } else if (i.entityId != null && m.entity(i.entityId!) != null) {
       _ctl.selectEntity(i.entityId!);
       _transform.value = centreOn(CardMetrics.rect(m.entity(i.entityId!)!), _viewport, _transform.value.getMaxScaleOnAxis());
+    }
+  }
+
+  void _addTable() {
+    final m = _ctl.model;
+    if (m != null) {
+      final centre = _transform.toScene(Offset(_viewport.width / 2, _viewport.height / 2));
+      _ctl.addEntity(freeSpot(m, centre - const Offset(CardMetrics.width / 2, 40)));
+    }
+  }
+
+  Future<void> _autoLayout() async {
+    await _ctl.autoLayout();
+    if (mounted) {
+      _fit();
     }
   }
 
@@ -374,12 +427,22 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
                               child: ModelCanvas(controller: _ctl, transform: _transform, highlight: matches),
                             ),
                             if (m.entities.isEmpty)
-                              const Center(child: IgnorePointer(child: Text('Double-click to add a table, or use + in the toolbar.'))),
-                            Positioned(
-                              right: HdsSpace.lg,
-                              bottom: HdsSpace.lg,
-                              child: ModelMinimap(model: m, transform: _transform, viewport: _viewport),
-                            ),
+                              Center(
+                                child: IgnorePointer(
+                                  child: Text(
+                                    'Double-click to add a table, or use "Add table" in the toolbar.',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(color: c.textMuted),
+                                  ),
+                                ),
+                              ),
+                            // In a small pane it would hide the tables themselves.
+                            if (box.maxWidth >= ModelMinimap.size.width * 2 && box.maxHeight >= ModelMinimap.size.height * 2)
+                              Positioned(
+                                right: HdsSpace.lg,
+                                bottom: HdsSpace.lg,
+                                child: ModelMinimap(model: m, transform: _transform, viewport: _viewport),
+                              ),
                           ],
                         );
                       },
@@ -420,7 +483,9 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
             ),
             Expanded(
               child: _ctl.issues.isEmpty
-                  ? Center(child: Text('No issues', style: context.text.bodySmall))
+                  ? Center(
+                      child: Text('No issues', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
+                    )
                   : ListView(
                       children: <Widget>[for (final i in _ctl.issues) IssueTile(issue: i, onTap: () => _focusIssue(i))],
                     ),
@@ -431,10 +496,23 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
     );
   }
 
-  Widget _toolbar(BuildContext context, ModelDoc m, Set<String> matches) {
+  /// Below this width the less used commands move into the "More" menu, and
+  /// the database's name is left to the inspector.
+  static const double _wideToolbar = 1180;
+
+  /// Below this one only what changes the model stays in the toolbar.
+  static const double _mediumToolbar = 960;
+
+  Widget _toolbar(BuildContext context, ModelDoc m, Set<String> matches) =>
+      LayoutBuilder(builder: (BuildContext context, BoxConstraints box) => _toolbarRow(context, m, matches, box.maxWidth));
+
+  Widget _toolbarRow(BuildContext context, ModelDoc m, Set<String> matches, double width) {
     final c = context.hds;
     final ctl = _ctl;
     final busy = ctl.busy;
+    final empty = m.entities.isEmpty;
+    final wide = width >= _wideToolbar;
+    final narrow = width < _mediumToolbar;
     final status = ctl.saveError != null
         ? 'Not saved'
         : ctl.saving
@@ -445,126 +523,132 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
     final hasSelection = ctl.selectedEntities.isNotEmpty || ctl.selectedRelationship != null;
     final errors = ctl.errorCount;
     final warnings = ctl.warningCount;
+    final issues = errors == 0 && warnings == 0 ? 'No issues' : '${countOf(errors, 'error')}, ${countOf(warnings, 'warning')}';
+    final quiet = context.text.bodySmall?.copyWith(color: c.textMuted);
+
+    final arrange = <_Command>[
+      (icon: Icons.account_tree_outlined, label: 'Auto layout', run: busy || empty ? null : _autoLayout),
+      (icon: Icons.auto_fix_high_outlined, label: 'Suggest relationships', run: busy || m.entities.length < 2 ? null : _suggest),
+    ];
+    final fit = (icon: Icons.fit_screen_outlined, label: 'Fit to screen', run: _fit);
+    final zoom = <_Command>[
+      (icon: Icons.zoom_in, label: 'Zoom in', run: () => _zoom(1.25)),
+      (icon: Icons.zoom_out, label: 'Zoom out', run: () => _zoom(0.8)),
+    ];
+    final database = <_Command>[
+      (icon: Icons.code, label: 'Generate DDL', run: busy || empty ? null : _ddl),
+      (icon: Icons.compare_arrows, label: 'Compare with database', run: busy || empty ? null : () => compareWithDatabaseFlow(context, ctl)),
+    ];
+    final versions = (icon: Icons.history, label: 'Versions', run: busy ? null : () => showVersions(context, ctl));
+    final menu = <_Command>[
+      if (narrow) ...<_Command>[...database, ...arrange, fit],
+      if (!wide) ...<_Command>[...zoom, versions],
+    ];
+    Widget button(_Command a) => ToolbarIconButton(icon: a.icon, tooltip: a.label, onPressed: a.run);
+
     return HdsToolbar(
       children: <Widget>[
-        ToolbarIconButton(icon: Icons.arrow_back, tooltip: 'All models', onPressed: busy ? null : ctl.close),
-        const SizedBox(width: HdsSpace.sm),
-        Flexible(
-          child: Text(m.name, overflow: TextOverflow.ellipsis, style: context.text.titleSmall),
+        // The name takes the room that is left, so the buttons at the right
+        // end stay at the right end.
+        Expanded(
+          child: Row(
+            children: <Widget>[
+              ToolbarIconButton(icon: Icons.arrow_back, tooltip: 'All models', onPressed: busy ? null : ctl.close),
+              const SizedBox(width: HdsSpace.sm),
+              Flexible(
+                child: Text(m.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: context.text.titleSmall),
+              ),
+              if (wide) ...<Widget>[const SizedBox(width: HdsSpace.lg), Text(ModelDoc.dialectLabel(m.dialect), style: quiet)],
+              const SizedBox(width: HdsSpace.lg),
+              Text(
+                status,
+                key: const ValueKey<String>('model-status'),
+                style: ctl.saveError != null ? quiet?.copyWith(color: c.danger) : quiet,
+              ),
+              const ToolbarSeparator(),
+              ToolbarIconButton(icon: Icons.undo, tooltip: 'Undo', onPressed: ctl.canUndo && !busy ? ctl.undo : null),
+              ToolbarIconButton(icon: Icons.redo, tooltip: 'Redo', onPressed: ctl.canRedo && !busy ? ctl.redo : null),
+              const ToolbarSeparator(),
+              ToolbarIconButton(icon: Icons.add_box_outlined, tooltip: 'Add table', onPressed: busy ? null : _addTable),
+              ToolbarIconButton(
+                icon: Icons.share_outlined,
+                tooltip: 'Add relationship',
+                onPressed: busy || empty ? null : _addRelationship,
+              ),
+              ToolbarIconButton(
+                icon: Icons.delete_outline,
+                tooltip: 'Remove selection',
+                onPressed: hasSelection && !busy ? ctl.deleteSelection : null,
+              ),
+              if (!narrow) ...<Widget>[
+                const ToolbarSeparator(),
+                for (final a in arrange) button(a),
+                const ToolbarSeparator(),
+                button(fit),
+                if (wide)
+                  for (final a in zoom) button(a),
+              ],
+            ],
+          ),
         ),
-        const SizedBox(width: HdsSpace.sm),
-        Text(
-          '${ModelDoc.dialectLabel(m.dialect)} · $status',
-          key: const ValueKey<String>('model-status'),
-          style: context.text.bodySmall?.copyWith(color: ctl.saveError != null ? c.danger : c.textMuted),
-        ),
-        const ToolbarSeparator(),
-        ToolbarIconButton(icon: Icons.undo, tooltip: 'Undo', onPressed: ctl.canUndo && !busy ? ctl.undo : null),
-        ToolbarIconButton(icon: Icons.redo, tooltip: 'Redo', onPressed: ctl.canRedo && !busy ? ctl.redo : null),
-        const ToolbarSeparator(),
-        ToolbarIconButton(
-          icon: Icons.add_box_outlined,
-          tooltip: 'Add table',
-          onPressed: busy
-              ? null
-              : () {
-                  final centre = _transform.toScene(Offset(_viewport.width / 2, _viewport.height / 2));
-                  ctl.addEntity(freeSpot(m, centre - const Offset(CardMetrics.width / 2, 40)));
-                },
-        ),
-        ToolbarIconButton(
-          icon: Icons.share_outlined,
-          tooltip: 'Add relationship',
-          onPressed: busy || m.entities.isEmpty ? null : _addRelationship,
-        ),
-        ToolbarIconButton(
-          icon: Icons.delete_outline,
-          tooltip: 'Remove selection',
-          onPressed: hasSelection && !busy ? ctl.deleteSelection : null,
-        ),
-        const ToolbarSeparator(),
-        ToolbarIconButton(
-          icon: Icons.account_tree_outlined,
-          tooltip: 'Auto layout',
-          onPressed: busy || m.entities.isEmpty
-              ? null
-              : () async {
-                  await ctl.autoLayout();
-                  if (mounted) {
-                    _fit();
-                  }
-                },
-        ),
-        ToolbarIconButton(
-          icon: Icons.auto_fix_high_outlined,
-          tooltip: 'Suggest relationships',
-          onPressed: busy || m.entities.length < 2 ? null : _suggest,
-        ),
-        const ToolbarSeparator(),
-        ToolbarIconButton(icon: Icons.fit_screen_outlined, tooltip: 'Fit to screen', onPressed: _fit),
-        ToolbarIconButton(icon: Icons.zoom_in, tooltip: 'Zoom in', onPressed: () => _zoom(1.25)),
-        ToolbarIconButton(icon: Icons.zoom_out, tooltip: 'Zoom out', onPressed: () => _zoom(0.8)),
-        const SizedBox(width: HdsSpace.sm),
+        const SizedBox(width: HdsSpace.md),
         SizedBox(
-          width: 180,
-          height: 26,
+          width: narrow ? 140 : 180,
           child: TextField(
             key: const ValueKey<String>('model-search'),
             controller: _search,
             style: context.text.bodySmall,
             decoration: InputDecoration(
-              isDense: true,
-              hintText: matches.isEmpty || _search.text.isEmpty ? 'Find table or column' : '${matches.length} found',
-              prefixIcon: const Icon(Icons.search, size: 16),
-              prefixIconConstraints: const BoxConstraints(minWidth: 28),
-              contentPadding: const EdgeInsets.symmetric(vertical: HdsSpace.sm),
+              hintText: 'Find table or column',
+              hintStyle: quiet,
+              prefixIcon: const Icon(Icons.search, size: HdsSize.iconSm),
+              prefixIconConstraints: const BoxConstraints(minWidth: HdsSize.iconButton),
+              suffixText: _search.text.trim().isEmpty ? null : '${matches.length} found',
+              suffixStyle: quiet,
+              contentPadding: const EdgeInsets.fromLTRB(0, HdsSpace.sm, HdsSpace.md, HdsSpace.sm),
             ),
             onChanged: (_) => setState(() {}),
             onSubmitted: (_) => _jumpToMatch(),
           ),
         ),
-        const Spacer(),
-        TextButton.icon(
-          key: const ValueKey<String>('issues-toggle'),
-          onPressed: () => setState(() => _issuesOpen = !_issuesOpen),
-          icon: Icon(
-            errors > 0
-                ? Icons.error_outline
-                : warnings > 0
-                ? Icons.warning_amber_outlined
-                : Icons.check_circle_outline,
-            size: 16,
-            color: errors > 0
-                ? c.danger
-                : warnings > 0
-                ? c.warning
-                : c.success,
-          ),
-          label: Text(
-            errors == 0 && warnings == 0
-                ? 'No issues'
-                : '$errors error${errors == 1 ? '' : 's'}, $warnings warning${warnings == 1 ? '' : 's'}',
+        const SizedBox(width: HdsSpace.md),
+        Tooltip(
+          message: narrow ? issues : '',
+          child: TextButton.icon(
+            key: const ValueKey<String>('issues-toggle'),
+            onPressed: () => setState(() => _issuesOpen = !_issuesOpen),
+            icon: Icon(
+              errors > 0
+                  ? Icons.error_outline
+                  : warnings > 0
+                  ? Icons.warning_amber_outlined
+                  : Icons.check_circle_outline,
+              color: errors > 0
+                  ? c.danger
+                  : warnings > 0
+                  ? c.warning
+                  : c.success,
+            ),
+            label: narrow ? Text('${errors + warnings}', semanticsLabel: issues) : Text(issues),
           ),
         ),
-        ToolbarIconButton(icon: Icons.code, tooltip: 'Generate DDL', onPressed: busy || m.entities.isEmpty ? null : _ddl),
-        ToolbarIconButton(
-          icon: Icons.compare_arrows,
-          tooltip: 'Compare with database',
-          onPressed: busy || m.entities.isEmpty ? null : () => compareWithDatabaseFlow(context, ctl),
-        ),
-        ToolbarIconButton(icon: Icons.history, tooltip: 'Versions', onPressed: busy ? null : () => showVersions(context, ctl)),
-        PopupMenuButton<String>(
-          tooltip: 'More',
-          icon: const Icon(Icons.more_horiz, size: HdsSize.iconMd),
-          onSelected: (String v) => switch (v) {
-            'export' => _export(),
-            'delete' => _delete(),
-            _ => null,
-          },
-          itemBuilder: (_) => const <PopupMenuEntry<String>>[
-            PopupMenuItem<String>(value: 'export', child: Text('Export model file…')),
-            PopupMenuItem<String>(value: 'delete', child: Text('Delete model…')),
-          ],
+        if (!narrow)
+          for (final a in database) button(a),
+        if (wide) button(versions),
+        SizedBox.square(
+          dimension: HdsSize.iconButton,
+          child: PopupMenuButton<VoidCallback>(
+            tooltip: 'More',
+            padding: EdgeInsets.zero,
+            icon: const Icon(Icons.more_horiz, size: HdsSize.iconMd),
+            onSelected: (VoidCallback run) => run(),
+            itemBuilder: (_) => <PopupMenuEntry<VoidCallback>>[
+              for (final a in menu) PopupMenuItem<VoidCallback>(value: a.run, enabled: a.run != null, child: Text(a.label)),
+              if (menu.isNotEmpty) const PopupMenuDivider(),
+              PopupMenuItem<VoidCallback>(value: _export, child: const Text('Export model file…')),
+              PopupMenuItem<VoidCallback>(value: _delete, child: const Text('Delete model…')),
+            ],
+          ),
         ),
       ],
     );

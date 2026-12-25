@@ -1,5 +1,8 @@
 import 'dart:convert';
 
+/// "1 table", "3 tables".
+String countOf(int n, String noun) => '$n $noun${n == 1 ? '' : 's'}';
+
 /// Dart view of the `hds_modeler::DataModel` JSON document. The engine owns
 /// the format (validation, DDL, storage); the app edits this mirror and
 /// sends it back as JSON. Field names match the Rust serde names.

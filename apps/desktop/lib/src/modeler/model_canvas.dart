@@ -333,7 +333,7 @@ class EntityCard extends StatelessWidget {
     final borderColor = selected
         ? c.accent
         : highlighted
-        ? c.warning
+        ? c.borderStrong
         : c.border;
     return Semantics(
       label: 'Table ${entity.qualifiedName}',
@@ -343,7 +343,6 @@ class EntityCard extends StatelessWidget {
           color: c.panel,
           borderRadius: BorderRadius.circular(HdsRadius.md),
           border: Border.all(color: borderColor, width: selected || highlighted ? 2 : 1),
-          boxShadow: HdsElevation.raised(Theme.of(context).brightness),
         ),
         clipBehavior: Clip.antiAlias,
         child: Column(
@@ -352,10 +351,12 @@ class EntityCard extends StatelessWidget {
             Container(
               height: CardMetrics.header - (selected || highlighted ? 2 : 1),
               padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md),
-              color: c.panelAlt,
+              decoration: BoxDecoration(
+                border: Border(bottom: BorderSide(color: c.border)),
+              ),
               child: Row(
                 children: <Widget>[
-                  Icon(roleIcon(entity.role), size: HdsSize.iconSm, color: c.accent),
+                  Icon(roleIcon(entity.role), size: HdsSize.iconSm, color: c.textMuted),
                   const SizedBox(width: HdsSpace.sm),
                   Expanded(
                     child: Text(
@@ -366,7 +367,7 @@ class EntityCard extends StatelessWidget {
                   ),
                   if (issues > 0)
                     Tooltip(
-                      message: '$issues issue${issues == 1 ? '' : 's'}',
+                      message: countOf(issues, 'issue'),
                       child: Icon(Icons.error_outline, size: HdsSize.iconSm, color: c.danger),
                     ),
                 ],
@@ -382,11 +383,11 @@ class EntityCard extends StatelessWidget {
                       SizedBox(
                         width: 18,
                         child: col.primaryKey
-                            ? Icon(Icons.key, size: 13, color: c.warning)
+                            ? Icon(Icons.key, size: HdsSize.iconSm, color: c.accent)
                             : fkColumns.contains(col.id)
-                            ? Icon(Icons.link, size: 13, color: c.accent)
+                            ? Icon(Icons.link, size: HdsSize.iconSm, color: c.textMuted)
                             : col.expression != null
-                            ? Icon(Icons.functions, size: 13, color: c.textMuted)
+                            ? Icon(Icons.functions, size: HdsSize.iconSm, color: c.textMuted)
                             : null,
                       ),
                       Expanded(

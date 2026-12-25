@@ -299,7 +299,7 @@ void main() {
   testWidgets('without a project the modeler asks for one', (WidgetTester tester) async {
     await pumpModeler(tester, FakeEngine(), project: false);
     expect(find.text('Data models are kept in a project'), findsOneWidget);
-    expect(find.text('New Project'), findsWidgets);
+    expect(find.text('New project'), findsWidgets);
   });
 
   testWidgets('create a model, add tables and a relationship; undo, redo and autosave', (WidgetTester tester) async {
@@ -310,7 +310,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey<String>('new-model')));
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const ValueKey<String>('new-model-name')), 'Shop');
-    await tester.tap(find.text('Create'));
+    await tester.tap(find.text('Create model'));
     await tester.pumpAndSettle();
     expect(engine.calls, contains('createModel:Shop:sqlite'));
     final ctl = scope.modeler;
@@ -717,7 +717,7 @@ void main() {
     await scope.connections.connect(profile!.id);
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Import from Database'));
+    await tester.tap(find.text('Import from database'));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey<String>('target-connection')));
     await tester.pumpAndSettle();
@@ -772,7 +772,68 @@ void main() {
     expect(find.text(stamp), findsNothing);
   });
 
-  for (final size in const <Size>[Size(1280, 720), Size(3840, 2160)]) {
+  testWidgets('the search says how much it found, also when that is nothing', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    final scope = await pumpModeler(tester, engine);
+    engine.modelFiles['m1'] = shopJson();
+    await scope.modeler.open('m1');
+    await tester.pumpAndSettle();
+    final search = find.byKey(const ValueKey<String>('model-search'));
+    await tester.enterText(search, 'total');
+    await tester.pumpAndSettle();
+    expect(find.text('1 found'), findsOneWidget, reason: 'orders, by its column');
+    await tester.enterText(search, 'nothing like it');
+    await tester.pumpAndSettle();
+    expect(find.text('0 found'), findsOneWidget);
+  });
+
+  testWidgets('in a narrow window every command is still there, in the More menu', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    final scope = await pumpModeler(tester, engine, size: const Size(800, 560));
+    engine.modelFiles['m1'] = shopJson();
+    await scope.modeler.open('m1');
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Generate DDL'), findsNothing);
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    for (final label in const <String>[
+      'Compare with database',
+      'Auto layout',
+      'Suggest relationships',
+      'Fit to screen',
+      'Zoom in',
+      'Zoom out',
+      'Versions',
+      'Export model file…',
+      'Delete model…',
+    ]) {
+      expect(find.text(label), findsOneWidget);
+    }
+    await tester.tap(find.text('Generate DDL'));
+    await tester.pumpAndSettle();
+    expect(find.text('DDL for SQLite'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('apply-ddl')).hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('undo shows in the choices of the inspector', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    final scope = await pumpModeler(tester, engine);
+    engine.modelFiles['m1'] = shopJson();
+    await scope.modeler.open('m1');
+    await tester.pumpAndSettle();
+    final database = find.byKey(const ValueKey<String>('model-dialect'));
+    await tester.tap(find.descendant(of: database, matching: find.text('SQLite')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('PostgreSQL').last);
+    await tester.pumpAndSettle();
+    expect(scope.modeler.model!.dialect, 'postgres');
+    scope.modeler.undo();
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: database, matching: find.text('SQLite')).hitTestable(), findsOneWidget);
+  });
+
+  for (final size in const <Size>[Size(800, 560), Size(1024, 640), Size(1280, 720), Size(3840, 2160)]) {
     testWidgets('the editor lays out without overflow at ${size.width.toInt()}x${size.height.toInt()}', (WidgetTester tester) async {
       final engine = FakeEngine();
       final scope = await pumpModeler(tester, engine, size: size);

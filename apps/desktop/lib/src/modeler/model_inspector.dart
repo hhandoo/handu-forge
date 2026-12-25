@@ -56,7 +56,7 @@ class CommitField extends StatefulWidget {
     super.key,
     required this.value,
     required this.onCommit,
-    this.label,
+    required this.label,
     this.hint,
     this.mono = false,
     this.maxLines = 1,
@@ -65,7 +65,7 @@ class CommitField extends StatefulWidget {
 
   final String value;
   final ValueChanged<String> onCommit;
-  final String? label;
+  final String label;
   final String? hint;
   final bool mono;
   final int maxLines;
@@ -115,67 +115,91 @@ class _CommitFieldState extends State<CommitField> {
   }
 
   @override
-  Widget build(BuildContext context) => TextField(
-    controller: _text,
-    focusNode: _focus,
-    maxLines: widget.maxLines,
-    style: widget.mono ? context.mono : null,
-    decoration: InputDecoration(labelText: widget.label, hintText: widget.hint, isDense: true, suffixIcon: widget.suffix),
-    onSubmitted: (_) => _commit(),
+  Widget build(BuildContext context) => HdsField(
+    label: widget.label,
+    child: TextField(
+      controller: _text,
+      focusNode: _focus,
+      maxLines: widget.maxLines,
+      style: widget.mono ? context.mono : null,
+      decoration: InputDecoration(
+        hintText: widget.hint,
+        suffixIcon: widget.suffix,
+        suffixIconConstraints: const BoxConstraints.tightFor(width: HdsSize.iconButton, height: HdsSize.iconButton),
+      ),
+      onSubmitted: (_) => _commit(),
+    ),
   );
 }
 
-class _Labeled extends StatelessWidget {
-  const _Labeled(this.label, this.child);
+/// A labelled choice that shows what the model holds, so undo and redo show
+/// through. (A form field would keep its own value.)
+class _Choice extends StatefulWidget {
+  const _Choice({
+    super.key,
+    required this.label,
+    required this.value,
+    required this.values,
+    required this.describe,
+    required this.onChanged,
+    this.showLabel = true,
+  });
 
   final String label;
-  final Widget child;
+
+  /// False where a heading above several choices says it; the label is then
+  /// for screen readers only.
+  final bool showLabel;
+  final String value;
+  final List<String> values;
+  final String Function(String) describe;
+  final ValueChanged<String> onChanged;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: HdsSpace.md),
-    child: Row(
-      children: <Widget>[
-        SizedBox(
-          width: 96,
-          child: Text(label, style: context.text.bodySmall?.copyWith(color: context.hds.textMuted)),
-        ),
-        Expanded(child: child),
-      ],
-    ),
-  );
+  State<_Choice> createState() => _ChoiceState();
 }
 
-Widget _dropdown<T>({
-  required Key key,
-  required T value,
-  required List<T> values,
-  required String Function(T) label,
-  required ValueChanged<T> onChanged,
-}) => Builder(
-  // Outlined like the text fields beside it; the value stays controlled
-  // by the model, so undo and redo show through.
-  builder: (BuildContext context) => InputDecorator(
-    decoration: const InputDecoration(isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 7)),
-    child: DropdownButtonHideUnderline(
-      child: DropdownButton<T>(
-        key: key,
-        value: values.contains(value) ? value : null,
-        isExpanded: true,
-        isDense: true,
-        style: context.text.bodyMedium,
-        items: <DropdownMenuItem<T>>[for (final v in values) DropdownMenuItem<T>(value: v, child: Text(label(v)))],
-        onChanged: (T? v) {
-          if (v != null && v != value) {
-            onChanged(v);
-          }
-        },
-      ),
-    ),
-  ),
-);
+class _ChoiceState extends State<_Choice> {
+  bool _focused = false;
 
-const SizedBox _gap = SizedBox(height: HdsSpace.md);
+  @override
+  Widget build(BuildContext context) {
+    final control = Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onFocusChange: (bool v) => setState(() => _focused = v),
+      child: InputDecorator(
+        isFocused: _focused,
+        // A dropdown is 4 px higher than a line of text; this gives it the
+        // height of the text fields beside it.
+        decoration: const InputDecoration(contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 7)),
+        child: DropdownButtonHideUnderline(
+          child: DropdownButton<String>(
+            value: widget.values.contains(widget.value) ? widget.value : null,
+            isExpanded: true,
+            isDense: true,
+            focusColor: Colors.transparent,
+            items: <DropdownMenuItem<String>>[
+              for (final v in widget.values)
+                DropdownMenuItem<String>(
+                  value: v,
+                  child: Text(widget.describe(v), overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (String? v) {
+              if (v != null && v != widget.value) {
+                widget.onChanged(v);
+              }
+            },
+          ),
+        ),
+      ),
+    );
+    return widget.showLabel ? HdsField(label: widget.label, child: control) : Semantics(label: widget.label, child: control);
+  }
+}
+
+const SizedBox _gap = SizedBox(height: HdsSpace.lg);
 
 class _ModelEditor extends StatelessWidget {
   const _ModelEditor({required this.controller, required this.model});
@@ -198,26 +222,24 @@ class _ModelEditor extends StatelessWidget {
         },
       ),
       _gap,
-      _Labeled(
-        'Database',
-        _dropdown<String>(
-          key: const ValueKey<String>('model-dialect'),
-          value: model.dialect,
-          values: ModelDoc.dialects,
-          label: ModelDoc.dialectLabel,
-          onChanged: (String v) => controller.edit((ModelDoc m) => m.dialect = v),
-        ),
+      _Choice(
+        label: 'Database',
+        key: const ValueKey<String>('model-dialect'),
+        value: model.dialect,
+        values: ModelDoc.dialects,
+        describe: ModelDoc.dialectLabel,
+        onChanged: (String v) => controller.edit((ModelDoc m) => m.dialect = v),
       ),
-      _Labeled(
-        'Kind',
-        _dropdown<String>(
-          key: const ValueKey<String>('model-kind'),
-          value: model.kind,
-          values: const <String>['logical', 'physical'],
-          label: (String v) => v == 'logical' ? 'Logical' : 'Physical',
-          onChanged: (String v) => controller.edit((ModelDoc m) => m.kind = v),
-        ),
+      _gap,
+      _Choice(
+        label: 'Kind',
+        key: const ValueKey<String>('model-kind'),
+        value: model.kind,
+        values: const <String>['logical', 'physical'],
+        describe: (String v) => v == 'logical' ? 'Logical' : 'Physical',
+        onChanged: (String v) => controller.edit((ModelDoc m) => m.kind = v),
       ),
+      _gap,
       CommitField(
         label: 'Description',
         value: model.description,
@@ -226,7 +248,7 @@ class _ModelEditor extends StatelessWidget {
       ),
       _gap,
       Text(
-        '${model.entities.length} tables, ${model.relationships.length} relationships',
+        '${countOf(model.entities.length, 'table')}, ${countOf(model.relationships.length, 'relationship')}',
         style: context.text.bodySmall?.copyWith(color: context.hds.textMuted),
       ),
       _gap,
@@ -252,7 +274,7 @@ class _MultiSelection extends StatelessWidget {
       _gap,
       OutlinedButton.icon(
         onPressed: controller.deleteSelection,
-        icon: const Icon(Icons.delete_outline, size: 16),
+        icon: const Icon(Icons.delete_outline),
         label: const Text('Remove from model'),
       ),
     ],
@@ -293,16 +315,15 @@ class _EntityEditor extends StatelessWidget {
           onCommit: (String v) => _entity((EntityDoc e) => e.schema = v.trim().isEmpty ? null : v.trim()),
         ),
         _gap,
-        _Labeled(
-          'Role',
-          _dropdown<String>(
-            key: ValueKey<String>('entity-role-$id'),
-            value: entity.role,
-            values: EntityDoc.roles,
-            label: (String r) => '${r[0].toUpperCase()}${r.substring(1)}',
-            onChanged: (String v) => _entity((EntityDoc e) => e.role = v),
-          ),
+        _Choice(
+          label: 'Role',
+          key: ValueKey<String>('entity-role-$id'),
+          value: entity.role,
+          values: EntityDoc.roles,
+          describe: (String r) => '${r[0].toUpperCase()}${r.substring(1)}',
+          onChanged: (String v) => _entity((EntityDoc e) => e.role = v),
         ),
+        _gap,
         CommitField(
           key: ValueKey<String>('entity-description-$id'),
           label: 'Description',
@@ -310,24 +331,24 @@ class _EntityEditor extends StatelessWidget {
           maxLines: 2,
           onCommit: (String v) => _entity((EntityDoc e) => e.description = v),
         ),
-        const SizedBox(height: HdsSpace.lg),
+        const SizedBox(height: HdsSpace.xl),
         Row(
           children: <Widget>[
             Expanded(child: Text('Columns', style: context.text.titleSmall)),
             TextButton.icon(
               key: const ValueKey<String>('add-column'),
               onPressed: () => controller.addColumn(id),
-              icon: const Icon(Icons.add, size: 16),
+              icon: const Icon(Icons.add),
               label: const Text('Column'),
             ),
           ],
         ),
         for (var i = 0; i < entity.columns.length; i++)
           _ColumnEditor(controller: controller, entity: entity, column: entity.columns[i], index: i),
-        const SizedBox(height: HdsSpace.lg),
+        const SizedBox(height: HdsSpace.xl),
         OutlinedButton.icon(
           onPressed: controller.deleteSelection,
-          icon: const Icon(Icons.delete_outline, size: 16),
+          icon: const Icon(Icons.delete_outline),
           label: const Text('Remove table from model'),
         ),
       ],
@@ -371,7 +392,7 @@ class _ColumnEditor extends StatelessWidget {
       padding: const EdgeInsets.all(HdsSpace.md),
       decoration: BoxDecoration(
         border: Border.all(color: c.border),
-        borderRadius: BorderRadius.circular(HdsRadius.sm),
+        borderRadius: BorderRadius.circular(HdsRadius.md),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -396,7 +417,8 @@ class _ColumnEditor extends StatelessWidget {
                   onCommit: (String v) => _col((ColumnDoc c) => c.dataType = v.trim()),
                   suffix: PopupMenuButton<String>(
                     tooltip: 'Common types',
-                    icon: const Icon(Icons.arrow_drop_down, size: 18),
+                    padding: EdgeInsets.zero,
+                    icon: const Icon(Icons.arrow_drop_down, size: HdsSize.iconMd),
                     itemBuilder: (_) => <PopupMenuEntry<String>>[
                       for (final t in ModelDoc.portableTypes) PopupMenuItem<String>(value: t, child: Text(t)),
                     ],
@@ -406,7 +428,7 @@ class _ColumnEditor extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: HdsSpace.sm),
+          const SizedBox(height: HdsSpace.md),
           Row(
             children: <Widget>[
               // Ticked chips are wider; the buttons stay on this row.
@@ -431,31 +453,25 @@ class _ColumnEditor extends StatelessWidget {
                   ],
                 ),
               ),
-              IconButton(
+              ToolbarIconButton(
+                icon: Icons.arrow_upward,
                 tooltip: 'Move up',
-                visualDensity: VisualDensity.compact,
-                iconSize: 16,
                 onPressed: index == 0 ? null : () => controller.moveColumn(entity.id, id, -1),
-                icon: const Icon(Icons.arrow_upward),
               ),
-              IconButton(
+              ToolbarIconButton(
+                icon: Icons.arrow_downward,
                 tooltip: 'Move down',
-                visualDensity: VisualDensity.compact,
-                iconSize: 16,
                 onPressed: index == entity.columns.length - 1 ? null : () => controller.moveColumn(entity.id, id, 1),
-                icon: const Icon(Icons.arrow_downward),
               ),
-              IconButton(
+              ToolbarIconButton(
                 key: ValueKey<String>('col-remove-$id'),
+                icon: Icons.close,
                 tooltip: 'Remove column',
-                visualDensity: VisualDensity.compact,
-                iconSize: 16,
                 onPressed: () => controller.edit((ModelDoc m) => m.removeColumn(entity.id, id)),
-                icon: const Icon(Icons.close),
               ),
             ],
           ),
-          const SizedBox(height: HdsSpace.sm),
+          const SizedBox(height: HdsSpace.md),
           CommitField(
             key: ValueKey<String>('col-default-$id'),
             label: 'Default (SQL)',
@@ -463,7 +479,7 @@ class _ColumnEditor extends StatelessWidget {
             value: column.defaultValue ?? '',
             onCommit: (String v) => _col((ColumnDoc c) => c.defaultValue = _opt(v)),
           ),
-          const SizedBox(height: HdsSpace.sm),
+          const SizedBox(height: HdsSpace.md),
           CommitField(
             key: ValueKey<String>('col-expression-$id'),
             label: 'Calculated as (SQL)',
@@ -499,8 +515,11 @@ class _RelationshipEditor extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Text('${parent?.qualifiedName ?? '?'}  →  ${child?.qualifiedName ?? '?'}', style: context.text.bodyMedium),
-        Text('Parent (referenced) → child (holds the foreign key)', style: context.text.bodySmall?.copyWith(color: context.hds.textMuted)),
+        Text('${parent?.qualifiedName ?? '?'} → ${child?.qualifiedName ?? '?'}'),
+        Text(
+          'From the parent to the child, which holds the foreign key',
+          style: context.text.bodySmall?.copyWith(color: context.hds.textMuted),
+        ),
         _gap,
         CommitField(
           key: ValueKey<String>('rel-name-$id'),
@@ -510,26 +529,24 @@ class _RelationshipEditor extends StatelessWidget {
           onCommit: (String v) => _rel((RelationshipDoc r) => r.name = v.trim()),
         ),
         _gap,
-        _Labeled(
-          'Cardinality',
-          _dropdown<String>(
-            key: ValueKey<String>('rel-cardinality-$id'),
-            value: rel.cardinality,
-            values: RelationshipDoc.cardinalities,
-            label: RelationshipDoc.cardinalityLabel,
-            onChanged: (String v) => _rel((RelationshipDoc r) => r.cardinality = v),
-          ),
+        _Choice(
+          label: 'Cardinality',
+          key: ValueKey<String>('rel-cardinality-$id'),
+          value: rel.cardinality,
+          values: RelationshipDoc.cardinalities,
+          describe: RelationshipDoc.cardinalityLabel,
+          onChanged: (String v) => _rel((RelationshipDoc r) => r.cardinality = v),
         ),
-        _Labeled(
-          'On delete',
-          _dropdown<String>(
-            key: ValueKey<String>('rel-on-delete-$id'),
-            value: rel.onDelete,
-            values: RelationshipDoc.actions,
-            label: RelationshipDoc.actionLabel,
-            onChanged: (String v) => _rel((RelationshipDoc r) => r.onDelete = v),
-          ),
+        _gap,
+        _Choice(
+          label: 'On delete',
+          key: ValueKey<String>('rel-on-delete-$id'),
+          value: rel.onDelete,
+          values: RelationshipDoc.actions,
+          describe: RelationshipDoc.actionLabel,
+          onChanged: (String v) => _rel((RelationshipDoc r) => r.onDelete = v),
         ),
+        _gap,
         if (rel.cardinality == 'many_to_many') ...<Widget>[
           Text(
             'Many-to-many relationships have no columns. Resolve this one into a bridge table before generating DDL.',
@@ -539,7 +556,7 @@ class _RelationshipEditor extends StatelessWidget {
           FilledButton.icon(
             key: const ValueKey<String>('resolve-m2m'),
             onPressed: controller.busy ? null : () => controller.resolveManyToMany(id),
-            icon: const Icon(Icons.call_split, size: 16),
+            icon: const Icon(Icons.call_split),
             label: const Text('Resolve into bridge table'),
           ),
         ] else if (parent != null && child != null) ...<Widget>[
@@ -550,33 +567,35 @@ class _RelationshipEditor extends StatelessWidget {
               child: Row(
                 children: <Widget>[
                   Expanded(
-                    child: _dropdown<String>(
+                    child: _Choice(
+                      label: 'Parent column',
+                      showLabel: false,
                       key: ValueKey<String>('rel-$id-parent-$i'),
                       value: rel.columns[i].parent,
                       values: <String>[for (final c in parent.columns) c.id],
-                      label: (String c) => parent.column(c)?.name ?? c,
+                      describe: (String c) => parent.column(c)?.name ?? c,
                       onChanged: (String v) => _rel((RelationshipDoc r) => r.columns[i].parent = v),
                     ),
                   ),
                   const Padding(
                     padding: EdgeInsets.symmetric(horizontal: HdsSpace.sm),
-                    child: Text('→'),
+                    child: ExcludeSemantics(child: Text('→')),
                   ),
                   Expanded(
-                    child: _dropdown<String>(
+                    child: _Choice(
+                      label: 'Child column',
+                      showLabel: false,
                       key: ValueKey<String>('rel-$id-child-$i'),
                       value: rel.columns[i].child,
                       values: <String>[for (final c in child.columns) c.id],
-                      label: (String c) => child.column(c)?.name ?? c,
+                      describe: (String c) => child.column(c)?.name ?? c,
                       onChanged: (String v) => _rel((RelationshipDoc r) => r.columns[i].child = v),
                     ),
                   ),
-                  IconButton(
+                  ToolbarIconButton(
+                    icon: Icons.close,
                     tooltip: 'Remove column pair',
-                    iconSize: 16,
-                    visualDensity: VisualDensity.compact,
                     onPressed: () => _rel((RelationshipDoc r) => r.columns.removeAt(i)),
-                    icon: const Icon(Icons.close),
                   ),
                 ],
               ),
@@ -588,15 +607,15 @@ class _RelationshipEditor extends StatelessWidget {
                 onPressed: () => _rel(
                   (RelationshipDoc r) => r.columns.add(ColumnPairDoc(parent: parent.columns.first.id, child: child.columns.first.id)),
                 ),
-                icon: const Icon(Icons.add, size: 16),
+                icon: const Icon(Icons.add),
                 label: const Text('Column pair'),
               ),
             ),
         ],
-        const SizedBox(height: HdsSpace.lg),
+        const SizedBox(height: HdsSpace.xl),
         OutlinedButton.icon(
           onPressed: controller.deleteSelection,
-          icon: const Icon(Icons.delete_outline, size: 16),
+          icon: const Icon(Icons.delete_outline),
           label: const Text('Remove relationship'),
         ),
       ],
