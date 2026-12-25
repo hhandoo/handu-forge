@@ -78,7 +78,7 @@ if want rust; then
   docker rm -f hds-local-pg hds-local-mysql hds-local-maria >/dev/null 2>&1; rm -rf "$tls"
 
   # Its own build folder, as in CI, so it never invalidates the main build.
-  step msrv; CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$R/target}-msrv" cargo +1.89 check --workspace --locked && ok msrv PASS || ok msrv FAIL
+  step msrv; CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$R/target}/msrv" cargo +1.89 check --workspace --locked && ok msrv PASS || ok msrv FAIL
 fi
 
 if want app; then
