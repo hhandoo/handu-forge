@@ -163,7 +163,7 @@ flowchart TB
         direction LR
         DATA["<b>Data</b><br>files, connectors,<br>warehouse, preparation"]
         WORK["<b>Automation</b><br>pipelines, schedules,<br>notebooks"]
-        GOV["<b>Governance</b><br>catalogue, lineage,<br>quality, Git"]
+        GOV["<b>Governance</b><br>catalog, lineage,<br>quality, Git"]
         CORE["<b>Core</b><br>network policy, credentials,<br>metadata, updates"]
     end
     UI --> BR --> ENGINE

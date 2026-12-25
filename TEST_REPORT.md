@@ -2545,3 +2545,61 @@ On `dev` after 0.2.1; no code changed.
 | README rendered by GitHub's Markdown service, and its diagram by Mermaid 11 | looked at: images, tables and diagram show |
 
 The recipe step count in the README, the user guide and DEVELOPMENT_STATUS was corrected from 22 to 21, the number in `StepKind` and in the app's step list.
+
+## Round A of the next version (2026-12-25 and 26)
+
+On `dev` after 0.2.1, not pushed; no GitHub workflow has run on it. All runs were on one Linux computer (Debian 13, i7-12700K). Tests with a window ran in a virtual display with private folders. Goldens and pictures were looked at, not only compared.
+
+### Final run, 2026-12-26
+
+At `5cdc61a` with a copy of `scripts/dev/verify-local.sh` that downloads nothing (`cargo audit --no-fetch`, `flutter pub get --offline`, `CARGO_NET_OFFLINE=true`), `HDS_TEST_PYTHON` set to the Python of the installed 0.2.1. The advisory list was the copy already on the computer. The commits after it change the engine's build tool, the local check and documents.
+
+| Check | Result |
+| --- | --- |
+| Version, former names, icons, `cargo fmt`, `cargo clippy` | pass |
+| `cargo test --workspace --locked` | pass: 692 passed, 0 failed, 19 ignored |
+| PostgreSQL 16 with TLS and MySQL 8.4 in containers on 127.0.0.1: connectors, modeler, governance, service | pass: 91 passed |
+| MariaDB 11.4 in the same way | pass: 9 passed |
+| `cargo +1.89 check --workspace --locked` | pass |
+| Dart format and `flutter analyze`, four packages | pass, no issues |
+| `flutter test`: design_system, data_grid, sql_editor, app | pass: 88, 12, 53 and 655 |
+| Licences; `cargo audit` | pass; pass with 9 allowed warnings |
+| `flutter test integration_test` | **fail**: `engine_e2e_test` was not built, because rustup asked the network for a toolchain that was installed and a name lookup failed (HDS-198, since fixed). The other three passed |
+| Release build, background runtime, smoke test | pass |
+
+### After the fix of HDS-198
+
+| Check | Result |
+| --- | --- |
+| `rustup_test.dart` of the build tool | failed before the fix, pass after it. Run with `dart run`: the pinned test runner does not start on this Dart |
+| `flutter build linux --release` in a namespace without a network | pass |
+| `engine_e2e_test`, `ui_tour_test`, `prep_ui_test`, `modeler_ui_test`, real engine, one after the other | pass: 13, 1, 1 and 1 |
+| `scripts/dev/cross-check.sh` (compile and lint for Windows and macOS) | pass |
+| `smoke-bundle.sh` on the release bundle | pass |
+| The same with a copy of the 0.2.1 Python, JRE and Spark | pass when sealed (19,331 files); fails as it should when not sealed, and when one file was changed afterwards |
+| `scripts/package/linux.sh 0.2.1` without Python, Spark and AppImage | `.deb` made (60 MB); unpacked to a scratch folder, its bundle passes the smoke test and its desktop entry is valid. Not installed |
+| Window harness, release bundle, scenarios 1 to 9 on Wayland and X11, 11 at scale 1.5 on Wayland | pass, 19 of 19 |
+
+Scenario 9 is new: it clicks Settings > Appearance > Title bar in the real window, and KWin draws its frame from the next start, and back. The notebook test of `engine_e2e_test.dart` now also changes a notebook outside the app with the real engine (HDS-153).
+
+### Failures on the way
+
+| Run | Result |
+| --- | --- |
+| `engine_e2e_test`, first run | failed: old button texts, and a refused Python cell gave no reason (HDS-181, fixed). Second run: 12 passed, 1 failed on an old label |
+| `prep_ui_test`, second and third run | failed: the test tapped before the scroll was drawn. The test now waits |
+| `minimum_window_test`, new Catalog case | failed by 11 px before its fix (HDS-183) |
+| `warehouse_test`, load times in local time | failed before the fix (HDS-182) |
+| `startup_test`, chosen theme | failed before the fix (HDS-197) |
+| `smoke-bundle.sh` on a bundle built by hand | failed: it was built with Rust 1.101.0, because `CARGOKIT_TOOLCHAIN` was not set. The check did its work |
+
+Each package of the round was also reviewed, and its new tests were seen failing before the fixes; the register names them (HDS-148 to 190). Its start-up and Python measurements are in PERFORMANCE_REPORT.md.
+
+### By hand
+
+- A copy of the 0.2.1 Python was sealed the way `bundle_python.sh` does it: afterwards all 4,541 `.pyc` files are bound to their source's content and no file is writable (HDS-180).
+- The release app was used in a nested KWin at 1440 x 900, dark and light, and at 800 x 560, with the sample project of the UI tour. The pictures in `docs/images` come from it.
+
+### Not run
+
+Windows and macOS (only compiled and linted for them); any GitHub workflow; the AppImage, because `appimagetool` is not on this computer; `bundle_python.sh` and `bundle_spark.sh` from start to end, because they download; installing a package; a real desktop or graphics card, GNOME, Sway, Hyprland and XFCE; screen readers; MySQL and MariaDB over TLS; PostgreSQL with a client certificate; a failed save with the real engine; a scheduled notebook run from an installed package.
