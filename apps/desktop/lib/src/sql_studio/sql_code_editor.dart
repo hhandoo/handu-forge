@@ -9,7 +9,11 @@ import 'package:sql_editor/sql_editor.dart';
 import 'sql_studio_controller.dart';
 
 /// Height of one completion row; the list scrolls by whole rows.
-const double _rowHeight = 28;
+const double _rowHeight = HdsSize.rowHeight;
+
+/// The most the completion list takes.
+const double _listWidth = 320;
+const double _maxListHeight = 240;
 
 /// The SQL editor of a SQL Studio tab, with completion from the tab's
 /// catalog. Completion opens as you type a name or after `.`, and on
@@ -40,6 +44,7 @@ class SqlCodeEditorState extends State<SqlCodeEditor> {
   Offset _signatureAnchor = Offset.zero;
   int _selected = 0;
   Offset _anchor = Offset.zero;
+  double _listHeight = _maxListHeight;
   String _prevText = '';
   int _requestSeq = 0;
 
@@ -155,7 +160,7 @@ class SqlCodeEditorState extends State<SqlCodeEditor> {
     setState(() {
       _completion = r;
       _selected = 0;
-      _anchor = _caretAnchor(offset);
+      _placeList(offset);
     });
     if (_listScroll.hasClients) {
       _listScroll.jumpTo(0);
@@ -167,7 +172,11 @@ class SqlCodeEditorState extends State<SqlCodeEditor> {
         if (added && mounted && seq == _requestSeq && (explicit || _open)) {
           final now = tab.editor.selection.baseOffset;
           if (now >= 0) {
-            setState(() => _completion = completeSql(tab.editor.text, now, tab.catalog, explicit: explicit, quote: tab.quoteStyle));
+            setState(() {
+              _completion = completeSql(tab.editor.text, now, tab.catalog, explicit: explicit, quote: tab.quoteStyle);
+              _selected = _selected.clamp(0, _completion.isEmpty ? 0 : _completion.items.length - 1);
+              _placeList(now);
+            });
           }
         }
       }),
@@ -193,21 +202,27 @@ class SqlCodeEditorState extends State<SqlCodeEditor> {
     return editable != null && editable.attached && editable.hasSize ? editable : null;
   }
 
-  /// Where the list goes: below the caret, in the editor's coordinates.
-  Offset _caretAnchor(int offset) {
+  /// Places the list of [_completion] at the caret, inside the editor: below
+  /// its line, or above it when only there is room. Where neither side is
+  /// high enough it takes the higher one and scrolls.
+  void _placeList(int offset) {
+    final wanted = (_completion.items.length * _rowHeight).clamp(_rowHeight, _maxListHeight);
     final stack = _stackKey.currentContext?.findRenderObject();
     final editable = _editable;
     if (stack is! RenderBox || editable == null) {
-      return const Offset(HdsSpace.md, HdsSpace.xl);
+      _anchor = const Offset(HdsSpace.md, HdsSpace.xl);
+      _listHeight = wanted;
+      return;
     }
     final caret = editable.getLocalRectForCaret(TextPosition(offset: offset));
-    final global = editable.localToGlobal(caret.bottomLeft);
-    final local = stack.globalToLocal(global);
-    final size = stack.size;
-    // Keep the list inside the editor.
-    final dx = local.dx.clamp(0.0, (size.width - 320).clamp(0.0, double.infinity));
-    final dy = local.dy + 2 + 240 > size.height ? (local.dy - caret.height - 242).clamp(0.0, double.infinity) : local.dy + 2;
-    return Offset(dx, dy);
+    final top = stack.globalToLocal(editable.localToGlobal(caret.topLeft));
+    final dx = top.dx.clamp(0.0, (stack.size.width - _listWidth).clamp(0.0, double.infinity));
+    final under = top.dy + caret.height + HdsSpace.xxs;
+    final below = stack.size.height - under;
+    final above = top.dy - HdsSpace.xxs;
+    final isBelow = below >= wanted || below >= above;
+    _listHeight = wanted.clamp(0.0, (isBelow ? below : above).clamp(_rowHeight, double.infinity));
+    _anchor = Offset(dx, isBelow ? under : above - _listHeight);
   }
 
   void accept([int? index]) {
@@ -283,7 +298,7 @@ class SqlCodeEditorState extends State<SqlCodeEditor> {
   @override
   Widget build(BuildContext context) {
     final c = context.hds;
-    final style = context.mono.copyWith(fontSize: 13.5, height: 1.4);
+    final style = context.mono.copyWith(fontSize: HdsType.body, height: 1.4);
     final editor = Stack(
       key: _stackKey,
       children: <Widget>[
@@ -294,6 +309,9 @@ class SqlCodeEditorState extends State<SqlCodeEditor> {
             canRequestFocus: false,
             child: TextField(
               key: _fieldKey,
+              // Shared with the completion list, so that a press on the list
+              // is not one outside the editor, which would close it.
+              groupId: this,
               controller: widget.tab.editor,
               focusNode: _focus,
               expands: true,
@@ -314,7 +332,7 @@ class SqlCodeEditorState extends State<SqlCodeEditor> {
                 disabledBorder: InputBorder.none,
                 errorBorder: InputBorder.none,
                 focusedErrorBorder: InputBorder.none,
-                contentPadding: const EdgeInsets.fromLTRB(HdsSpace.md, HdsSpace.md, HdsSpace.md, HdsSpace.md),
+                contentPadding: const EdgeInsets.all(HdsSpace.md),
                 hintText: widget.hintText,
                 hintStyle: style.copyWith(color: c.textSubtle),
               ),
@@ -331,25 +349,24 @@ class SqlCodeEditorState extends State<SqlCodeEditor> {
           Positioned(
             left: _anchor.dx,
             top: _anchor.dy,
-            child: Material(
-              key: const ValueKey<String>('sql-completion'),
-              elevation: 6,
-              color: c.panel,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(HdsRadius.sm),
-                side: BorderSide(color: c.border),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 320, maxHeight: 240, minWidth: 220),
-                child: ListView.builder(
-                  controller: _listScroll,
-                  shrinkWrap: true,
-                  padding: EdgeInsets.zero,
-                  itemExtent: _rowHeight,
-                  itemCount: _completion.items.length,
-                  itemBuilder: (BuildContext context, int i) =>
-                      _CompletionRow(item: _completion.items[i], selected: i == _selected, onTap: () => accept(i)),
+            child: TapRegion(
+              groupId: this,
+              // The cursor stays in the editor.
+              child: ExcludeFocus(
+                child: _Popup(
+                  key: const ValueKey<String>('sql-completion'),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: _listWidth, maxHeight: _listHeight, minWidth: 220),
+                    child: ListView.builder(
+                      controller: _listScroll,
+                      shrinkWrap: true,
+                      padding: EdgeInsets.zero,
+                      itemExtent: _rowHeight,
+                      itemCount: _completion.items.length,
+                      itemBuilder: (BuildContext context, int i) =>
+                          _CompletionRow(item: _completion.items[i], selected: i == _selected, onTap: () => accept(i)),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -377,7 +394,7 @@ class SqlCodeEditorState extends State<SqlCodeEditor> {
                   controller: widget.tab.editor,
                   repaint: Listenable.merge(<Listenable>[_editorScroll, widget.tab.editor]),
                   style: style.copyWith(fontSize: HdsType.small, color: c.textSubtle),
-                  activeColor: Theme.of(context).colorScheme.onSurface,
+                  activeColor: c.text,
                 ),
               ),
             ),
@@ -464,6 +481,31 @@ class _GutterPainter extends CustomPainter {
   bool shouldRepaint(_GutterPainter old) => old.style != style || old.activeColor != activeColor || old.controller != controller;
 }
 
+/// The surface of what floats over the editor.
+class _Popup extends StatelessWidget {
+  const _Popup({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.hds;
+    final corners = BorderRadius.circular(HdsRadius.md);
+    return DecoratedBox(
+      decoration: BoxDecoration(borderRadius: corners, boxShadow: HdsElevation.overlay(Theme.of(context).brightness)),
+      child: Material(
+        color: c.popover,
+        shape: RoundedRectangleBorder(
+          borderRadius: corners,
+          side: BorderSide(color: c.border),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: child,
+      ),
+    );
+  }
+}
+
 class _CompletionRow extends StatelessWidget {
   const _CompletionRow({required this.item, required this.selected, required this.onTap});
 
@@ -481,18 +523,20 @@ class _CompletionRow extends StatelessWidget {
       SqlCompletionKind.schema => Icons.folder_outlined,
       SqlCompletionKind.keyword => Icons.code,
     };
-    return InkWell(
-      onTap: onTap,
-      canRequestFocus: false,
+    return HdsPressable(
+      onPressed: onTap,
+      selected: selected,
+      marker: true,
+      radius: 0,
       child: Container(
-        color: selected ? c.accent.withValues(alpha: 0.16) : null,
-        padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm),
+        height: _rowHeight,
+        padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md),
         child: Row(
           children: <Widget>[
-            Icon(icon, size: 14, color: c.textMuted),
+            Icon(icon, size: HdsSize.iconSm, color: c.textMuted),
             const SizedBox(width: HdsSpace.sm),
             Flexible(
-              child: Text(item.label, overflow: TextOverflow.ellipsis, style: context.mono.copyWith(fontSize: 12.5)),
+              child: Text(item.label, overflow: TextOverflow.ellipsis, style: context.mono),
             ),
             if (item.detail.isNotEmpty) ...<Widget>[
               const SizedBox(width: HdsSpace.sm),
@@ -524,7 +568,7 @@ class _SignatureHint extends StatelessWidget {
     final c = context.hds;
     final sig = help.best;
     final active = help.activeParameter;
-    final base = context.mono.copyWith(fontSize: HdsType.small, color: Theme.of(context).colorScheme.onSurface);
+    final base = context.mono.copyWith(fontSize: HdsType.small, color: c.text);
     final spans = <InlineSpan>[TextSpan(text: '${sig.name}(')];
     for (var i = 0; i < sig.parameters.length; i++) {
       if (i > 0) {
@@ -533,20 +577,14 @@ class _SignatureHint extends StatelessWidget {
       spans.add(
         TextSpan(
           text: sig.parameters[i],
-          style: i == active ? TextStyle(fontWeight: FontWeight.w700, color: c.accent, decoration: TextDecoration.underline) : null,
+          style: i == active ? TextStyle(fontWeight: FontWeight.w600, color: c.accent, decoration: TextDecoration.underline) : null,
         ),
       );
     }
     spans.add(TextSpan(text: ')${sig.returns.isEmpty ? '' : ' → ${sig.returns}'}'));
     final more = help.signatures.length - 1;
-    return Material(
+    return _Popup(
       key: const ValueKey<String>('sql-signature'),
-      elevation: 4,
-      color: c.panel,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(HdsRadius.sm),
-        side: BorderSide(color: c.border),
-      ),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 360),
         child: Padding(

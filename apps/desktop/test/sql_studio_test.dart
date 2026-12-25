@@ -12,6 +12,7 @@ import 'package:handu_forge/src/shell/shell.dart';
 import 'package:handu_forge/src/sql_studio/sql_code_editor.dart';
 import 'package:handu_forge/src/sql_studio/sql_studio_controller.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:sql_editor/sql_editor.dart';
 
 import 'package:handu_forge/src/explorer/explorer_tabs.dart' show ExportCancelled;
 import 'package:handu_forge/src/platform/file_dialogs.dart';
@@ -38,6 +39,51 @@ Future<AppScope> pumpStudio(
   scope.app.setWorkspace(Workspace.sqlStudio);
   await tester.pumpAndSettle();
   return scope;
+}
+
+/// An engine that describes the SQL of its `postgres` driver in another way:
+/// what SQL Studio does must follow the description, not the name.
+class DescribedEngine extends FakeEngine {
+  DescribedEngine(this.sql);
+
+  final DriverSqlDto sql;
+
+  @override
+  Future<List<DriverInfoDto>> listDrivers() async => <DriverInfoDto>[
+    for (final d in FakeEngine.drivers)
+      if (d.token != 'postgres')
+        d
+      else
+        DriverInfoDto(
+          token: d.token,
+          label: 'Some database',
+          fileBased: d.fileBased,
+          defaultPort: d.defaultPort,
+          capabilities: d.capabilities,
+          category: d.category,
+          aliases: d.aliases,
+          summary: d.summary,
+          fields: d.fields,
+          authMethods: d.authMethods,
+          tlsModes: d.tlsModes,
+          caHint: d.caHint,
+          sql: sql,
+          modeling: d.modeling,
+          readOnly: d.readOnly,
+          support: d.support,
+          notes: d.notes,
+        ),
+  ];
+}
+
+/// A tab on an open connection of [engine].
+Future<(AppScope, SqlStudioTab)> pumpConnected(WidgetTester tester, FakeEngine engine) async {
+  final scope = await pumpStudio(tester, engine);
+  final profile = await scope.connections.save(request('Warehouse', password: 'secret'));
+  await scope.connections.connect(profile!.id);
+  final tab = scope.sqlStudio.newTab(target: ConnectionTarget(profile.id));
+  await tester.pumpAndSettle();
+  return (scope, tab);
 }
 
 /// Put [text] in the active tab's editor with the cursor at [cursor] (or the end).
@@ -86,7 +132,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(scope.sqlStudio.tabs, hasLength(1));
     expect(find.byType(SqlCodeEditor), findsOneWidget);
-    expect(find.text('DuckDB · local files only'), findsOneWidget);
+    expect(find.text('DuckDB, local files only'), findsOneWidget);
     expect(find.text('No results yet'), findsOneWidget);
   });
 
@@ -103,14 +149,14 @@ void main() {
     await ctrl(tester, LogicalKeyboardKey.enter);
     expect(sqlCalls(engine), <String>['sql:SELECT 2']);
     expect(find.text('answer'), findsOneWidget, reason: 'the result grid');
-    expect(find.textContaining('1 row'), findsOneWidget);
+    expect(find.text('1 row'), findsOneWidget);
 
     engine.calls.clear();
     await ctrl(tester, LogicalKeyboardKey.enter, shift: true);
     expect(sqlCalls(engine), <String>['sql:SELECT 1', 'sql:SELECT 2', 'sql:SELECT 3']);
     final tab = scope.sqlStudio.active!;
     expect(tab.runs.map((StatementRun r) => r.status), everyElement(StatementStatus.ok));
-    expect(find.textContaining('3 of 3 statements succeeded'), findsOneWidget);
+    expect(find.text('3 of 3 statements succeeded'), findsOneWidget);
     // One result per statement, each selectable.
     await tester.tap(find.text('SELECT 1').last);
     await tester.pumpAndSettle();
@@ -200,7 +246,7 @@ void main() {
     await tester.tap(find.text('Warehouse').last);
     await tester.pumpAndSettle();
     expect(tab.target, ConnectionTarget(profile.id));
-    expect(find.text('app · postgres'), findsOneWidget);
+    expect(find.text('app on PostgreSQL'), findsOneWidget);
 
     // A statement that changes a server database is confirmed first.
     final sent = engine.executed.length;
@@ -390,6 +436,84 @@ void main() {
     expect(editor.signature, isNull);
   });
 
+  testWidgets('dialect, quotes, functions and plans follow what the engine says of the driver', (WidgetTester tester) async {
+    final engine = DescribedEngine(
+      const DriverSqlDto(lexer: 'mysql', identOpen: '`', identClose: '`', explain: false, routineArguments: false),
+    );
+    final (scope, tab) = await pumpConnected(tester, engine);
+    expect(tab.driver, 'postgres');
+    expect(tab.dialect, SqlDialect.mysql);
+    expect(tab.editor.dialect, SqlDialect.mysql);
+    expect(tab.quoteStyle, SqlIdentifierQuote.backtick);
+    expect(tab.catalog.relations, isNotEmpty);
+    expect(tab.catalog.functions, isEmpty, reason: 'the detail of a routine is not its arguments here');
+    expect(find.text('app on Some database'), findsOneWidget);
+
+    // Built-in functions are those of that SQL.
+    await typeSql(tester, scope, 'SELECT date_format(');
+    final editor = tester.state<SqlCodeEditorState>(find.byType(SqlCodeEditor));
+    expect(editor.signature, isNotNull);
+
+    // No plans: the button is off and the shortcut says why.
+    final explain = find.byWidgetPredicate((Widget w) => w is ToolbarButton && w.label == 'Explain');
+    expect(tester.widget<ToolbarButton>(explain).onPressed, isNull);
+    await typeSql(tester, scope, 'SELECT * FROM users');
+    final sent = engine.executed.length;
+    await tab.explain();
+    expect(engine.executed, hasLength(sent));
+    expect(scope.app.notifications.records.first.notice.message, contains('Some database'));
+  });
+
+  testWidgets('a lexer this version does not know is read with the general rules', (WidgetTester tester) async {
+    final engine = DescribedEngine(
+      const DriverSqlDto(lexer: 'newer', identOpen: '"', identClose: '"', explain: true, routineArguments: false),
+    );
+    final (_, tab) = await pumpConnected(tester, engine);
+    expect(tab.dialect, SqlDialect.generic);
+    expect(tab.quoteStyle, SqlIdentifierQuote.doubleQuote);
+    expect(tab.canExplain, isTrue);
+  });
+
+  testWidgets('a completion can be picked with the mouse', (WidgetTester tester) async {
+    final scope = await pumpStudio(tester, FakeEngine());
+    scope.sqlStudio.newTab();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(SqlCodeEditor));
+    final tab = await typeSql(tester, scope, 'SELECT * FROM t');
+    await typeChar(tester, tab, 'r');
+    // A real click lasts longer than a frame.
+    final press = await tester.startGesture(tester.getCenter(find.text('trips')), kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 50));
+    await press.up();
+    await tester.pumpAndSettle();
+    expect(tab.editor.text, 'SELECT * FROM trips');
+    expect(find.byKey(const ValueKey<String>('sql-completion')), findsNothing);
+    // The cursor stays in the editor, to write on.
+    expect(
+      tester.widget<TextField>(find.descendant(of: find.byType(SqlCodeEditor), matching: find.byType(TextField))).focusNode!.hasFocus,
+      isTrue,
+    );
+  });
+
+  testWidgets('the completion list stays at the cursor and never covers its line', (WidgetTester tester) async {
+    final scope = await pumpStudio(tester, FakeEngine());
+    scope.sqlStudio.newTab();
+    await tester.pumpAndSettle();
+    for (final (lines, below) in const <(int, bool)>[(0, true), (5, true), (10, false)]) {
+      final tab = await typeSql(tester, scope, "${'-- note\n' * lines}SELECT * FROM t");
+      await typeChar(tester, tab, 'r');
+      final list = tester.getRect(find.byKey(const ValueKey<String>('sql-completion')));
+      final field = tester.state<EditableTextState>(find.descendant(of: find.byType(SqlCodeEditor), matching: find.byType(EditableText)));
+      final caret = field.renderEditable.getLocalRectForCaret(tab.editor.selection.base);
+      final line = field.renderEditable.localToGlobal(caret.topLeft) & caret.size;
+      final gap = below ? list.top - line.bottom : line.top - list.bottom;
+      expect(gap, inInclusiveRange(0, 4), reason: 'after $lines lines, ${below ? 'below' : 'above'} the cursor: $list, $line');
+      expect(tester.getRect(find.byType(SqlCodeEditor)).expandToInclude(list), tester.getRect(find.byType(SqlCodeEditor)));
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+    }
+  });
+
   testWidgets('completion offers catalog names, accepts with Enter and closes with Esc', (WidgetTester tester) async {
     final engine = FakeEngine();
     final scope = await pumpStudio(tester, engine);
@@ -495,7 +619,7 @@ void main() {
     expect(tab.dirty, isFalse);
 
     // Opening the saved query again focuses its tab instead of a copy.
-    await tester.tap(find.widgetWithText(ListTile, 'Answer'));
+    await tester.tap(find.widgetWithText(HdsPressable, 'Answer').first);
     await tester.pumpAndSettle();
     expect(scope.sqlStudio.tabs, hasLength(1));
 
@@ -568,6 +692,99 @@ void main() {
     expect(ctl.tabs, <SqlStudioTab>[b]);
   });
 
+  testWidgets('result tabs are switched with the arrow keys and say what happened', (WidgetTester tester) async {
+    final semantics = tester.ensureSemantics();
+    final scope = await pumpStudio(tester, FakeEngine());
+    final tab = scope.sqlStudio.newTab(sql: 'SELECT 1; SELECT 2; SELECT boom; SELECT 4');
+    await tab.run(RunScope.script);
+    await tester.pumpAndSettle();
+    expect(tab.activeRun, 2);
+    expect(find.bySemanticsLabel(RegExp('^Result 1, succeeded')), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('^Result 3, failed')), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('^Result 4, not run')), findsOneWidget);
+
+    await tester.tap(find.bySemanticsLabel(RegExp('^Result 2, succeeded')));
+    await tester.pumpAndSettle();
+    expect(tab.activeRun, 1);
+    Focus.of(tester.element(find.text('SELECT 2').last)).requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    expect(tab.activeRun, 0);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    expect(tab.activeRun, 0, reason: 'the first one: nowhere to go');
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(tab.activeRun, 2);
+    expect(find.textContaining('syntax error'), findsOneWidget);
+    semantics.dispose();
+  });
+
+  testWidgets('in a long script the result shown has its tab in view', (WidgetTester tester) async {
+    final scope = await pumpStudio(tester, FakeEngine());
+    final sql = <String>[for (var i = 0; i < 120; i++) 'SELECT $i'].join('; ');
+    final tab = scope.sqlStudio.newTab(sql: sql);
+    await tab.run(RunScope.script);
+    await tester.pumpAndSettle();
+    expect(tab.activeRun, 119);
+    expect(find.text('120'), findsOneWidget);
+    tab.selectRun(0);
+    await tester.pumpAndSettle();
+    expect(find.text('120'), findsNothing);
+    expect(find.text('SELECT 0').hitTestable(), findsOneWidget);
+
+    // The focus follows to a tab that was not built yet.
+    Focus.of(tester.element(find.text('SELECT 0'))).requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.end);
+    await tester.pumpAndSettle();
+    expect(tab.activeRun, 119);
+    expect(Focus.of(tester.element(find.text('120'))).hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    expect(tab.activeRun, 118);
+  });
+
+  testWidgets('every command is reachable in the smallest window', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    final (scope, tab) = await pumpConnected(tester, engine);
+    tester.view.physicalSize = const Size(800, 560);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    final more = find.byTooltip('More commands');
+    await typeSql(tester, scope, 'select 1; select 2');
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Format'));
+    await tester.pumpAndSettle();
+    expect(tab.editor.text, 'SELECT 1;\n\nSELECT 2');
+
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Run all'));
+    await tester.pumpAndSettle();
+    expect(engine.executed.map(((String, String?, String) e) => e.$3), containsAllInOrder(<String>['SELECT 1', 'SELECT 2']));
+    expect(tester.takeException(), isNull, reason: 'the results fit too');
+
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Row limit'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('100 rows'));
+    await tester.pumpAndSettle();
+    expect(tab.maxRows, 100);
+
+    await typeSql(tester, scope, 'SELECT * FROM users');
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Explain'));
+    await tester.pumpAndSettle();
+    expect(engine.executed.last.$3, 'EXPLAIN SELECT * FROM users');
+  });
+
   testWidgets('history lists runs, reopens them and clears after confirmation', (WidgetTester tester) async {
     final engine = FakeEngine();
     final scope = await pumpStudio(tester, engine);
@@ -579,7 +796,7 @@ void main() {
     expect(find.text('SELECT boom'), findsWidgets);
     expect(find.text('SELECT 7'), findsWidgets);
 
-    await tester.tap(find.widgetWithText(ListTile, 'SELECT 7'));
+    await tester.tap(find.widgetWithText(HdsPressable, 'SELECT 7').first);
     await tester.pumpAndSettle();
     expect(scope.sqlStudio.tabs, hasLength(2));
     expect(scope.sqlStudio.active!.editor.text, 'SELECT 7');
