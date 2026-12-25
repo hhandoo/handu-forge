@@ -534,7 +534,10 @@ mod tests {
         let (ty, _, _) = load("DATE", &["5874897-12-31 10:00:00"]);
         assert_eq!(ty, "VARCHAR");
         for source in ["TIMESTAMP", "DATETIME2"] {
-            let (ty, _, _) = load(source, &["294276-12-31 23:59:59.5", "0044-03-15 10:00:00 BC"]);
+            let (ty, _, _) = load(
+                source,
+                &["294276-12-31 23:59:59.5", "0044-03-15 10:00:00 BC"],
+            );
             assert_eq!(ty, "VARCHAR", "{source}");
         }
         let (ty, values, _) = load("DATETIME2(7)", &["2024-02-01 10:30:00.1234567"]);
