@@ -1,3 +1,4 @@
+import 'package:design_system/design_system.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/scope.dart';
 import 'package:handu_forge/src/catalog/catalog_controller.dart';
@@ -348,5 +349,15 @@ void main() {
     expect(lineageEvidence('observed'), LineageEvidence.observed);
     expect(lineageEvidence('anything else'), LineageEvidence.inferred);
     expect(lineageDeclarable('run:p/t'), isFalse);
+  });
+
+  testWidgets('the border of a node does not cover its keyboard focus ring', (WidgetTester tester) async {
+    await pumpLineage(tester, withLineage(), ordersKey);
+    // The focus of the graph has the widest border, 2 px; 12 px each side are for the markers.
+    final box = tester.getRect(node(ordersKey));
+    final ring = tester.getRect(find.descendant(of: node(ordersKey), matching: find.byType(HdsFocusRing)));
+    final scale = box.height / lineageNodeHeight;
+    expect(ring.top - box.top, closeTo(2 * scale, 0.01));
+    expect(ring.left - box.left, closeTo((12 + 2) * scale, 0.01));
   });
 }

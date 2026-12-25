@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:design_system/design_system.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/scope.dart';
 import 'package:handu_forge/src/catalog/catalog_controller.dart';
@@ -78,6 +79,20 @@ void main() {
 
     expect(qualityTableLabel('warehouse:sales/main/orders'), 'orders (warehouse sales, main)');
     expect(qualityTableLabel('orders'), 'orders');
+  });
+
+  testWidgets('tables are found by the place shown under their name', (WidgetTester tester) async {
+    await pumpQuality(tester, withCatalog());
+    await tester.tap(find.byKey(key('q-add-empty')));
+    await settle(tester);
+    expect(find.text('Warehouse table, warehouse sales, main'), findsNWidgets(2));
+    final filter = find.descendant(of: find.byType(HdsDialog), matching: find.byType(TextField));
+    await tester.enterText(filter, 'sales, main');
+    await settle(tester);
+    expect(find.text('Warehouse table, warehouse sales, main'), findsNWidgets(2));
+    await tester.enterText(filter, 'elsewhere');
+    await settle(tester);
+    expect(find.text('Warehouse table, warehouse sales, main'), findsNothing);
   });
 
   testWidgets('a rule is added to a table, checked, and its failing rows shown with sensitive values hidden', (WidgetTester tester) async {

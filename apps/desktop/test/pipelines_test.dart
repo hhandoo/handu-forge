@@ -564,6 +564,22 @@ void main() {
     expect(scope.pipelines.pipeline!.activities, isEmpty);
   });
 
+  testWidgets('Delete on a box reached with Tab removes that box, not the selected one', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    final scope = await pumpPipelines(tester, engine);
+    await openPipeline(tester, scope, engine, <Map<String, Object?>>[
+      <String, Object?>{'id': 'a', 'name': 'First', 'type': 'wait', 'seconds': 1},
+      <String, Object?>{'id': 'b', 'name': 'Second', 'type': 'wait', 'seconds': 1},
+    ]);
+    scope.pipelines.select('a');
+    await settle(tester);
+    Focus.of(tester.element(find.descendant(of: find.byKey(key('node-b')), matching: find.text('Second')))).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+    await settle(tester);
+    expect(scope.pipelines.pipeline!.activities.map((Map<String, Object?> a) => a['id']), <String>['a']);
+  });
+
   testWidgets('typing goes on in a field while the problems above it change', (WidgetTester tester) async {
     final engine = FakeEngine();
     final scope = await pumpPipelines(tester, engine);

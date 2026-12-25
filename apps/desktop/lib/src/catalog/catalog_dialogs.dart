@@ -431,7 +431,7 @@ class _MoveNotesDialogState extends State<_MoveNotesDialog> {
     final c = context.hds;
     final f = _filter.toLowerCase();
     final shown = (_hits ?? const <CatalogHitDto>[])
-        .where((CatalogHitDto h) => f.isEmpty || h.name.toLowerCase().contains(f) || h.location.toLowerCase().contains(f))
+        .where((CatalogHitDto h) => catalogMatches(f, key: h.key, name: h.name, location: h.location))
         .toList();
     return HdsDialog(
       title: 'Move the notes on ${widget.from.name}',

@@ -93,7 +93,7 @@ class _TablePickerDialogState extends State<_TablePickerDialog> {
     final shown = (_hits ?? const <CatalogHitDto>[])
         .where((CatalogHitDto h) => !widget.exclude.contains(h.key))
         .where((CatalogHitDto h) => source == null || qualitySourceOf(h.key) == source)
-        .where((CatalogHitDto h) => f.isEmpty || h.name.toLowerCase().contains(f) || h.location.toLowerCase().contains(f))
+        .where((CatalogHitDto h) => catalogMatches(f, key: h.key, name: h.name, location: h.location))
         .toList();
     return HdsDialog(
       title: widget.title,

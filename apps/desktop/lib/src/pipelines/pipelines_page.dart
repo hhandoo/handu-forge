@@ -895,45 +895,49 @@ class _ActivityNode extends StatelessWidget {
             borderRadius: BorderRadius.circular(HdsRadius.md),
             border: Border.all(color: border, width: linkTarget ? 2.4 : (selected || look != null || problems > 0 ? 1.6 : 1)),
           ),
-          child: HdsPressable(
-            onPressed: () => ctl.select(id),
-            selected: selected,
-            padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm, vertical: HdsSpace.xs),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    Icon(type?.icon ?? Icons.help_outline, size: HdsSize.iconMd, color: c.textMuted),
-                    const SizedBox(width: HdsSpace.xs),
-                    Expanded(
-                      child: Text(activity['name'] as String? ?? id, overflow: TextOverflow.ellipsis, style: context.text.labelLarge),
-                    ),
-                    if (problems > 0) Icon(Icons.error_outline, size: HdsSize.iconSm, color: c.danger),
-                  ],
-                ),
-                const SizedBox(height: HdsSpace.xxs),
-                Text(
-                  describeActivity(
-                    activity,
-                    connectionName: (String cid) => connections.connections.where((x) => x.id == cid).firstOrNull?.name,
-                    pipelineName: (String pid) => ctl.pipelines.where((PipelineSummaryDto p) => p.id == pid).firstOrNull?.name,
+          // Delete means the box with the keyboard focus, which need not be the selected one.
+          child: CallbackShortcuts(
+            bindings: <ShortcutActivator, VoidCallback>{const SingleActivator(LogicalKeyboardKey.delete): () => ctl.removeActivity(id)},
+            child: HdsPressable(
+              onPressed: () => ctl.select(id),
+              selected: selected,
+              padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm, vertical: HdsSpace.xs),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Icon(type?.icon ?? Icons.help_outline, size: HdsSize.iconMd, color: c.textMuted),
+                      const SizedBox(width: HdsSpace.xs),
+                      Expanded(
+                        child: Text(activity['name'] as String? ?? id, overflow: TextOverflow.ellipsis, style: context.text.labelLarge),
+                      ),
+                      if (problems > 0) Icon(Icons.error_outline, size: HdsSize.iconSm, color: c.danger),
+                    ],
                   ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: context.text.bodySmall?.copyWith(color: c.textMuted),
-                ),
-                if (look != null || !enabled)
-                  Padding(
-                    padding: const EdgeInsets.only(top: HdsSpace.xxs),
-                    child: Text(
-                      !enabled ? 'Disabled' : '${look!.$1}${attempt!.attempt > 1 ? ', attempt ${attempt!.attempt}' : ''}',
-                      key: ValueKey<String>('node-status-$id'),
-                      style: context.text.labelSmall?.copyWith(color: !enabled ? c.textMuted : look!.$2.color(c)),
+                  const SizedBox(height: HdsSpace.xxs),
+                  Text(
+                    describeActivity(
+                      activity,
+                      connectionName: (String cid) => connections.connections.where((x) => x.id == cid).firstOrNull?.name,
+                      pipelineName: (String pid) => ctl.pipelines.where((PipelineSummaryDto p) => p.id == pid).firstOrNull?.name,
                     ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: context.text.bodySmall?.copyWith(color: c.textMuted),
                   ),
-              ],
+                  if (look != null || !enabled)
+                    Padding(
+                      padding: const EdgeInsets.only(top: HdsSpace.xxs),
+                      child: Text(
+                        !enabled ? 'Disabled' : '${look!.$1}${attempt!.attempt > 1 ? ', attempt ${attempt!.attempt}' : ''}',
+                        key: ValueKey<String>('node-status-$id'),
+                        style: context.text.labelSmall?.copyWith(color: !enabled ? c.textMuted : look!.$2.color(c)),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
         ),

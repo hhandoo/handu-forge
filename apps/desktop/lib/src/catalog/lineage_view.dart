@@ -685,6 +685,7 @@ class _NodeCard extends StatelessWidget {
     final c = context.hds;
     // Round ends mark what runs, corners what holds data.
     final radius = node.process ? lineageNodeHeight / 2 : HdsRadius.md;
+    final borderWidth = selected || focus ? 2.0 : 1.0;
     final border = node.missing
         ? c.danger
         : selected
@@ -695,21 +696,21 @@ class _NodeCard extends StatelessWidget {
         : <String>[lineageKindLabel(node.kind), if (node.location.isNotEmpty) catalogPlace(node.key, node.location)].join(', ');
     final card = Opacity(
       opacity: dimmed ? 0.4 : 1,
-      child: DecoratedBox(
-        position: DecorationPosition.foreground,
+      // The border is around the pressable, not over it: it would hide the focus ring.
+      child: Container(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(radius),
-          border: Border.all(color: border, width: selected || focus ? 2 : 1),
+          border: Border.all(color: border, width: borderWidth),
         ),
         child: HdsPressable(
           onPressed: onTap,
           onDoubleTap: focus ? null : onFocus,
           selected: selected,
-          radius: radius,
+          radius: radius - borderWidth,
           fill: focus ? c.selection : c.panel,
           hoverColor: c.hover,
           semanticsLabel:
-              '${lineageKindLabel(node.kind)} ${node.name}${focus ? ', focus' : ''}${node.notes.isNotEmpty ? ', may be incomplete' : ''}',
+              '${lineageKindLabel(node.kind)} ${node.name}${node.location.isEmpty ? '' : ', ${catalogPlace(node.key, node.location)}'}${focus ? ', focus' : ''}${node.notes.isNotEmpty ? ', may be incomplete' : ''}',
           padding: EdgeInsets.symmetric(horizontal: node.process ? HdsSpace.lg : HdsSpace.md),
           child: ExcludeSemantics(
             child: Row(
@@ -1212,7 +1213,7 @@ class _AssetPickerState extends State<_AssetPicker> {
         .where(
           (CatalogHitDto h) =>
               !widget.exclude.contains(h.key) &&
-              (f.isEmpty || h.name.toLowerCase().contains(f) || h.location.toLowerCase().contains(f) || h.key.toLowerCase() == f),
+              (catalogMatches(f, key: h.key, name: h.name, location: h.location) || h.key.toLowerCase() == f),
         )
         .toList();
     // A key typed in full (for something not in this computer's catalogue).

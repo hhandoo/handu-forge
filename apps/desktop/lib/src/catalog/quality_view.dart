@@ -173,36 +173,48 @@ class _QualityBar extends StatelessWidget {
       ),
       child: Row(
         children: <Widget>[
-          if (q.running) ...<Widget>[
-            OutlinedButton.icon(
-              key: const ValueKey<String>('q-stop'),
-              onPressed: q.stopping ? null : q.stop,
-              icon: const Icon(Icons.stop),
-              label: Text(q.stopping ? 'Stopping…' : 'Stop'),
+          Expanded(
+            child: Row(
+              children: <Widget>[
+                if (q.running) ...<Widget>[
+                  OutlinedButton.icon(
+                    key: const ValueKey<String>('q-stop'),
+                    onPressed: q.stopping ? null : q.stop,
+                    icon: const Icon(Icons.stop),
+                    label: Text(q.stopping ? 'Stopping…' : 'Stop'),
+                  ),
+                  const SizedBox(width: HdsSpace.md),
+                  Flexible(
+                    child: Text(
+                      q.stopping ? 'Stopping after the rule being checked…' : 'Checking ${q.runningWhat ?? ''}…',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: c.textMuted),
+                    ),
+                  ),
+                ] else
+                  Flexible(
+                    child: FilledButton.icon(
+                      key: const ValueKey<String>('q-run'),
+                      onPressed: enabled == 0 || q.saving ? null : () => unawaited(q.run(asset: asset)),
+                      icon: const Icon(Icons.play_arrow),
+                      label: Text(
+                        asset == null ? 'Run all checks' : 'Run checks of ${qualityTable(asset).table}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                const SizedBox(width: HdsSpace.sm),
+                TextButton.icon(
+                  key: const ValueKey<String>('q-add'),
+                  onPressed: q.saving ? null : () => _addRule(context, controller, asset),
+                  icon: const Icon(Icons.add),
+                  label: const Text('Add rule…'),
+                ),
+              ],
             ),
-            const SizedBox(width: HdsSpace.md),
-            Flexible(
-              child: Text(
-                q.stopping ? 'Stopping after the rule being checked…' : 'Checking ${q.runningWhat ?? ''}…',
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: c.textMuted),
-              ),
-            ),
-          ] else
-            FilledButton.icon(
-              key: const ValueKey<String>('q-run'),
-              onPressed: enabled == 0 || q.saving ? null : () => unawaited(q.run(asset: asset)),
-              icon: const Icon(Icons.play_arrow),
-              label: Text(asset == null ? 'Run all checks' : 'Run checks of ${qualityTable(asset).table}'),
-            ),
-          const SizedBox(width: HdsSpace.sm),
-          TextButton.icon(
-            key: const ValueKey<String>('q-add'),
-            onPressed: q.saving ? null : () => _addRule(context, controller, asset),
-            icon: const Icon(Icons.add),
-            label: const Text('Add rule…'),
           ),
-          const Spacer(),
+          const SizedBox(width: HdsSpace.md),
           if (q.lastRun != null && !q.running)
             Text(
               'Last run here ${catalogTime(q.lastRun!.finishedAt)}${q.lastRun!.cancelled ? ' (stopped)' : ''}',

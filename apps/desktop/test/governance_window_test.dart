@@ -84,6 +84,18 @@ void main() {
     expect(find.text('Review and approve…'), findsOneWidget);
   });
 
+  testWidgets('a long table name does not push the commands of the quality bar out', (WidgetTester tester) async {
+    const long = 'warehouse:sales/main/customer_orders_with_a_really_long_table_name_2026_final';
+    final engine = withCatalog();
+    engine.catalog[long] = fakeCatalogAsset(key: long, name: long.split('/').last, source: 'warehouse:sales');
+    final scope = await pumpSmall(tester, engine);
+    scope.app.setWorkspace(Workspace.catalog);
+    await scope.catalog.showQuality(long);
+    await settle(tester);
+    expect(find.byKey(key('q-run')).hitTestable(), findsOneWidget);
+    expect(find.byKey(key('q-add')).hitTestable(), findsOneWidget);
+  });
+
   testWidgets('the pipeline toolbar fits with problems, and with a failed run to resume', (WidgetTester tester) async {
     final engine = withCatalog();
     final scope = await pumpSmall(tester, engine);
