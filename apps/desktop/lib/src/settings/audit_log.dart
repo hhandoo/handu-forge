@@ -124,10 +124,7 @@ class AuditLogController extends ChangeNotifier {
   }
 }
 
-Future<void> showAuditLog(BuildContext context) => showDialog<void>(
-  context: context,
-  builder: (BuildContext ctx) => const Dialog(child: AuditLogView()),
-);
+Future<void> showAuditLog(BuildContext context) => showDialog<void>(context: context, builder: (BuildContext ctx) => const AuditLogView());
 
 /// The audit log: newest first, filtered by category and text, with a
 /// check of the whole chain and an export.
@@ -209,46 +206,59 @@ class _AuditLogViewState extends State<AuditLogView> {
   @override
   Widget build(BuildContext context) {
     final ctl = _ctl!;
-    return SizedBox(
+    return HdsDialog(
+      title: 'Audit log',
       width: 900,
-      height: 620,
-      child: ListenableBuilder(listenable: ctl, builder: (BuildContext context, _) => _build(context, ctl)),
+      scrollable: false,
+      content: SizedBox(
+        height: 540,
+        child: ListenableBuilder(listenable: ctl, builder: (BuildContext context, _) => _build(context, ctl)),
+      ),
+      leadingActions: <Widget>[
+        OutlinedButton.icon(
+          key: const Key('audit.verify'),
+          onPressed: ctl.verify,
+          icon: const Icon(Icons.verified_outlined),
+          label: const Text('Check integrity'),
+        ),
+        OutlinedButton.icon(
+          key: const Key('audit.export'),
+          onPressed: _export,
+          icon: const Icon(Icons.download_outlined),
+          label: const Text('Export…'),
+        ),
+      ],
+      actions: <Widget>[OutlinedButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Close'))],
     );
   }
 
   Widget _build(BuildContext context, AuditLogController ctl) {
     final c = context.hds;
     final v = ctl.verification;
-    return Padding(
-      padding: const EdgeInsets.all(HdsSpace.xl),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              Icon(Icons.fact_check_outlined, color: c.textMuted),
-              const SizedBox(width: HdsSpace.sm),
-              Expanded(child: Text('Audit log', style: context.text.titleMedium)),
-              IconButton(tooltip: 'Close', onPressed: () => Navigator.of(context).pop(), icon: const Icon(Icons.close)),
-            ],
-          ),
-          Text(
-            'What was done in the app on this computer: changes to connections, data-changing SQL, source control, schedules, '
-            'approvals and trust, the warehouse, updates and settings. Entries name what was done and to what; they never hold SQL text, '
-            'data, passwords or tokens. Entries cannot be changed or removed in the app.',
-            style: context.text.bodySmall?.copyWith(color: c.textMuted),
-          ),
-          const SizedBox(height: HdsSpace.md),
-          Row(
-            children: <Widget>[
-              SizedBox(
-                width: 220,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Text(
+          'What was done in the app on this computer: changes to connections, data-changing SQL, source control, schedules, '
+          'approvals and trust, the warehouse, updates and settings. Entries name what was done and to what; they never hold SQL text, '
+          'data, passwords or tokens. Entries cannot be changed or removed in the app.',
+          style: context.text.bodySmall?.copyWith(color: c.textMuted),
+        ),
+        const SizedBox(height: HdsSpace.lg),
+        Row(
+          children: <Widget>[
+            SizedBox(
+              width: 220,
+              child: HdsField(
+                label: 'Category',
                 child: DropdownButtonFormField<String?>(
                   key: const Key('audit.category'),
                   initialValue: ctl.category,
                   isDense: true,
+                  // A dropdown's row is 4 px higher than a line of text; less
+                  // padding makes both fields equally high.
+                  decoration: const InputDecoration(contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 7)),
                   isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Category', isDense: true),
                   items: <DropdownMenuItem<String?>>[
                     const DropdownMenuItem<String?>(child: Text('All')),
                     for (final (String id, String label) in auditCategories)
@@ -260,15 +270,17 @@ class _AuditLogViewState extends State<AuditLogView> {
                   onChanged: ctl.setCategory,
                 ),
               ),
-              const SizedBox(width: HdsSpace.md),
-              Expanded(
+            ),
+            const SizedBox(width: HdsSpace.lg),
+            Expanded(
+              child: HdsField(
+                label: 'Search actions, names and notes',
                 child: TextField(
                   key: const Key('audit.search'),
                   controller: _search,
                   decoration: const InputDecoration(
-                    labelText: 'Search actions, names and notes',
-                    isDense: true,
-                    prefixIcon: Icon(Icons.search),
+                    prefixIcon: Icon(Icons.search, size: HdsSize.iconMd),
+                    prefixIconConstraints: BoxConstraints(minWidth: HdsSize.controlHeight),
                   ),
                   onChanged: (String t) {
                     _debounce?.cancel();
@@ -276,67 +288,53 @@ class _AuditLogViewState extends State<AuditLogView> {
                   },
                 ),
               ),
-              const SizedBox(width: HdsSpace.md),
-              OutlinedButton.icon(
-                key: const Key('audit.verify'),
-                onPressed: ctl.verify,
-                icon: const Icon(Icons.verified_outlined, size: 18),
-                label: const Text('Check integrity'),
-              ),
-              const SizedBox(width: HdsSpace.sm),
-              OutlinedButton.icon(
-                key: const Key('audit.export'),
-                onPressed: _export,
-                icon: const Icon(Icons.download_outlined, size: 18),
-                label: const Text('Export…'),
-              ),
-            ],
-          ),
-          if (v != null) ...<Widget>[
-            const SizedBox(height: HdsSpace.sm),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: StatusBadge(
-                key: const Key('audit.verification'),
-                tone: v.firstBrokenId == null ? HdsTone.success : HdsTone.danger,
-                icon: v.firstBrokenId == null ? Icons.check_circle_outline : Icons.error_outline,
-                label: v.firstBrokenId == null
-                    ? 'All ${v.entries} entries are intact'
-                    : 'Entry ${v.firstBrokenId} was changed, inserted or removed outside the app',
-              ),
             ),
           ],
-          if (ctl.error != null) ...<Widget>[const SizedBox(height: HdsSpace.sm), Text(ctl.error!, style: TextStyle(color: c.danger))],
-          const SizedBox(height: HdsSpace.md),
-          Expanded(
-            child: ctl.entries.isEmpty && !ctl.loading
-                ? const EmptyState(
-                    icon: Icons.fact_check_outlined,
-                    title: 'No entries',
-                    message: 'Nothing recorded matches. Entries appear as consequential things are done.',
-                  )
-                : DecoratedBox(
-                    decoration: BoxDecoration(
-                      border: Border.all(color: c.border),
-                      borderRadius: BorderRadius.circular(HdsRadius.md),
-                    ),
-                    child: ListView.builder(
-                      controller: _scroll,
-                      itemCount: ctl.entries.length + (ctl.loading ? 1 : 0),
-                      itemBuilder: (BuildContext context, int i) {
-                        if (i >= ctl.entries.length) {
-                          return const Padding(
-                            padding: EdgeInsets.all(HdsSpace.md),
-                            child: Center(child: HdsSpinner(size: 20, strokeWidth: 2)),
-                          );
-                        }
-                        return _EntryRow(entry: ctl.entries[i]);
-                      },
-                    ),
-                  ),
+        ),
+        if (v != null) ...<Widget>[
+          const SizedBox(height: HdsSpace.sm),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: StatusBadge(
+              key: const Key('audit.verification'),
+              tone: v.firstBrokenId == null ? HdsTone.success : HdsTone.danger,
+              icon: v.firstBrokenId == null ? Icons.check_circle_outline : Icons.error_outline,
+              label: v.firstBrokenId == null
+                  ? 'All ${v.entries} entries are intact'
+                  : 'Entry ${v.firstBrokenId} was changed, inserted or removed outside the app',
+            ),
           ),
         ],
-      ),
+        if (ctl.error != null) ...<Widget>[const SizedBox(height: HdsSpace.sm), Text(ctl.error!, style: TextStyle(color: c.danger))],
+        const SizedBox(height: HdsSpace.md),
+        Expanded(
+          child: ctl.entries.isEmpty && !ctl.loading
+              ? const EmptyState(
+                  icon: Icons.fact_check_outlined,
+                  title: 'No entries',
+                  message: 'Nothing recorded matches. Entries appear as consequential things are done.',
+                )
+              : DecoratedBox(
+                  decoration: BoxDecoration(
+                    border: Border.all(color: c.border),
+                    borderRadius: BorderRadius.circular(HdsRadius.md),
+                  ),
+                  child: ListView.builder(
+                    controller: _scroll,
+                    itemCount: ctl.entries.length + (ctl.loading ? 1 : 0),
+                    itemBuilder: (BuildContext context, int i) {
+                      if (i >= ctl.entries.length) {
+                        return const Padding(
+                          padding: EdgeInsets.all(HdsSpace.md),
+                          child: Center(child: HdsSpinner(size: HdsSize.iconLg, strokeWidth: 2)),
+                        );
+                      }
+                      return _EntryRow(entry: ctl.entries[i]);
+                    },
+                  ),
+                ),
+        ),
+      ],
     );
   }
 }
@@ -372,7 +370,7 @@ class _EntryRow extends StatelessWidget {
             width: 150,
             child: Text(
               stamp,
-              style: context.mono.copyWith(fontSize: HdsType.caption, color: c.textMuted),
+              style: context.mono.copyWith(fontSize: HdsType.small, color: c.textMuted),
             ),
           ),
           SizedBox(

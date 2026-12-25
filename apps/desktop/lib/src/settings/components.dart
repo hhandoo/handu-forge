@@ -5,12 +5,13 @@ import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData, FlutterVersion;
 import 'package:material_ui/material_ui.dart';
 
+import '../app/app_controller.dart' show describeError;
 import '../app/scope.dart';
 import '../engine/engine.dart';
 
-/// Where the full list of every library is, with licences.
+/// Where the full list of every library is, with licenses.
 const String fullListNote =
-    'Every library the app contains, with its licence, is listed in THIRD_PARTY_NOTICES.txt in the installation '
+    'Every library the app contains, with its license, is listed in THIRD_PARTY_NOTICES.txt in the installation '
     'folder and in the CycloneDX SBOM (handu-forge-<version>-sbom.cdx.json) published with each release.';
 
 /// The Flutter and Dart rows, which only the UI knows. Flutter's version is
@@ -112,7 +113,7 @@ class _ComponentsSectionState extends State<ComponentsSection> {
       if (!mounted) {
         return;
       }
-      setState(() => _error = 'Could not read the component versions: $e');
+      setState(() => _error = 'Could not read the component versions: ${describeError(e)}');
     }
   }
 
@@ -143,7 +144,7 @@ class _ComponentsSectionState extends State<ComponentsSection> {
             TextButton.icon(
               key: const Key('settings.components.copy'),
               onPressed: rows == null ? null : _copy,
-              icon: const Icon(Icons.copy, size: 16),
+              icon: const Icon(Icons.copy),
               label: const Text('Copy'),
             ),
           ],
@@ -158,7 +159,7 @@ class _ComponentsSectionState extends State<ComponentsSection> {
         else if (rows == null)
           const Row(
             children: <Widget>[
-              HdsSpinner(size: 14, strokeWidth: 2, semanticsLabel: null),
+              HdsSpinner(size: HdsSize.iconSm, strokeWidth: 2, semanticsLabel: null),
               SizedBox(width: HdsSpace.sm),
               Text('Reading versions…'),
             ],
@@ -167,13 +168,13 @@ class _ComponentsSectionState extends State<ComponentsSection> {
           for (final group in <String>{for (final r in rows) r.group}) ...<Widget>[
             Padding(
               padding: const EdgeInsets.only(top: HdsSpace.sm, bottom: HdsSpace.xs),
-              child: Text(group, style: context.text.labelMedium?.copyWith(color: c.textMuted)),
+              child: HdsSectionLabel(group),
             ),
             KeyValueTable(
               selectable: true,
               labelWidth: 240,
               rows: <(String, String)>[
-                for (final r in rows.where((r) => r.group == group)) (r.name, r.note.isEmpty ? _shown(r) : '${_shown(r)}  ·  ${r.note}'),
+                for (final r in rows.where((r) => r.group == group)) (r.name, r.note.isEmpty ? _shown(r) : '${_shown(r)} (${r.note})'),
               ],
             ),
           ],
