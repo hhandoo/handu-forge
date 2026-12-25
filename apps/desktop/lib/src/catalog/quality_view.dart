@@ -11,6 +11,7 @@ import 'catalog_controller.dart';
 import 'catalog_page.dart' show catalogTime;
 import 'quality_controller.dart';
 import 'quality_dialogs.dart';
+import 'quality_table.dart';
 
 /// The Quality view of the Catalogue: a scorecard per table, the rules of
 /// the selected table with their latest results and examples of failing
@@ -46,7 +47,7 @@ class QualityView extends StatelessWidget {
               FilledButton(
                 key: const ValueKey<String>('q-add-empty'),
                 onPressed: () => _addRule(context, controller, q.selected),
-                child: const Text('Add Rule…'),
+                child: const Text('Add rule…'),
               ),
             ],
           );
@@ -74,7 +75,7 @@ class QualityView extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             _QualityBar(controller: controller),
-            if (q.loading || q.running) const HdsActivityBar() else const SizedBox(height: 2),
+            if (q.loading || q.running) const HdsActivityBar() else const SizedBox(height: HdsSpace.xxs),
             Expanded(child: body),
           ],
         );
@@ -98,40 +99,33 @@ Future<void> _approveFlow(BuildContext context, QualityController q, QualityRule
   final c = context.hds;
   final ok = await showDialog<bool>(
     context: context,
-    builder: (BuildContext ctx) => AlertDialog(
-      title: Text('Approve the ${rule.kind == 'custom_python' ? 'Python' : 'query'} of "${rule.name}"?'),
-      content: SizedBox(
-        width: 560,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Text(
-              rule.kind == 'custom_python'
-                  ? 'This Python was written or changed somewhere else, such as in a pull. It runs in a Python kernel on this '
-                        'computer, with your permissions, only once you approve it here. Read all of it first.'
-                  : 'This query was written or changed somewhere else, such as in a pull. It runs against the table\'s database '
-                        'on this computer only once you approve it here. Read it first; only a single query that reads is accepted.',
+    builder: (BuildContext ctx) => HdsDialog(
+      title: 'Approve the ${rule.kind == 'custom_python' ? 'Python' : 'query'} of "${rule.name}"?',
+      width: HdsSize.dialogLg,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Text(
+            rule.kind == 'custom_python'
+                ? 'This Python was written or changed somewhere else, such as in a pull. It runs in a Python kernel on this '
+                      'computer, with your permissions, only once you approve it here. Read all of it first.'
+                : 'This query was written or changed somewhere else, such as in a pull. It runs against the table\'s database '
+                      'on this computer only once you approve it here. Read it first; only a single query that reads is accepted.',
+          ),
+          const SizedBox(height: HdsSpace.md),
+          Container(
+            key: const ValueKey<String>('q-approve-sql'),
+            constraints: const BoxConstraints(maxHeight: 260),
+            padding: const EdgeInsets.all(HdsSpace.md),
+            decoration: BoxDecoration(
+              color: c.panelAlt,
+              borderRadius: BorderRadius.circular(HdsRadius.sm),
+              border: Border.all(color: c.border),
             ),
-            const SizedBox(height: HdsSpace.md),
-            Container(
-              key: const ValueKey<String>('q-approve-sql'),
-              constraints: const BoxConstraints(maxHeight: 260),
-              padding: const EdgeInsets.all(HdsSpace.md),
-              decoration: BoxDecoration(
-                color: c.panelAlt,
-                borderRadius: BorderRadius.circular(HdsRadius.sm),
-                border: Border.all(color: c.border),
-              ),
-              child: SingleChildScrollView(
-                child: SelectableText(
-                  rule.kind == 'custom_python' ? rule.code : rule.sql,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: HdsType.body),
-                ),
-              ),
-            ),
-          ],
-        ),
+            child: SingleChildScrollView(child: SelectableText(rule.kind == 'custom_python' ? rule.code : rule.sql, style: context.mono)),
+          ),
+        ],
       ),
       actions: <Widget>[
         TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
@@ -183,7 +177,7 @@ class _QualityBar extends StatelessWidget {
             OutlinedButton.icon(
               key: const ValueKey<String>('q-stop'),
               onPressed: q.stopping ? null : q.stop,
-              icon: const Icon(Icons.stop, size: 16),
+              icon: const Icon(Icons.stop),
               label: Text(q.stopping ? 'Stopping…' : 'Stop'),
             ),
             const SizedBox(width: HdsSpace.md),
@@ -198,15 +192,15 @@ class _QualityBar extends StatelessWidget {
             FilledButton.icon(
               key: const ValueKey<String>('q-run'),
               onPressed: enabled == 0 || q.saving ? null : () => unawaited(q.run(asset: asset)),
-              icon: const Icon(Icons.play_arrow, size: 16),
-              label: Text(asset == null ? 'Run All Checks' : 'Run Checks of ${qualityTableName(asset)}'),
+              icon: const Icon(Icons.play_arrow),
+              label: Text(asset == null ? 'Run all checks' : 'Run checks of ${qualityTable(asset).table}'),
             ),
           const SizedBox(width: HdsSpace.sm),
           TextButton.icon(
             key: const ValueKey<String>('q-add'),
             onPressed: q.saving ? null : () => _addRule(context, controller, asset),
-            icon: const Icon(Icons.add, size: 16),
-            label: const Text('Add Rule…'),
+            icon: const Icon(Icons.add),
+            label: const Text('Add rule…'),
           ),
           const Spacer(),
           if (q.lastRun != null && !q.running)
@@ -232,7 +226,6 @@ class _Scorecards extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = context.hds;
     final q = controller.quality;
     int sum(int Function(QualityScorecardDto) f) => q.scorecards.fold(0, (int a, QualityScorecardDto x) => a + f(x));
     final passed = sum((QualityScorecardDto x) => x.passed);
@@ -259,14 +252,14 @@ class _Scorecards extends StatelessWidget {
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(HdsSpace.lg, HdsSpace.md, HdsSpace.lg, HdsSpace.xs),
-          child: Text('TABLES', style: context.text.labelSmall?.copyWith(color: c.textSubtle)),
+          child: HdsSectionLabel('Tables', count: q.assets.length),
         ),
         for (final asset in q.assets)
           _CardRow(
             key: ValueKey<String>('q-card-$asset'),
             selected: q.selected == asset,
-            title: cards[asset]?.name ?? qualityTableName(asset),
-            subtitle: qualityTableLocation(asset),
+            title: cards[asset]?.name ?? qualityTable(asset).table,
+            subtitle: qualityTable(asset).place,
             score: cards[asset]?.score,
             counts: cards[asset] == null
                 ? null
@@ -325,52 +318,46 @@ class _CardRow extends StatelessWidget {
       if (n != null && n.notRun > 0) '${n.notRun} not run',
       if (n != null && n.failed + n.warnings + n.errors + n.notRun == 0 && n.passed > 0) 'all ${n.passed} passed',
     ];
-    return Material(
-      color: selected ? c.selection : Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        hoverColor: c.hover,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.sm + 2),
-          child: Row(
-            children: <Widget>[
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: c.textMuted, fontSize: HdsType.caption),
-                    ),
-                    if (parts.isNotEmpty)
-                      Text(
-                        parts.join(' · '),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: c.textSubtle, fontSize: HdsType.caption),
-                      ),
-                  ],
+    return HdsPressable(
+      onPressed: onTap,
+      selected: selected,
+      marker: true,
+      radius: 0,
+      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.md),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
-              ),
-              const SizedBox(width: HdsSpace.md),
-              Tooltip(
-                message: score == null ? 'No rule checked yet' : 'Share of checked rules that passed',
-                child: Text(
-                  _score(score),
-                  style: TextStyle(fontSize: HdsType.headline, fontWeight: FontWeight.w600, color: scoreColor),
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: c.textMuted, fontSize: HdsType.caption),
                 ),
-              ),
-            ],
+                if (parts.isNotEmpty)
+                  Text(
+                    parts.join(', '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: c.textSubtle, fontSize: HdsType.caption),
+                  ),
+              ],
+            ),
           ),
-        ),
+          const SizedBox(width: HdsSpace.md),
+          Tooltip(
+            message: score == null ? 'No rule checked yet' : 'Share of checked rules that passed',
+            child: Text(_score(score), style: context.text.titleLarge?.copyWith(color: scoreColor)),
+          ),
+        ],
       ),
     );
   }
@@ -389,12 +376,12 @@ String qualityRuleSummary(QualityRuleDto r) {
     'range' => '${r.column} from ${r.min ?? '…'} to ${r.max ?? '…'}',
     'allowed_values' => '${r.column} is one of ${r.values.length} value(s)',
     'pattern' => '${r.column} matches ${r.pattern}',
-    'references' => '${cols(r.columns)} → ${qualityTableName(r.refAsset)} (${cols(r.refColumns)})',
+    'references' => '${cols(r.columns)} → ${qualityTable(r.refAsset).table} (${cols(r.refColumns)})',
     'freshness' =>
       'newest ${r.column} at most ${r.maxAgeHours == r.maxAgeHours.roundToDouble() ? r.maxAgeHours.toInt() : r.maxAgeHours} h old',
     'schema' => '${r.expectedColumns.length} expected column(s)${r.allowExtra ? ', others allowed' : ''}',
     'row_count' => '${r.min ?? '0'} to ${r.max ?? 'any number of'} rows',
-    'reconcile' => 'as many rows as ${qualityTableName(r.refAsset)} (±${r.tolerancePercent}%)',
+    'reconcile' => 'as many rows as ${qualityTable(r.refAsset).table} (±${r.tolerancePercent}%)',
     'custom_sql' => 'rows returned by a query',
     'custom_python' => 'rows found by check(df) in Python',
     _ => r.unreadable ?? 'a check this version cannot read',
@@ -403,7 +390,7 @@ String qualityRuleSummary(QualityRuleDto r) {
     if (r.maxFailed != null) 'up to ${r.maxFailed} failing row(s)',
     if (r.maxFailedPercent != null) 'up to ${r.maxFailedPercent}% failing',
   ];
-  return limits.isEmpty ? check : '$check · ${limits.join(' and ')}';
+  return limits.isEmpty ? check : '$check, ${limits.join(' and ')}';
 }
 
 class _RulesPane extends StatelessWidget {
@@ -426,17 +413,17 @@ class _RulesPane extends StatelessWidget {
         children: <Widget>[
           WorkspaceHeader(
             key: const ValueKey<String>('q-header'),
-            title: asset == null ? 'All tables' : qualityTableName(asset),
+            title: asset == null ? 'All tables' : qualityTable(asset).table,
             subtitle: asset == null
                 ? '${q.rules.length} rule(s) on ${q.assets.length} table(s)'
-                : '${qualityTableLocation(asset)} · ${rules.length} rule(s)',
-            leading: const IconTile(icon: Icons.fact_check_outlined, size: 34),
+                : '${qualityTable(asset).place}, ${rules.length} rule(s)',
+            leading: const IconTile(icon: Icons.fact_check_outlined),
             actions: <Widget>[
               if (asset != null)
                 TextButton.icon(
                   key: const ValueKey<String>('q-open-asset'),
                   onPressed: () => onOpenAsset(asset),
-                  icon: const Icon(Icons.info_outline, size: 16),
+                  icon: const Icon(Icons.info_outline),
                   label: const Text('Show in Assets'),
                 ),
               if (card != null)
@@ -507,153 +494,159 @@ class _RuleRow extends StatelessWidget {
     final sample = run != null && last != null && run.result.runId == last.runId ? run.sample : null;
     final needsApproval = (r.kind == 'custom_sql' || r.kind == 'custom_python') && !r.approved;
     final idle = !q.running && !q.saving;
-    return Padding(
-      key: ValueKey<String>('q-rule-${r.id}'),
-      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.xl, vertical: HdsSpace.md),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    Widget time(String at) => Text(
+      catalogTime(at),
+      style: TextStyle(color: c.textSubtle, fontSize: HdsType.caption),
+    );
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints box) {
+        final narrow = box.maxWidth < 480;
+        return Padding(
+          key: ValueKey<String>('q-rule-${r.id}'),
+          padding: const EdgeInsets.symmetric(horizontal: HdsSpace.xl, vertical: HdsSpace.md),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              SizedBox(
-                width: 96,
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: r.enabled
-                      ? QualityStatusBadge(status: last?.status)
-                      : const StatusBadge(label: 'Off', icon: Icons.toggle_off_outlined),
-                ),
-              ),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Row(
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  SizedBox(
+                    width: 96,
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: r.enabled
+                          ? QualityStatusBadge(status: last?.status)
+                          : const StatusBadge(label: 'Off', icon: Icons.toggle_off_outlined),
+                    ),
+                  ),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        Flexible(
-                          child: Text(
-                            r.name,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontWeight: FontWeight.w600, color: r.enabled ? null : c.textMuted),
-                          ),
-                        ),
-                        const SizedBox(width: HdsSpace.sm),
-                        Text(
-                          qualityKindLabel(r.kind),
-                          style: TextStyle(color: c.textSubtle, fontSize: HdsType.caption),
-                        ),
-                        if (r.severity == 'warning') ...<Widget>[
-                          const SizedBox(width: HdsSpace.sm),
-                          Tooltip(
-                            message: 'Warns instead of failing',
-                            child: Text(
-                              '· warns only',
+                        Wrap(
+                          spacing: HdsSpace.sm,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: <Widget>[
+                            Text(
+                              r.name,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontWeight: FontWeight.w600, color: r.enabled ? null : c.textMuted),
+                            ),
+                            Text(
+                              qualityKindLabel(r.kind),
                               style: TextStyle(color: c.textSubtle, fontSize: HdsType.caption),
                             ),
+                            if (r.severity == 'warning')
+                              const Tooltip(
+                                message: 'Warns instead of failing',
+                                child: StatusBadge(label: 'Warns only'),
+                              ),
+                          ],
+                        ),
+                        Text(
+                          <String>[if (showTable) qualityTable(r.asset).table, qualityRuleSummary(r)].join(': '),
+                          style: TextStyle(color: c.textMuted, fontSize: HdsType.caption),
+                        ),
+                        if (last != null && narrow) time(last.at),
+                        if (last != null && (last.observed.isNotEmpty || last.message.isNotEmpty)) ...<Widget>[
+                          const SizedBox(height: HdsSpace.xxs),
+                          SelectableText(
+                            last.observed.isNotEmpty ? last.observed : last.message,
+                            key: ValueKey<String>('q-observed-${r.id}'),
+                            style: TextStyle(color: last.status == 'error' ? c.danger : null),
+                          ),
+                        ],
+                        if (needsApproval) ...<Widget>[
+                          Padding(
+                            padding: const EdgeInsets.only(top: HdsSpace.xs),
+                            child: Row(
+                              children: <Widget>[
+                                Icon(Icons.gpp_maybe_outlined, size: HdsSize.iconMd, color: c.warning),
+                                const SizedBox(width: HdsSpace.xs),
+                                Flexible(
+                                  child: Text(
+                                    'Its ${r.kind == 'custom_python' ? 'Python' : 'query'} has not been approved on this computer, so it is skipped.',
+                                    style: TextStyle(color: c.textMuted, fontSize: HdsType.caption),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          TextButton(
+                            key: ValueKey<String>('q-approve-${r.id}'),
+                            onPressed: idle ? () => _approveFlow(context, q, r) : null,
+                            child: const Text('Review and approve…'),
                           ),
                         ],
                       ],
                     ),
-                    Text(
-                      <String>[if (showTable) qualityTableName(r.asset), qualityRuleSummary(r)].join(' · '),
-                      style: TextStyle(color: c.textMuted, fontSize: HdsType.caption),
+                  ),
+                  const SizedBox(width: HdsSpace.md),
+                  if (last != null && !narrow)
+                    Padding(
+                      padding: const EdgeInsets.only(top: HdsSpace.xxs),
+                      child: time(last.at),
                     ),
-                    if (last != null && (last.observed.isNotEmpty || last.message.isNotEmpty)) ...<Widget>[
-                      const SizedBox(height: 2),
-                      SelectableText(
-                        last.observed.isNotEmpty ? last.observed : last.message,
-                        key: ValueKey<String>('q-observed-${r.id}'),
-                        style: TextStyle(color: last.status == 'error' ? c.danger : null),
+                  PopupMenuButton<String>(
+                    key: ValueKey<String>('q-rule-menu-${r.id}'),
+                    tooltip: 'Rule actions',
+                    icon: const Icon(Icons.more_horiz),
+                    enabled: idle,
+                    onSelected: (String v) {
+                      switch (v) {
+                        case 'run':
+                          unawaited(q.run(ruleIds: <String>[r.id]));
+                        case 'edit':
+                          unawaited(showQualityRuleDialog(context, q, r));
+                        case 'history':
+                          unawaited(showQualityHistoryDialog(context, q, r));
+                        case 'toggle':
+                          unawaited(q.setEnabled(r, !r.enabled));
+                        case 'delete':
+                          unawaited(_deleteFlow(context, q, r));
+                      }
+                    },
+                    itemBuilder: (BuildContext ctx) => <PopupMenuEntry<String>>[
+                      PopupMenuItem<String>(
+                        key: ValueKey<String>('q-rule-run-${r.id}'),
+                        value: 'run',
+                        enabled: r.enabled,
+                        child: const Text('Run this rule'),
                       ),
+                      PopupMenuItem<String>(
+                        key: ValueKey<String>('q-rule-edit-${r.id}'),
+                        value: 'edit',
+                        enabled: r.kind != 'unknown',
+                        child: const Text('Edit…'),
+                      ),
+                      PopupMenuItem<String>(
+                        key: ValueKey<String>('q-rule-history-${r.id}'),
+                        value: 'history',
+                        child: const Text('History…'),
+                      ),
+                      PopupMenuItem<String>(
+                        key: ValueKey<String>('q-rule-toggle-${r.id}'),
+                        value: 'toggle',
+                        enabled: r.kind != 'unknown',
+                        child: Text(r.enabled ? 'Turn off' : 'Turn on'),
+                      ),
+                      const PopupMenuDivider(),
+                      PopupMenuItem<String>(key: ValueKey<String>('q-rule-delete-${r.id}'), value: 'delete', child: const Text('Remove…')),
                     ],
-                    if (needsApproval)
-                      Padding(
-                        padding: const EdgeInsets.only(top: HdsSpace.xs),
-                        child: Row(
-                          children: <Widget>[
-                            Icon(Icons.gpp_maybe_outlined, size: 16, color: c.warning),
-                            const SizedBox(width: HdsSpace.xs),
-                            Flexible(
-                              child: Text(
-                                'Its ${r.kind == 'custom_python' ? 'Python' : 'query'} has not been approved on this computer, so it is skipped.',
-                                style: TextStyle(color: c.textMuted, fontSize: HdsType.caption),
-                              ),
-                            ),
-                            TextButton(
-                              key: ValueKey<String>('q-approve-${r.id}'),
-                              onPressed: idle ? () => _approveFlow(context, q, r) : null,
-                              child: const Text('Review and Approve…'),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: HdsSpace.md),
-              if (last != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Text(
-                    catalogTime(last.at),
-                    style: TextStyle(color: c.textSubtle, fontSize: HdsType.caption),
                   ),
-                ),
-              PopupMenuButton<String>(
-                key: ValueKey<String>('q-rule-menu-${r.id}'),
-                tooltip: 'Rule actions',
-                icon: const Icon(Icons.more_horiz, size: 18),
-                enabled: idle,
-                onSelected: (String v) {
-                  switch (v) {
-                    case 'run':
-                      unawaited(q.run(ruleIds: <String>[r.id]));
-                    case 'edit':
-                      unawaited(showQualityRuleDialog(context, q, r));
-                    case 'history':
-                      unawaited(showQualityHistoryDialog(context, q, r));
-                    case 'toggle':
-                      unawaited(q.setEnabled(r, !r.enabled));
-                    case 'delete':
-                      unawaited(_deleteFlow(context, q, r));
-                  }
-                },
-                itemBuilder: (BuildContext ctx) => <PopupMenuEntry<String>>[
-                  PopupMenuItem<String>(
-                    key: ValueKey<String>('q-rule-run-${r.id}'),
-                    value: 'run',
-                    enabled: r.enabled,
-                    child: const Text('Run This Rule'),
-                  ),
-                  PopupMenuItem<String>(
-                    key: ValueKey<String>('q-rule-edit-${r.id}'),
-                    value: 'edit',
-                    enabled: r.kind != 'unknown',
-                    child: const Text('Edit…'),
-                  ),
-                  PopupMenuItem<String>(key: ValueKey<String>('q-rule-history-${r.id}'), value: 'history', child: const Text('History…')),
-                  PopupMenuItem<String>(
-                    key: ValueKey<String>('q-rule-toggle-${r.id}'),
-                    value: 'toggle',
-                    enabled: r.kind != 'unknown',
-                    child: Text(r.enabled ? 'Turn Off' : 'Turn On'),
-                  ),
-                  const PopupMenuDivider(),
-                  PopupMenuItem<String>(key: ValueKey<String>('q-rule-delete-${r.id}'), value: 'delete', child: const Text('Remove…')),
                 ],
               ),
+              if (sample != null) ...<Widget>[
+                const SizedBox(height: HdsSpace.sm),
+                Padding(
+                  padding: const EdgeInsets.only(left: 96),
+                  child: QualitySampleTable(key: ValueKey<String>('q-sample-${r.id}'), sample: sample),
+                ),
+              ],
             ],
           ),
-          if (sample != null) ...<Widget>[
-            const SizedBox(height: HdsSpace.sm),
-            Padding(
-              padding: const EdgeInsets.only(left: 96),
-              child: QualitySampleTable(key: ValueKey<String>('q-sample-${r.id}'), sample: sample),
-            ),
-          ],
-        ],
-      ),
+        );
+      },
     );
   }
 }
@@ -701,15 +694,12 @@ class QualitySampleTable extends StatelessWidget {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: <Widget>[
-                            Text(
-                              col,
-                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: HdsType.small),
-                            ),
+                            Text(col, style: context.text.labelMedium),
                             if (masked.contains(col)) ...<Widget>[
                               const SizedBox(width: HdsSpace.xs),
                               Tooltip(
-                                message: 'Hidden: the catalogue flags this as sensitive',
-                                child: Icon(Icons.lock_outline, size: 12, color: c.textMuted),
+                                message: 'Hidden: the catalog flags this as sensitive',
+                                child: Icon(Icons.lock_outline, size: HdsSize.iconSm, color: c.textMuted),
                               ),
                             ],
                           ],
@@ -728,14 +718,9 @@ class QualitySampleTable extends StatelessWidget {
                             child: v == null
                                 ? Text(
                                     'NULL',
-                                    style: TextStyle(color: c.nullValue, fontStyle: FontStyle.italic, fontSize: HdsType.small),
+                                    style: context.mono.copyWith(color: c.nullValue, fontStyle: FontStyle.italic),
                                   )
-                                : Text(
-                                    v,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: HdsType.small),
-                                  ),
+                                : Text(v, maxLines: 2, overflow: TextOverflow.ellipsis, style: context.mono),
                           ),
                         ),
                     ],
@@ -864,10 +849,10 @@ class _QualityTrendChartState extends State<QualityTrendChart> {
           width: tipWidth,
           padding: const EdgeInsets.all(HdsSpace.sm),
           decoration: BoxDecoration(
-            color: c.panel,
-            borderRadius: BorderRadius.circular(HdsRadius.sm),
-            border: Border.all(color: c.borderStrong),
-            boxShadow: HdsElevation.raised(Theme.of(context).brightness),
+            color: c.popover,
+            borderRadius: BorderRadius.circular(HdsRadius.md),
+            border: Border.all(color: c.border),
+            boxShadow: HdsElevation.overlay(Theme.of(context).brightness),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -879,7 +864,7 @@ class _QualityTrendChartState extends State<QualityTrendChart> {
               ),
               Text(rate == null ? 'Nothing checked' : '${rate.round()}% passed', style: const TextStyle(fontWeight: FontWeight.w600)),
               Text(
-                '${p.passed} passed · ${p.warnings} warning(s) · ${p.failed} failed · ${p.errors} error(s)',
+                '${p.passed} passed, ${p.warnings} warning(s), ${p.failed} failed, ${p.errors} error(s)',
                 style: const TextStyle(fontSize: HdsType.small),
               ),
             ],
@@ -929,7 +914,7 @@ class _TrendPainter extends CustomPainter {
     final tp = TextPainter(
       text: TextSpan(
         text: s,
-        style: TextStyle(color: label, fontSize: HdsType.caption),
+        style: HdsFonts.sansStyle(size: HdsType.caption, color: label),
       ),
       textDirection: TextDirection.ltr,
       textAlign: align,
@@ -939,7 +924,9 @@ class _TrendPainter extends CustomPainter {
       TextAlign.center => at.dx - tp.width / 2,
       _ => at.dx,
     };
-    tp.paint(canvas, Offset(dx, at.dy - tp.height / 2));
+    tp
+      ..paint(canvas, Offset(dx, at.dy - tp.height / 2))
+      ..dispose();
   }
 
   @override

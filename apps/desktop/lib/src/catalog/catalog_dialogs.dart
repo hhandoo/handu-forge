@@ -8,6 +8,7 @@ import '../app/app_controller.dart';
 import '../connections/connections_controller.dart';
 import '../engine/engine.dart';
 import 'catalog_controller.dart';
+import 'quality_table.dart';
 
 /// What the person chose to read in "Read a connection".
 class ScanRequest {
@@ -22,7 +23,7 @@ class ScanRequest {
 }
 
 /// Asks which open connection to read. Lists only connections with an open
-/// session: the catalogue never opens one itself.
+/// session: the catalog never opens one itself.
 Future<ScanRequest?> showScanDialog(BuildContext context, ConnectionsController connections, AppController app) => showDialog<ScanRequest>(
   context: context,
   builder: (BuildContext ctx) => _ScanDialog(connections: connections, app: app),
@@ -70,14 +71,12 @@ class _ScanDialogState extends State<_ScanDialog> {
     final c = context.hds;
     final open = _open;
     if (open.isEmpty) {
-      return AlertDialog(
-        title: const Text('Read a connection'),
-        content: const SizedBox(
-          width: 460,
-          child: Text(
-            'No connection is open. Connect to a database in Connections first: the catalogue reads only connections you '
-            'opened, and reads their table and view names and columns, never their rows.',
-          ),
+      return HdsDialog(
+        title: 'Read a connection',
+        width: HdsSize.dialogMd,
+        content: const Text(
+          'No connection is open. Connect to a database in Connections first: the catalog reads only connections you '
+          'opened, and reads their table and view names and columns, never their rows.',
         ),
         actions: <Widget>[
           TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Close')),
@@ -93,50 +92,50 @@ class _ScanDialogState extends State<_ScanDialog> {
       );
     }
     final max = _maxValue;
-    return AlertDialog(
-      title: const Text('Read a connection'),
-      content: SizedBox(
-        width: 460,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Text(
-              'Reads the names, columns and types of the tables and views in one database of an open connection, '
-              'never their rows. Assets of that database that are no longer there are marked missing; nothing is deleted.',
-              style: TextStyle(color: c.textMuted),
-            ),
-            const SizedBox(height: HdsSpace.lg),
-            DropdownButtonFormField<String>(
+    return HdsDialog(
+      title: 'Read a connection',
+      width: HdsSize.dialogMd,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Text(
+            'Reads the names, columns and types of the tables and views in one database of an open connection, '
+            'never their rows. Assets of that database that are no longer there are marked missing; nothing is deleted.',
+            style: TextStyle(color: c.textMuted),
+          ),
+          const SizedBox(height: HdsSpace.lg),
+          HdsField(
+            label: 'Connection',
+            child: DropdownButtonFormField<String>(
               key: const ValueKey<String>('cat-scan-connection'),
               initialValue: _id,
-              decoration: const InputDecoration(labelText: 'Connection'),
               items: <DropdownMenuItem<String>>[for (final p in open) DropdownMenuItem<String>(value: p.id, child: Text(p.name))],
               onChanged: (String? v) => setState(() {
                 _id = v;
                 _database.text = v == null ? '' : widget.connections.sessions[v]?.currentDatabase ?? '';
               }),
             ),
-            const SizedBox(height: HdsSpace.md),
-            TextField(
-              key: const ValueKey<String>('cat-scan-database'),
-              controller: _database,
-              decoration: const InputDecoration(labelText: 'Database', helperText: 'Empty: the database the session is using'),
-            ),
-            const SizedBox(height: HdsSpace.md),
-            TextField(
+          ),
+          const SizedBox(height: HdsSpace.md),
+          HdsField(
+            label: 'Database',
+            helper: 'Empty: the database the session is using',
+            child: TextField(key: const ValueKey<String>('cat-scan-database'), controller: _database),
+          ),
+          const SizedBox(height: HdsSpace.md),
+          HdsField(
+            label: 'Read at most this many tables and views',
+            error: max == null ? 'From 1 to 10,000' : null,
+            child: TextField(
               key: const ValueKey<String>('cat-scan-max'),
               controller: _max,
               keyboardType: TextInputType.number,
               inputFormatters: <TextInputFormatter>[FilteringTextInputFormatter.digitsOnly],
               onChanged: (_) => setState(() {}),
-              decoration: InputDecoration(
-                labelText: 'Read at most this many tables and views',
-                errorText: max == null ? 'From 1 to 10,000' : null,
-              ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
       actions: <Widget>[
         TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
@@ -191,43 +190,40 @@ class _TermDialogState extends State<_TermDialog> {
   @override
   Widget build(BuildContext context) {
     final t = widget.term;
-    return AlertDialog(
-      title: Text(t == null ? 'New glossary term' : 'Edit "${t.name}"'),
-      content: SizedBox(
-        width: 480,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            TextField(
+    return HdsDialog(
+      title: t == null ? 'New glossary term' : 'Edit "${t.name}"',
+      width: HdsSize.dialogMd,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          HdsField(
+            label: 'Name',
+            required: true,
+            child: TextField(
               key: const ValueKey<String>('cat-term-name'),
               controller: _name,
               autofocus: true,
               onChanged: (_) => setState(() {}),
-              decoration: const InputDecoration(labelText: 'Name'),
             ),
-            const SizedBox(height: HdsSpace.md),
-            TextField(
-              key: const ValueKey<String>('cat-term-definition'),
-              controller: _definition,
-              minLines: 3,
-              maxLines: 8,
-              decoration: const InputDecoration(labelText: 'Definition', alignLabelWithHint: true),
-            ),
-            const SizedBox(height: HdsSpace.md),
-            TextField(
-              key: const ValueKey<String>('cat-term-synonyms'),
-              controller: _synonyms,
-              decoration: const InputDecoration(labelText: 'Synonyms', helperText: 'Separated by commas; search finds the term by them'),
-            ),
-            const SizedBox(height: HdsSpace.md),
-            TextField(
-              key: const ValueKey<String>('cat-term-owner'),
-              controller: _owner,
-              decoration: const InputDecoration(labelText: 'Owner'),
-            ),
-          ],
-        ),
+          ),
+          const SizedBox(height: HdsSpace.md),
+          HdsField(
+            label: 'Definition',
+            child: TextField(key: const ValueKey<String>('cat-term-definition'), controller: _definition, minLines: 3, maxLines: 8),
+          ),
+          const SizedBox(height: HdsSpace.md),
+          HdsField(
+            label: 'Synonyms',
+            helper: 'Separated by commas; search finds the term by them',
+            child: TextField(key: const ValueKey<String>('cat-term-synonyms'), controller: _synonyms),
+          ),
+          const SizedBox(height: HdsSpace.md),
+          HdsField(
+            label: 'Owner',
+            child: TextField(key: const ValueKey<String>('cat-term-owner'), controller: _owner),
+          ),
+        ],
       ),
       actions: <Widget>[
         TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
@@ -293,70 +289,68 @@ class _ColumnNoteDialogState extends State<_ColumnNoteDialog> {
   Widget build(BuildContext context) {
     final c = context.hds;
     final n = widget.note;
-    return AlertDialog(
-      title: Text('Column ${n.column}'),
-      content: SizedBox(
-        width: 520,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+    return HdsDialog(
+      title: 'Column ${n.column}',
+      width: HdsSize.dialogLg,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          if (widget.dataType.isNotEmpty) Text(widget.dataType, style: context.mono.copyWith(color: c.textMuted)),
+          const SizedBox(height: HdsSpace.md),
+          HdsField(
+            label: 'Description',
+            child: TextField(
+              key: const ValueKey<String>('cat-colnote-description'),
+              controller: _description,
+              autofocus: true,
+              minLines: 2,
+              maxLines: 6,
+            ),
+          ),
+          const SizedBox(height: HdsSpace.lg),
+          const HdsSectionLabel('Sensitive data'),
+          const SizedBox(height: HdsSpace.xs),
+          Wrap(
+            spacing: HdsSpace.xs,
+            runSpacing: HdsSpace.xs,
             children: <Widget>[
-              if (widget.dataType.isNotEmpty) Text(widget.dataType, style: context.mono.copyWith(color: c.textMuted)),
-              const SizedBox(height: HdsSpace.md),
-              TextField(
-                key: const ValueKey<String>('cat-colnote-description'),
-                controller: _description,
-                autofocus: true,
-                minLines: 2,
-                maxLines: 6,
-                decoration: const InputDecoration(labelText: 'Description', alignLabelWithHint: true),
-              ),
-              const SizedBox(height: HdsSpace.lg),
-              Text('Sensitive data', style: context.text.labelLarge),
-              const SizedBox(height: HdsSpace.xs),
-              Wrap(
-                spacing: HdsSpace.xs,
-                runSpacing: HdsSpace.xs,
-                children: <Widget>[
-                  for (final s in catalogSensitivities)
-                    FilterChip(
-                      key: ValueKey<String>('cat-colnote-sens-${s.$1}'),
-                      label: Text(s.$2),
-                      selected: _sensitivity.contains(s.$1),
-                      visualDensity: VisualDensity.compact,
-                      onSelected: (bool v) => setState(() => v ? _sensitivity.add(s.$1) : _sensitivity.remove(s.$1)),
-                    ),
-                ],
-              ),
-              const SizedBox(height: HdsSpace.lg),
-              TextField(
-                key: const ValueKey<String>('cat-colnote-tags'),
-                controller: _tags,
-                decoration: const InputDecoration(labelText: 'Tags', helperText: 'Separated by commas'),
-              ),
-              if (widget.glossary.isNotEmpty) ...<Widget>[
-                const SizedBox(height: HdsSpace.lg),
-                Text('Glossary terms', style: context.text.labelLarge),
-                const SizedBox(height: HdsSpace.xs),
-                Wrap(
-                  spacing: HdsSpace.xs,
-                  runSpacing: HdsSpace.xs,
-                  children: <Widget>[
-                    for (final t in widget.glossary)
-                      FilterChip(
-                        key: ValueKey<String>('cat-colnote-term-${t.id}'),
-                        label: Text(t.name),
-                        selected: _terms.contains(t.id),
-                        visualDensity: VisualDensity.compact,
-                        onSelected: (bool v) => setState(() => v ? _terms.add(t.id) : _terms.remove(t.id)),
-                      ),
-                  ],
+              for (final s in catalogSensitivities)
+                FilterChip(
+                  key: ValueKey<String>('cat-colnote-sens-${s.$1}'),
+                  label: Text(s.$2),
+                  selected: _sensitivity.contains(s.$1),
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (bool v) => setState(() => v ? _sensitivity.add(s.$1) : _sensitivity.remove(s.$1)),
                 ),
-              ],
             ],
           ),
-        ),
+          const SizedBox(height: HdsSpace.lg),
+          HdsField(
+            label: 'Tags',
+            helper: 'Separated by commas',
+            child: TextField(key: const ValueKey<String>('cat-colnote-tags'), controller: _tags),
+          ),
+          if (widget.glossary.isNotEmpty) ...<Widget>[
+            const SizedBox(height: HdsSpace.lg),
+            const HdsSectionLabel('Glossary terms'),
+            const SizedBox(height: HdsSpace.xs),
+            Wrap(
+              spacing: HdsSpace.xs,
+              runSpacing: HdsSpace.xs,
+              children: <Widget>[
+                for (final t in widget.glossary)
+                  FilterChip(
+                    key: ValueKey<String>('cat-colnote-term-${t.id}'),
+                    label: Text(t.name),
+                    selected: _terms.contains(t.id),
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (bool v) => setState(() => v ? _terms.add(t.id) : _terms.remove(t.id)),
+                  ),
+              ],
+            ),
+          ],
+        ],
       ),
       actions: <Widget>[
         TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
@@ -439,10 +433,11 @@ class _MoveNotesDialogState extends State<_MoveNotesDialog> {
     final shown = (_hits ?? const <CatalogHitDto>[])
         .where((CatalogHitDto h) => f.isEmpty || h.name.toLowerCase().contains(f) || h.location.toLowerCase().contains(f))
         .toList();
-    return AlertDialog(
-      title: Text('Move the notes on ${widget.from.name}'),
+    return HdsDialog(
+      title: 'Move the notes on ${widget.from.name}',
+      width: HdsSize.dialogLg,
+      scrollable: false,
       content: SizedBox(
-        width: 520,
         height: 420,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -457,7 +452,11 @@ class _MoveNotesDialogState extends State<_MoveNotesDialog> {
               key: const ValueKey<String>('cat-move-filter'),
               autofocus: true,
               onChanged: (String v) => setState(() => _filter = v),
-              decoration: const InputDecoration(isDense: true, hintText: 'Filter', prefixIcon: Icon(Icons.search, size: 16)),
+              decoration: const InputDecoration(
+                isDense: true,
+                hintText: 'Filter',
+                prefixIcon: Icon(Icons.search, size: HdsSize.iconMd),
+              ),
             ),
             const SizedBox(height: HdsSpace.sm),
             Expanded(
@@ -481,7 +480,7 @@ class _MoveNotesDialogState extends State<_MoveNotesDialog> {
                             selected: _selected == h.key,
                             selectedTileColor: c.selection,
                             title: Text(h.name),
-                            subtitle: Text(h.location, maxLines: 1, overflow: TextOverflow.ellipsis),
+                            subtitle: Text(catalogPlace(h.key, h.location), maxLines: 1, overflow: TextOverflow.ellipsis),
                             trailing: h.described ? Text('has notes', style: TextStyle(color: c.textMuted)) : null,
                             onTap: () => setState(() => _selected = h.key),
                           ),
@@ -496,7 +495,7 @@ class _MoveNotesDialogState extends State<_MoveNotesDialog> {
         FilledButton(
           key: const ValueKey<String>('cat-move-confirm'),
           onPressed: _selected == null ? null : () => Navigator.of(context).pop(_selected),
-          child: const Text('Move Notes'),
+          child: const Text('Move notes'),
         ),
       ],
     );

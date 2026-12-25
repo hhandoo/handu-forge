@@ -333,7 +333,7 @@ class CatalogController extends ChangeNotifier {
       }
     } catch (e) {
       if (seq == _searchSeq) {
-        app.notify('Could not search the catalogue: ${describeError(e)}', isError: true);
+        app.notify('Could not search the catalog: ${describeError(e)}', isError: true);
       }
     } finally {
       if (seq == _searchSeq) {
@@ -373,7 +373,7 @@ class CatalogController extends ChangeNotifier {
       }
     } catch (e) {
       if (seq == _assetSeq) {
-        app.notify('Could not read $key from the catalogue: ${describeError(e)}', isError: true);
+        app.notify('Could not read $key from the catalog: ${describeError(e)}', isError: true);
       }
     } finally {
       if (seq == _assetSeq) {
@@ -564,7 +564,7 @@ class CatalogController extends ChangeNotifier {
         _notify();
       }
     } catch (e) {
-      app.notify('Could not list what the catalogue has read: ${describeError(e)}', isError: true);
+      app.notify('Could not list what the catalog has read: ${describeError(e)}', isError: true);
     }
   }
 
@@ -630,5 +630,5 @@ String describeScan(CatalogScanDto r) {
     if (r.returned > 0) '${r.returned} back',
   ];
   final cut = r.truncated.isEmpty ? '' : ' (${r.truncated.join(', ')} read only up to the limit)';
-  return 'Catalogue: ${parts.join(', ')}$cut';
+  return 'Catalog: ${parts.join(', ')}$cut';
 }

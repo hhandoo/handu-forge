@@ -12,6 +12,7 @@ import 'catalog_controller.dart';
 import 'catalog_dialogs.dart';
 import 'lineage_view.dart';
 import 'quality_controller.dart' show qualityTableKinds;
+import 'quality_table.dart';
 import 'quality_view.dart';
 
 /// "2026-12-20T09:05:00.000Z" as local "2026-12-20 10:05".
@@ -94,12 +95,12 @@ class _CatalogPageState extends State<CatalogPage> {
             color: c.canvas,
             child: EmptyState(
               icon: Icons.manage_search,
-              title: 'The catalogue belongs to a project',
+              title: 'The catalog belongs to a project',
               message:
                   'Open a project to find, describe, classify and tag its files, tables, models, recipes, pipelines and '
                   'notebooks, keep a glossary, and follow schema changes. What you write is kept in the project folder, '
                   'so it travels with the project and with Git.',
-              actions: <Widget>[FilledButton(onPressed: a.openProject, child: const Text('Open Project'))],
+              actions: <Widget>[FilledButton(onPressed: a.openProject, child: const Text('Open project'))],
             ),
           );
         }
@@ -140,6 +141,30 @@ Future<void> _openAsset(BuildContext context, CatalogController ctl, String key)
   await ctl.select(key);
 }
 
+/// The toolbar's width from which its commands show their labels.
+const double _labelledWidth = 680;
+
+/// A toolbar command that shows its label where there is room for it, and only
+/// its icon in a small window.
+class _ToolbarCommand extends StatelessWidget {
+  const _ToolbarCommand({super.key, required this.compact, required this.icon, required this.label, this.hint, required this.onPressed});
+
+  final bool compact;
+  final IconData icon;
+  final String label;
+  final String? hint;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    if (compact) {
+      return ToolbarIconButton(icon: icon, tooltip: label, onPressed: onPressed);
+    }
+    final button = TextButton.icon(onPressed: onPressed, icon: Icon(icon), label: Text(label));
+    return hint == null ? button : Tooltip(message: hint, child: button);
+  }
+}
+
 class _Workspace extends StatelessWidget {
   const _Workspace({required this.controller});
 
@@ -155,45 +180,56 @@ class _Workspace extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          HdsToolbar(
-            children: <Widget>[
-              HdsViewTabs(
-                key: const ValueKey<String>('cat-views'),
-                labels: const <String>['Assets', 'Lineage', 'Quality', 'Glossary'],
-                counts: <int?>[ctl.result?.total, null, null, ctl.glossary.length],
-                selected: ctl.view.index,
-                onChanged: (int i) => ctl.setView(CatalogView.values[i]),
-              ),
-              const ToolbarSeparator(),
-              TextButton.icon(
-                key: const ValueKey<String>('cat-refresh'),
-                onPressed: idle ? ctl.refresh : null,
-                icon: const Icon(Icons.refresh, size: 16),
-                label: const Text('Refresh'),
-              ),
-              Tooltip(
-                message: 'Reads the tables and views of an open connection',
-                child: TextButton.icon(
-                  key: const ValueKey<String>('cat-scan'),
-                  onPressed: idle ? () => _scanFlow(context, ctl) : null,
-                  icon: const Icon(Icons.storage_outlined, size: 16),
-                  label: const Text('Read a Connection…'),
+          LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints box) => HdsToolbar(
+              children: <Widget>[
+                HdsViewTabs(
+                  key: const ValueKey<String>('cat-views'),
+                  labels: const <String>['Assets', 'Lineage', 'Quality', 'Glossary'],
+                  counts: <int?>[ctl.result?.total, null, null, ctl.glossary.length],
+                  selected: ctl.view.index,
+                  onChanged: (int i) => ctl.setView(CatalogView.values[i]),
                 ),
-              ),
-              if (ctl.view == CatalogView.glossary) ...<Widget>[
                 const ToolbarSeparator(),
-                TextButton.icon(
-                  key: const ValueKey<String>('cat-new-term'),
-                  onPressed: idle ? () => _editTerm(context, ctl, null) : null,
-                  icon: const Icon(Icons.add, size: 16),
-                  label: const Text('New Term'),
+                _ToolbarCommand(
+                  key: const ValueKey<String>('cat-refresh'),
+                  compact: box.maxWidth < _labelledWidth,
+                  icon: Icons.refresh,
+                  label: 'Refresh',
+                  onPressed: idle ? ctl.refresh : null,
+                ),
+                _ToolbarCommand(
+                  key: const ValueKey<String>('cat-scan'),
+                  compact: box.maxWidth < _labelledWidth,
+                  icon: Icons.storage_outlined,
+                  label: 'Read a connection…',
+                  hint: 'Reads the tables and views of an open connection',
+                  onPressed: idle ? () => _scanFlow(context, ctl) : null,
+                ),
+                if (ctl.view == CatalogView.glossary) ...<Widget>[
+                  const ToolbarSeparator(),
+                  _ToolbarCommand(
+                    key: const ValueKey<String>('cat-new-term'),
+                    compact: box.maxWidth < _labelledWidth,
+                    icon: Icons.add,
+                    label: 'New term',
+                    onPressed: idle ? () => _editTerm(context, ctl, null) : null,
+                  ),
+                ],
+                const SizedBox(width: HdsSpace.md),
+                Expanded(
+                  child: Text(
+                    ctl.busy ?? '',
+                    textAlign: TextAlign.end,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: c.textMuted),
+                  ),
                 ),
               ],
-              const Spacer(),
-              if (ctl.busy != null) Text(ctl.busy!, style: TextStyle(color: c.textMuted)),
-            ],
+            ),
           ),
-          if (ctl.busy != null || ctl.searching) const HdsActivityBar() else const SizedBox(height: 2),
+          if (ctl.busy != null || ctl.searching) const HdsActivityBar() else const SizedBox(height: HdsSpace.xxs),
           Expanded(
             child: switch (ctl.view) {
               CatalogView.assets => _AssetsView(controller: ctl),
@@ -281,15 +317,13 @@ class _ResultsPanelState extends State<_ResultsPanel> {
             controller: _query,
             onChanged: ctl.setQuery,
             onSubmitted: (_) => unawaited(ctl.search()),
-            style: const TextStyle(fontSize: HdsType.body),
             decoration: const InputDecoration(
               isDense: true,
               hintText: 'Search names, columns, descriptions, tags, terms',
-              prefixIcon: Icon(Icons.search, size: 16),
+              prefixIcon: Icon(Icons.search, size: HdsSize.iconMd),
               prefixIconConstraints: BoxConstraints(minWidth: 28),
               // The theme's padding keeps the field at least 24 px tall (WCAG
               // target size; checked by accessibility_test.dart).
-              border: OutlineInputBorder(),
             ),
           ),
         ),
@@ -448,26 +482,24 @@ class _MultiMenu extends StatelessWidget {
     return PopupMenuButton<String>(
       tooltip: 'Filter by ${label.toLowerCase()}',
       onSelected: onToggle,
+      borderRadius: BorderRadius.circular(HdsRadius.md),
       itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
         for (final o in options) CheckedPopupMenuItem<String>(value: o.$1, checked: ticked(o.$1), height: 36, child: Text(o.$2)),
       ],
       child: Container(
-        height: 32,
+        height: HdsSize.controlHeight,
         padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md),
         decoration: BoxDecoration(
-          color: on ? c.accentSoft : null,
-          border: Border.all(color: on ? c.accent : c.border),
+          color: on ? c.selection : null,
+          border: Border.all(color: on ? c.accent : c.borderInput),
           borderRadius: BorderRadius.circular(HdsRadius.md),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Text(
-              on ? '$label · ${selected.length}' : label,
-              style: TextStyle(color: on ? c.accent : null, fontSize: HdsType.body),
-            ),
+            Text(on ? '$label (${selected.length})' : label, style: context.text.labelLarge),
             const SizedBox(width: HdsSpace.xxs),
-            Icon(Icons.arrow_drop_down, size: 18, color: on ? c.accent : c.textMuted),
+            Icon(Icons.arrow_drop_down, size: HdsSize.iconMd, color: on ? c.accent : c.textMuted),
           ],
         ),
       ),
@@ -487,75 +519,76 @@ class _HitRow extends StatelessWidget {
     final ctl = controller;
     final h = hit;
     final selected = ctl.selectedKey == h.key;
-    final second = <String>[catalogKindLabel(h.kind), if (h.location.isNotEmpty) h.location].join(' · ');
-    return Material(
-      color: selected ? c.selection : Colors.transparent,
-      child: InkWell(
-        key: ValueKey<String>('cat-hit-${h.key}'),
-        onTap: () async {
-          if (selected || !await _leaveEdit(context, ctl)) {
-            return;
-          }
-          await ctl.select(h.key);
-        },
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg),
-          child: Row(
-            children: <Widget>[
-              Icon(catalogKindIcon(h.kind), size: 18, color: h.missing ? c.textSubtle : c.accent),
-              const SizedBox(width: HdsSpace.md),
-              Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      h.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontWeight: FontWeight.w600,
-                        decoration: h.missing ? TextDecoration.lineThrough : null,
-                        color: h.missing ? c.textMuted : null,
-                      ),
+    final place = catalogPlace(h.key, h.location);
+    final second = <String>[catalogKindLabel(h.kind), if (place.isNotEmpty) place, for (final t in h.tags) '#$t'].join(', ');
+    return HdsPressable(
+      key: ValueKey<String>('cat-hit-${h.key}'),
+      selected: selected,
+      marker: true,
+      radius: 0,
+      onPressed: () async {
+        if (selected || !await _leaveEdit(context, ctl)) {
+          return;
+        }
+        await ctl.select(h.key);
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg),
+        child: Row(
+          children: <Widget>[
+            Icon(catalogKindIcon(h.kind), size: HdsSize.iconMd, color: c.textMuted),
+            const SizedBox(width: HdsSpace.md),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    h.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      decoration: h.missing ? TextDecoration.lineThrough : null,
+                      color: h.missing ? c.textMuted : null,
                     ),
-                    Text(
-                      h.tags.isEmpty ? second : '$second · ${h.tags.map((String t) => '#$t').join(' ')}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.text.bodySmall?.copyWith(color: c.textMuted),
-                    ),
-                  ],
-                ),
+                  ),
+                  Text(
+                    second,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: context.text.bodySmall?.copyWith(color: c.textMuted),
+                  ),
+                ],
               ),
-              const SizedBox(width: HdsSpace.sm),
-              if (h.missing)
-                const StatusBadge(label: 'Missing', tone: HdsTone.danger)
-              else if (!h.seenHere)
-                const Tooltip(
-                  message: 'Not found on this computer; the project has notes about it',
-                  child: StatusBadge(label: 'Notes only'),
-                ),
-              if (h.openDrift > 0) ...<Widget>[
-                const SizedBox(width: HdsSpace.xs),
-                Tooltip(
-                  message: '${h.openDrift} schema change(s) to review',
-                  child: StatusBadge(label: '${h.openDrift}', icon: Icons.difference_outlined, tone: HdsTone.warning),
-                ),
-              ],
-              if (h.sensitive) ...<Widget>[
-                const SizedBox(width: HdsSpace.xs),
-                Tooltip(
-                  message: 'Holds sensitive data',
-                  child: Icon(Icons.shield_outlined, size: 16, color: c.danger),
-                ),
-              ],
-              if (h.classification != null) ...<Widget>[
-                const SizedBox(width: HdsSpace.xs),
-                StatusBadge(label: catalogLabel(catalogClassifications, h.classification!), tone: _classTone(h.classification)),
-              ],
+            ),
+            const SizedBox(width: HdsSpace.sm),
+            if (h.missing)
+              const StatusBadge(label: 'Missing', tone: HdsTone.danger)
+            else if (!h.seenHere)
+              const Tooltip(
+                message: 'Not found on this computer; the project has notes about it',
+                child: StatusBadge(label: 'Notes only'),
+              ),
+            if (h.openDrift > 0) ...<Widget>[
+              const SizedBox(width: HdsSpace.xs),
+              Tooltip(
+                message: '${h.openDrift} schema change(s) to review',
+                child: StatusBadge(label: '${h.openDrift}', icon: Icons.difference_outlined, tone: HdsTone.warning),
+              ),
             ],
-          ),
+            if (h.sensitive) ...<Widget>[
+              const SizedBox(width: HdsSpace.xs),
+              Tooltip(
+                message: 'Holds sensitive data',
+                child: Icon(Icons.shield_outlined, size: HdsSize.iconMd, color: c.danger),
+              ),
+            ],
+            if (h.classification != null) ...<Widget>[
+              const SizedBox(width: HdsSpace.xs),
+              StatusBadge(label: catalogLabel(catalogClassifications, h.classification!), tone: _classTone(h.classification)),
+            ],
+          ],
         ),
       ),
     );
@@ -611,18 +644,18 @@ class _AssetDetail extends StatelessWidget {
               title: a.name,
               subtitle: <String>[
                 catalogKindLabel(a.kind),
-                if (a.location.isNotEmpty) a.location,
+                if (catalogPlace(a.key, a.location).isNotEmpty) catalogPlace(a.key, a.location),
                 // "table" and "view" only repeat the kind.
                 if (a.detail.isNotEmpty && a.detail != 'table' && a.detail != 'view') a.detail,
-              ].join(' · '),
-              leading: IconTile(icon: catalogKindIcon(a.kind), size: 34),
+              ].join(', '),
+              leading: IconTile(icon: catalogKindIcon(a.kind)),
               actions: <Widget>[
                 Tooltip(
                   message: 'What it comes from and what it feeds',
                   child: TextButton.icon(
                     key: const ValueKey<String>('cat-show-lineage'),
                     onPressed: () => unawaited(ctl.showLineage(a.key)),
-                    icon: const Icon(Icons.account_tree_outlined, size: 16),
+                    icon: const Icon(Icons.account_tree_outlined),
                     label: const Text('Lineage'),
                   ),
                 ),
@@ -632,7 +665,7 @@ class _AssetDetail extends StatelessWidget {
                     child: TextButton.icon(
                       key: const ValueKey<String>('cat-show-quality'),
                       onPressed: () => unawaited(ctl.showQuality(a.key)),
-                      icon: const Icon(Icons.fact_check_outlined, size: 16),
+                      icon: const Icon(Icons.fact_check_outlined),
                       label: const Text('Quality'),
                     ),
                   ),
@@ -659,7 +692,7 @@ class _AssetDetail extends StatelessWidget {
                     TextButton(
                       key: const ValueKey<String>('cat-move'),
                       onPressed: idle && !ctl.dirty ? () => _moveFlow(context, ctl, a) : null,
-                      child: const Text('Move Notes…'),
+                      child: const Text('Move notes…'),
                     ),
                   TextButton(
                     key: const ValueKey<String>('cat-forget'),
@@ -686,7 +719,7 @@ class _AssetDetail extends StatelessWidget {
                   TextButton(
                     key: const ValueKey<String>('cat-review'),
                     onPressed: idle ? ctl.reviewDrift : null,
-                    child: const Text('Mark Reviewed'),
+                    child: const Text('Mark reviewed'),
                   ),
                 ],
               ),
@@ -756,7 +789,7 @@ String _sourceLabel(String source) {
     return 'warehouse ${source.substring('warehouse:'.length)}';
   }
   if (source.startsWith('connection:')) {
-    final parts = source.substring('connection:'.length).split('/').map(Uri.decodeComponent).toList();
+    final parts = source.substring('connection:'.length).split('/').map(decodeKeyPart).toList();
     return parts.length == 2 ? 'connection ${parts[0]}, database ${parts[1]}' : 'connection ${parts.join(' ')}';
   }
   return source;
@@ -793,18 +826,14 @@ class _Banner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.hds;
-    final color = switch (tone) {
-      HdsTone.warning => c.warning,
-      HdsTone.danger => c.danger,
-      _ => c.info,
-    };
+    final color = tone.color(c);
     return Container(
-      color: color.withValues(alpha: 0.12),
+      color: tone.tint(c),
       padding: const EdgeInsets.symmetric(horizontal: HdsSpace.xl, vertical: HdsSpace.xs),
       constraints: const BoxConstraints(minHeight: 36),
       child: Row(
         children: <Widget>[
-          Icon(tone == HdsTone.danger ? Icons.error_outline : Icons.info_outline, size: 16, color: color),
+          Icon(tone == HdsTone.danger ? Icons.error_outline : Icons.info_outline, size: HdsSize.iconMd, color: color),
           const SizedBox(width: HdsSpace.sm),
           Expanded(child: Text(text)),
           ...actions,
@@ -835,7 +864,7 @@ class _Overview extends StatelessWidget {
           icon: Icons.history,
           description:
               'Refresh reads the project\'s files and the local warehouses. Connections are read only when you choose '
-              'Read a Connection, and only their table and view definitions.',
+              '"Read a connection", and only their table and view definitions.',
           child: ctl.sources.isEmpty
               ? Text('Nothing has been read yet.', style: TextStyle(color: c.textMuted))
               : Column(
@@ -848,7 +877,7 @@ class _Overview extends StatelessWidget {
                           children: <Widget>[
                             Icon(
                               s.error != null ? Icons.error_outline : Icons.check_circle_outline,
-                              size: 16,
+                              size: HdsSize.iconMd,
                               color: s.error != null ? c.danger : c.success,
                             ),
                             const SizedBox(width: HdsSpace.sm),
@@ -864,7 +893,9 @@ class _Overview extends StatelessWidget {
                                 ],
                               ),
                             ),
-                            Text('${s.assets} · ${catalogTime(s.scannedAt)}', style: TextStyle(color: c.textMuted)),
+                            Text('${s.assets} ${s.assets == 1 ? 'asset' : 'assets'}', style: TextStyle(color: c.textMuted)),
+                            const SizedBox(width: HdsSpace.xl),
+                            Text(catalogTime(s.scannedAt), style: TextStyle(color: c.textMuted)),
                           ],
                         ),
                       ),
@@ -930,54 +961,56 @@ class _AnnotationEditorState extends State<_AnnotationEditor> {
     final unusedTerms = ctl.glossary.where((CatalogTermDto t) => !d.terms.contains(t.id)).toList();
     Widget label(String s) => Padding(
       padding: const EdgeInsets.only(top: HdsSpace.lg, bottom: HdsSpace.xs),
-      child: Text(s, style: context.text.labelLarge),
+      child: HdsSectionLabel(s),
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        TextField(
-          key: const ValueKey<String>('cat-description'),
-          controller: _description,
-          minLines: 2,
-          maxLines: 8,
-          onChanged: (String v) => ctl.edit(copyAnnotation(_d, description: v)),
-          decoration: InputDecoration(
-            labelText: 'Description',
-            alignLabelWithHint: true,
-            helperText: widget.asset.sourceDescription.isEmpty ? null : 'The source says: ${widget.asset.sourceDescription}',
-            helperMaxLines: 3,
+        HdsField(
+          label: 'Description',
+          helper: widget.asset.sourceDescription.isEmpty ? null : 'The source says: ${widget.asset.sourceDescription}',
+          child: TextField(
+            key: const ValueKey<String>('cat-description'),
+            controller: _description,
+            minLines: 2,
+            maxLines: 8,
+            onChanged: (String v) => ctl.edit(copyAnnotation(_d, description: v)),
           ),
         ),
         const SizedBox(height: HdsSpace.md),
         Wrap(
           spacing: HdsSpace.lg,
           runSpacing: HdsSpace.md,
-          crossAxisAlignment: WrapCrossAlignment.end,
           children: <Widget>[
             SizedBox(
               width: 260,
-              child: TextField(
-                key: const ValueKey<String>('cat-owner'),
-                controller: _owner,
-                onChanged: (String v) => ctl.edit(copyAnnotation(_d, owner: v)),
-                decoration: const InputDecoration(labelText: 'Owner', hintText: 'A person or team'),
+              child: HdsField(
+                label: 'Owner',
+                child: TextField(
+                  key: const ValueKey<String>('cat-owner'),
+                  controller: _owner,
+                  onChanged: (String v) => ctl.edit(copyAnnotation(_d, owner: v)),
+                  decoration: const InputDecoration(hintText: 'A person or team'),
+                ),
               ),
             ),
             SizedBox(
               width: 220,
-              child: DropdownButtonFormField<String>(
-                key: const ValueKey<String>('cat-classification'),
-                isExpanded: true,
-                initialValue: d.classification ?? '',
-                decoration: const InputDecoration(labelText: 'Classification'),
-                items: <DropdownMenuItem<String>>[
-                  const DropdownMenuItem<String>(value: '', child: Text('Not classified')),
-                  for (final k in catalogClassifications) DropdownMenuItem<String>(value: k.$1, child: Text(k.$2)),
-                ],
-                onChanged: (String? v) {
-                  ctl.edit(copyAnnotation(_d, classification: v ?? ''));
-                  setState(() {});
-                },
+              child: HdsField(
+                label: 'Classification',
+                child: DropdownButtonFormField<String>(
+                  key: const ValueKey<String>('cat-classification'),
+                  isExpanded: true,
+                  initialValue: d.classification ?? '',
+                  items: <DropdownMenuItem<String>>[
+                    const DropdownMenuItem<String>(value: '', child: Text('Not classified')),
+                    for (final k in catalogClassifications) DropdownMenuItem<String>(value: k.$1, child: Text(k.$2)),
+                  ],
+                  onChanged: (String? v) {
+                    ctl.edit(copyAnnotation(_d, classification: v ?? ''));
+                    setState(() {});
+                  },
+                ),
               ),
             ),
           ],
@@ -1026,13 +1059,12 @@ class _AnnotationEditorState extends State<_AnnotationEditor> {
                 key: const ValueKey<String>('cat-tag-input'),
                 controller: _tag,
                 onSubmitted: (_) => _addTag(),
-                style: const TextStyle(fontSize: HdsType.body),
                 decoration: InputDecoration(
                   isDense: true,
                   hintText: 'Add a tag',
                   suffixIcon: IconButton(
                     key: const ValueKey<String>('cat-tag-add'),
-                    icon: const Icon(Icons.add, size: 16),
+                    icon: const Icon(Icons.add),
                     tooltip: 'Add tag',
                     onPressed: _addTag,
                   ),
@@ -1050,7 +1082,7 @@ class _AnnotationEditorState extends State<_AnnotationEditor> {
             for (final id in d.terms)
               InputChip(
                 key: ValueKey<String>('cat-term-$id'),
-                avatar: const Icon(Icons.bookmark_outline, size: 14),
+                avatar: const Icon(Icons.bookmark_outline, size: HdsSize.iconSm),
                 label: Text(ctl.termById(id)?.name ?? id),
                 tooltip: ctl.termById(id)?.definition,
                 visualDensity: VisualDensity.compact,
@@ -1077,9 +1109,9 @@ class _AnnotationEditorState extends State<_AnnotationEditor> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      Icon(Icons.add, size: 16, color: c.accent),
+                      const Icon(Icons.add, size: HdsSize.iconMd),
                       const SizedBox(width: HdsSpace.xxs),
-                      Text('Add Term', style: TextStyle(color: c.accent)),
+                      Text('Add term', style: context.text.labelLarge),
                     ],
                   ),
                 ),
@@ -1093,22 +1125,27 @@ class _AnnotationEditorState extends State<_AnnotationEditor> {
           children: <Widget>[
             SizedBox(
               width: 160,
-              child: TextField(
-                key: const ValueKey<String>('cat-retention-days'),
-                controller: _days,
-                keyboardType: TextInputType.number,
-                inputFormatters: <TextInputFormatter>[FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(5)],
-                onChanged: (String v) => ctl.edit(copyAnnotation(_d, retentionDays: int.tryParse(v) ?? 0)),
-                decoration: const InputDecoration(labelText: 'Keep for (days)'),
+              child: HdsField(
+                label: 'Keep for (days)',
+                child: TextField(
+                  key: const ValueKey<String>('cat-retention-days'),
+                  controller: _days,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: <TextInputFormatter>[FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(5)],
+                  onChanged: (String v) => ctl.edit(copyAnnotation(_d, retentionDays: int.tryParse(v) ?? 0)),
+                ),
               ),
             ),
             SizedBox(
               width: 360,
-              child: TextField(
-                key: const ValueKey<String>('cat-retention-note'),
-                controller: _retentionNote,
-                onChanged: (String v) => ctl.edit(copyAnnotation(_d, retentionNote: v)),
-                decoration: const InputDecoration(labelText: 'Retention note', hintText: 'Why, or what happens after'),
+              child: HdsField(
+                label: 'Note',
+                child: TextField(
+                  key: const ValueKey<String>('cat-retention-note'),
+                  controller: _retentionNote,
+                  onChanged: (String v) => ctl.edit(copyAnnotation(_d, retentionNote: v)),
+                  decoration: const InputDecoration(hintText: 'Why, or what happens after'),
+                ),
               ),
             ),
           ],
@@ -1256,9 +1293,9 @@ class _ColumnRow extends StatelessWidget {
                   for (final s in pending)
                     ActionChip(
                       key: ValueKey<String>('cat-suggest-${col.name}-${s.sensitivity}'),
-                      avatar: Icon(Icons.lightbulb_outline, size: 14, color: c.warning),
+                      avatar: Icon(Icons.lightbulb_outline, size: HdsSize.iconSm, color: c.warning),
                       label: Text(
-                        'Looks like ${catalogLabel(catalogSensitivities, s.sensitivity).toLowerCase()} data ("${s.matched}") · Mark',
+                        'Looks like ${catalogLabel(catalogSensitivities, s.sensitivity).toLowerCase()} data ("${s.matched}"): mark it',
                       ),
                       visualDensity: VisualDensity.compact,
                       onPressed: () => ctl.acceptSuggestion(col.name, s.sensitivity),
@@ -1296,7 +1333,7 @@ class _DriftCard extends StatelessWidget {
                 children: <Widget>[
                   Icon(
                     d.reviewedAt == null ? Icons.warning_amber_rounded : Icons.check_circle_outline,
-                    size: 16,
+                    size: HdsSize.iconMd,
                     color: d.reviewedAt == null ? c.warning : c.success,
                   ),
                   const SizedBox(width: HdsSpace.sm),
@@ -1347,7 +1384,7 @@ class _GlossaryView extends StatelessWidget {
           FilledButton(
             key: const ValueKey<String>('cat-first-term'),
             onPressed: idle ? () => _editTerm(context, ctl, null) : null,
-            child: const Text('New Term'),
+            child: const Text('New term'),
           ),
         ],
       );
@@ -1380,16 +1417,13 @@ class _GlossaryView extends StatelessWidget {
                               padding: const EdgeInsets.only(top: HdsSpace.xxs),
                               child: Text(t.definition),
                             ),
-                          if (t.synonyms.isNotEmpty || t.owner.isNotEmpty)
+                          for (final fact in <String>[
+                            if (t.synonyms.isNotEmpty) 'Also called ${t.synonyms.join(', ')}',
+                            if (t.owner.isNotEmpty) 'Owner: ${t.owner}',
+                          ])
                             Padding(
                               padding: const EdgeInsets.only(top: HdsSpace.xxs),
-                              child: Text(
-                                <String>[
-                                  if (t.synonyms.isNotEmpty) 'Also called ${t.synonyms.join(', ')}',
-                                  if (t.owner.isNotEmpty) 'Owner: ${t.owner}',
-                                ].join(' · '),
-                                style: context.text.bodySmall?.copyWith(color: c.textMuted),
-                              ),
+                              child: Text(fact, style: context.text.bodySmall?.copyWith(color: c.textMuted)),
                             ),
                         ],
                       ),

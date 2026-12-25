@@ -4,6 +4,7 @@ import 'package:handu_forge/src/app/app.dart';
 import 'package:handu_forge/src/app/app_controller.dart';
 import 'package:handu_forge/src/app/scope.dart';
 import 'package:handu_forge/src/catalog/catalog_controller.dart';
+import 'package:handu_forge/src/catalog/quality_table.dart';
 import 'package:handu_forge/src/engine/engine.dart';
 import 'package:handu_forge/src/shell/shell.dart';
 import 'package:material_ui/material_ui.dart';
@@ -78,7 +79,7 @@ void main() {
         fakeCatalogAsset(key: 'pipeline:nightly', kind: 'pipeline', name: 'Nightly load'),
       ]);
     final scope = await pumpCatalog(tester, engine, project: false);
-    expect(find.text('The catalogue belongs to a project'), findsOneWidget);
+    expect(find.text('The catalog belongs to a project'), findsOneWidget);
     expect(engine.calls.where((String c) => c.startsWith('catalog')), isEmpty);
 
     // Opening a project while the workspace is shown loads its catalogue:
@@ -89,14 +90,31 @@ void main() {
     expect(find.byKey(key('cat-hit-file:data/trips.csv')), findsOneWidget);
     expect(find.byKey(key('cat-hit-pipeline:nightly')), findsOneWidget);
     expect(find.text('2 assets'), findsOneWidget);
-    expect(noticed(scope, 'Catalogue: 2 found, 2 new'), isTrue);
+    expect(noticed(scope, 'Catalog: 2 found, 2 new'), isTrue);
     expect(find.byKey(key('cat-overview')), findsOneWidget);
 
     // Another project starts from nothing.
     await scope.app.closeProject();
     await settle(tester);
     expect(scope.catalog.result, isNull);
-    expect(find.text('The catalogue belongs to a project'), findsOneWidget);
+    expect(find.text('The catalog belongs to a project'), findsOneWidget);
+  });
+
+  testWidgets('sources and files are named whatever signs they contain', (WidgetTester tester) async {
+    final engine = withCatalog()
+      ..catalogSourceList.add(
+        const CatalogSourceDto(source: 'connection:Bücher 100%25/shop%2Feu', scannedAt: '', assets: 1, truncated: false),
+      );
+    await pumpCatalog(tester, engine);
+    expect(tester.takeException(), isNull);
+    expect(find.text('connection Bücher 100%, database shop/eu'), findsOneWidget);
+    expect(find.text('1 asset'), findsOneWidget);
+
+    // A file's key is its path as it is: nothing in it is an escape.
+    expect(catalogKeyName('file:data/a%20b.csv'), 'a%20b.csv');
+    expect(catalogKeyName('notebook:notes/50%25.ipynb'), '50%25.ipynb');
+    expect(catalogKeyName('connection:Shop/app//Müller%2FSöhne'), 'Müller/Söhne');
+    expect(catalogKeyName('recipe:clean'), 'clean');
   });
 
   testWidgets('an asset is described, classified, tagged and saved only when Save is pressed', (WidgetTester tester) async {
@@ -220,7 +238,7 @@ void main() {
     expect(scope.catalog.filter.kinds, <String>['db_view']);
     expect(find.text('1 asset'), findsOneWidget);
     expect(find.byKey(key('cat-hit-connection:Shop/main//v_sales')), findsOneWidget);
-    expect(find.text('Kind · 1'), findsOneWidget);
+    expect(find.text('Kind (1)'), findsOneWidget);
 
     await tester.tap(find.byKey(key('cat-filter-clear')));
     await settle(tester);
@@ -406,6 +424,6 @@ void main() {
     await settle(tester);
     expect(engine.calls, contains('catalogScan:${p.id}:app:200'));
     expect(find.byKey(key('cat-hit-connection:Shop/app/public/invoices')), findsOneWidget);
-    expect(noticed(scope, 'Catalogue: 1 found, 1 new'), isTrue);
+    expect(noticed(scope, 'Catalog: 1 found, 1 new'), isTrue);
   });
 }
