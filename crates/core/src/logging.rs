@@ -65,6 +65,13 @@ const QUIET_TARGETS: &[&str] = &[
     "rusqlite",
     "zmq",
     "zeromq",
+    "tiberius",
+    "oracledb",
+    "odbc_api",
+    "hdbconnect",
+    "hdbconnect_async",
+    "hdbconnect_impl",
+    "tokio_rustls",
 ];
 
 fn is_quiet(target: &str) -> bool {
@@ -145,6 +152,8 @@ mod tests {
             log::info!(target: "tokio_postgres::connection", "NOTICE: row 42 has value hunter2");
             log::warn!(target: "tokio_postgres::connection", "connection ended badly");
             tracing::debug!(target: "mysql_common::proto", "query text SELECT other_secret");
+            tracing::info!(target: "tiberius::tds::stream::token", "SELECT third_secret");
+            tracing::info!(target: "hdbconnect_impl::conn", "SELECT fourth_secret");
             tracing::debug!(target: "hds_connectors", "our own detail");
             tracing::info!(target: "tokio_postgresql_lookalike", "not a quiet target");
         });
@@ -152,6 +161,8 @@ mod tests {
         assert!(!out.contains("secret_sql"), "{out}");
         assert!(!out.contains("hunter2"), "{out}");
         assert!(!out.contains("other_secret"), "{out}");
+        assert!(!out.contains("third_secret"), "{out}");
+        assert!(!out.contains("fourth_secret"), "{out}");
         assert!(out.contains("connection ended badly"), "{out}");
         assert!(out.contains("our own detail"), "{out}");
         assert!(out.contains("not a quiet target"), "{out}");

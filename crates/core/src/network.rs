@@ -46,6 +46,9 @@ impl std::fmt::Display for NetworkPurpose {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+// Saved by one version and read by another: a setting that is missing has its
+// default, because the app does not start when these cannot be read.
+#[serde(default)]
 pub struct NetworkSettings {
     /// Offline mode: no application-initiated networking at all.
     pub offline_mode: bool,
@@ -146,6 +149,35 @@ mod tests {
         });
         assert!(p.check(NetworkPurpose::UpdateCheck).is_err());
         assert!(p.check(NetworkPurpose::UpdateDownload).is_ok());
+    }
+
+    #[test]
+    fn settings_saved_by_other_versions_are_read() {
+        // As 0.2.1 wrote them.
+        let s: NetworkSettings = serde_json::from_str(
+            r#"{"offline_mode":true,"block_database_connections":true,"update_checks_enabled":false}"#,
+        )
+        .expect("0.2.1");
+        assert_eq!(
+            s,
+            NetworkSettings {
+                offline_mode: true,
+                block_database_connections: true,
+                update_checks_enabled: false,
+            }
+        );
+        // A setting that did not exist yet has its default; one that this
+        // version does not know is ignored.
+        let s: NetworkSettings =
+            serde_json::from_str(r#"{"offline_mode":true,"from_a_later_version":1}"#)
+                .expect("other version");
+        assert_eq!(
+            s,
+            NetworkSettings {
+                offline_mode: true,
+                ..Default::default()
+            }
+        );
     }
 
     #[test]
