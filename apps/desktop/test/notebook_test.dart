@@ -59,6 +59,9 @@ class SaveEngine extends FakeEngine {
   /// While set, opening another project waits for it.
   Completer<void>? projectGate;
 
+  /// While set, a kernel starts only after it.
+  Completer<void>? startGate;
+
   /// The project path each save was made in: a notebook path means a file of
   /// the project open at that moment.
   final List<(String?, String)> savedIn = <(String?, String)>[];
@@ -104,6 +107,12 @@ class SaveEngine extends FakeEngine {
     final d = await super.notebookOpen(path);
     await openGate?.future;
     return d;
+  }
+
+  @override
+  Future<KernelDto> kernelStart(String notebook, {String? environment}) async {
+    await startGate?.future;
+    return super.kernelStart(notebook, environment: environment);
   }
 
   String sourceOf(String name) => notebookFiles['notebooks/$name.ipynb']!.cells.first.source;
@@ -1410,6 +1419,31 @@ void main() {
     await settle(tester);
     expect(engine.savedIn, hasLength(saves), reason: 'its file belongs to the project before');
     expect(notices(scope), contains(contains('analysis')));
+  });
+
+  testWidgets('a cell that never ran is not reported as a lost result when the project changes', (WidgetTester tester) async {
+    final engine = twoNotebooks();
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    final start = engine.startGate = Completer<void>();
+    unawaited(nb.runCell('a'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(nb.kernelState, KernelState.starting);
+    final gate = engine.projectGate = Completer<void>();
+    final opening = scope.app.openProject('/other/next.hdw');
+    await tester.pump(const Duration(seconds: 1));
+    expect(scope.app.changingProject, isTrue);
+    start.complete();
+    // Nothing settles while the project is being changed.
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(nb.cell('a')!.running, isFalse);
+    gate.complete();
+    expect(await opening, isTrue);
+    await settle(tester);
+    expect(engine.calls.where((String c) => c.startsWith('kernelExecute')), isEmpty);
+    expect(notices(scope), isNot(contains(contains('not in the file'))));
   });
 
   testWidgets('the keyboard changes nothing while the project changes', (WidgetTester tester) async {

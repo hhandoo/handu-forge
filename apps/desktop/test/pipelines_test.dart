@@ -77,6 +77,7 @@ class _TroubledEngine extends FakeEngine {
   final List<Completer<void>> held = <Completer<void>>[];
   Completer<void>? loadGate;
   Completer<void>? reviewGate;
+  Completer<void>? startGate;
   Completer<void>? closeGate;
 
   /// Held after the pipeline is made, before its text is returned.
@@ -135,8 +136,9 @@ class _TroubledEngine extends FakeEngine {
   }
 
   @override
-  Future<int> startPipelineRun(String pipelineJson, {int? resumeFrom}) {
+  Future<int> startPipelineRun(String pipelineJson, {int? resumeFrom}) async {
     started.add(pipelineJson);
+    await startGate?.future;
     return super.startPipelineRun(pipelineJson, resumeFrom: resumeFrom);
   }
 
@@ -1270,6 +1272,25 @@ void main() {
     await settle(tester);
     expect(engine.started, isEmpty);
     expect(notices(scope), contains(contains('was not run')));
+  });
+
+  testWidgets('the project changes only after the engine has started a run of the pipeline', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpPipelines(tester, engine);
+    await openPipeline(tester, scope, engine, <Map<String, Object?>>[pause]);
+    final first = scope.app.project!.path;
+    final gate = engine.startGate = Completer<void>();
+    final running = scope.pipelines.startRun();
+    await tester.pump();
+    expect(engine.started, hasLength(1));
+    final opening = scope.app.openProject('/other/copy.hdw');
+    await tester.pump(const Duration(seconds: 1));
+    expect(engine.project!.path, first, reason: 'the engine reads the recipes of the run from the project that is open');
+    gate.complete();
+    await running;
+    expect(await opening, isTrue);
+    await settle(tester);
+    expect(engine.project!.path, '/other/copy.hdw');
   });
 
   testWidgets('a slow list of one project is not shown in the next', (WidgetTester tester) async {

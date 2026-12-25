@@ -581,12 +581,19 @@ class PipelinesController extends ChangeNotifier {
         _runDropped(project);
         return;
       }
-      if (pipeline!.toJson() != json) {
-        app.notify('"${pipeline!.name}" changed while it was being checked, so it was not run. Run it again.', isError: true);
-        return;
-      }
-      final run = await engine.startPipelineRun(json, resumeFrom: resumeFrom);
-      if (!same()) {
+      int? run;
+      // The engine takes recipes and rules from the project that is open once the
+      // run is prepared, so the project does not change before it has started.
+      await _saver.exclusive(() async {
+        if (!same()) {
+          _runDropped(project);
+        } else if (pipeline!.toJson() != json) {
+          app.notify('"${pipeline!.name}" changed while it was being checked, so it was not run. Run it again.', isError: true);
+        } else {
+          run = await engine.startPipelineRun(json, resumeFrom: resumeFrom);
+        }
+      });
+      if (run == null || !same()) {
         return;
       }
       shownRun = run;

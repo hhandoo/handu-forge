@@ -1564,6 +1564,8 @@ class NotebookController extends ChangeNotifier {
     }
     final undo = c.keepRun();
     var ran = false;
+    // Whether the cell got as far as to touch its last result.
+    var begun = true;
     c.running = true;
     c.status = null;
     _notify();
@@ -1584,6 +1586,7 @@ class NotebookController extends ChangeNotifier {
         return r.ok;
       }
       if (!await _ensureKernel() || gone() || drops != _drops) {
+        begun = false;
         if (!gone()) {
           undo();
         }
@@ -1659,7 +1662,9 @@ class NotebookController extends ChangeNotifier {
         if (kernelState == KernelState.busy) {
           kernelState = KernelState.idle;
         }
-        _markDirty();
+        if (begun) {
+          _markDirty();
+        }
       }
       _notify();
     }
