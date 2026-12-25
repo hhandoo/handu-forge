@@ -327,6 +327,9 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
           theme: buildHdsTheme(Brightness.light),
           darkTheme: buildHdsTheme(Brightness.dark),
           themeMode: _app.themeMode,
+          // The chosen theme is known only after the start: without this the
+          // workbench would fade in with the desktop's theme and then change.
+          themeAnimationDuration: _splashInView ? Duration.zero : kThemeAnimationDuration,
           navigatorKey: _navigator,
           navigatorObservers: <NavigatorObserver>[_modals],
           builder: (BuildContext context, Widget? child) => TickerMode(

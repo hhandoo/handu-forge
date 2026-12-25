@@ -234,6 +234,17 @@ void main() {
       await tester.pumpAndSettle();
     });
 
+    testWidgets('the workbench fades in with the chosen theme, not from that of the desktop', (WidgetTester tester) async {
+      Color page() => Theme.of(tester.element(find.byType(Shell))).scaffoldBackgroundColor;
+      // The desktop is light in a test.
+      await pumpStart(tester, FakeEngine()..theme = 'dark');
+      await tester.pump();
+      await tester.pump();
+      expect(page(), buildHdsTheme(Brightness.dark).scaffoldBackgroundColor);
+      await tester.pumpAndSettle();
+      expect(page(), buildHdsTheme(Brightness.dark).scaffoldBackgroundColor);
+    });
+
     testWidgets('keeps them readable also when the workbench draws late', (WidgetTester tester) async {
       Brightness buttons() => Theme.of(tester.element(find.byType(WindowControls))).brightness;
       final engine = StartEngine()
