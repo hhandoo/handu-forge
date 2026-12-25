@@ -25,7 +25,7 @@ use hds_kernel::env::EnvStore;
 use hds_kernel::sdk::{self, SdkRequest};
 use hds_kernel::{
     CellType, ExecStatus, ExecuteHandler, Kernel, KernelLimits, KernelSpec, Notebook, Output,
-    OutputCollector, SparkRuntime, TrustStore,
+    OutputCollector, Protected, SparkRuntime, TrustStore,
 };
 use hds_metadata::AppStore;
 use hds_runtime::{ActivityContext, notebook_path_ok, script_path_ok};
@@ -52,6 +52,8 @@ pub struct NotebookSetup {
     pub limits: KernelLimits,
     /// The bundled JRE and Spark, if this build has them (ADR-0053).
     pub spark: Option<SparkRuntime>,
+    /// The Python that came with the app, which nothing changes (ADR-0065).
+    pub protected: Protected,
 }
 
 /// Preferences: kernel memory (MiB) and processor time (seconds) limits.
@@ -105,6 +107,7 @@ impl NotebookSetup {
                     .to_string()
             });
         Self {
+            protected: Protected::new(exe, &data_dir),
             data_dir,
             base_python,
             limits: kernel_limits(store),
@@ -139,7 +142,7 @@ impl NotebookSetup {
         environment: Option<&str>,
     ) -> Result<KernelSpec, String> {
         let python = match environment {
-            Some(env) => EnvStore::new(self.data_dir.join("python-envs"))
+            Some(env) => EnvStore::new(self.data_dir.join("python-envs"), self.protected.clone())
                 .interpreter(env)
                 .map_err(|e| format!("Python environment {env}: {e}"))?,
             None => self.base_python.clone()?,
@@ -148,6 +151,8 @@ impl NotebookSetup {
         let sdk_dir = sdk::install(&self.data_dir.join("python-sdk")).map_err(|e| e.to_string())?;
         Ok(KernelSpec {
             env: self.spark_env()?,
+            protected_base: self.protected.is_base(&python),
+            runtime: self.protected.runtime_of(&python),
             python,
             cwd: notebook
                 .parent()
@@ -878,6 +883,55 @@ mod tests {
         assert!(!kernel_limits(&store).block_network);
         store.set_pref(PREF_BLOCK_NETWORK, &true).expect("pref");
         assert!(kernel_limits(&store).block_network);
+    }
+
+    /// ADR-0065: a kernel spec says when it runs on the Python that came
+    /// with the app, itself or through an environment, and a folder that is
+    /// no environment gives none.
+    #[cfg(unix)]
+    #[test]
+    fn kernel_specs_know_the_bundled_python() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().expect("tmp");
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).expect("data");
+        let store = AppStore::open(&data.join("app.sqlite"), &data.join("b"))
+            .expect("store")
+            .0;
+        let bin = dir.path().join("app/python/bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        std::fs::write(bin.join("python3"), "").expect("python");
+        let exe = dir.path().join("app/handu_forge");
+        let setup = NotebookSetup::from_app_settings(data.clone(), &store, Some(&exe));
+        let notebook = dir.path().join("n.ipynb");
+        let runtime = std::fs::canonicalize(dir.path().join("app/python")).expect("real");
+
+        let spec = setup.kernel_spec(&notebook, None).expect("base");
+        assert!(spec.protected_base);
+        assert_eq!(spec.runtime.as_ref(), Some(&runtime));
+
+        let env = data.join("python-envs/work");
+        std::fs::create_dir_all(env.join("bin")).expect("env");
+        symlink(bin.join("python3"), env.join("bin/python3")).expect("link");
+        let e = setup
+            .kernel_spec(&notebook, Some("work"))
+            .expect_err("no pyvenv.cfg");
+        assert!(e.contains("Python environment work: "), "{e}");
+        let home = format!("home = {}\n", bin.display());
+        std::fs::write(env.join("pyvenv.cfg"), home).expect("cfg");
+        let spec = setup
+            .kernel_spec(&notebook, Some("work"))
+            .expect("environment");
+        assert!(!spec.protected_base);
+        assert_eq!(spec.runtime.as_ref(), Some(&runtime));
+
+        let chosen = NotebookSetup {
+            base_python: Ok(PathBuf::from("/usr/bin/python3")),
+            ..setup
+        };
+        let spec = chosen.kernel_spec(&notebook, None).expect("chosen");
+        assert!(!spec.protected_base);
+        assert_eq!(spec.runtime, None);
     }
 
     #[test]

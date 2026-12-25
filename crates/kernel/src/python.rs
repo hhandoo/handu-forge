@@ -71,7 +71,8 @@ pub fn probe(executable: &Path) -> KernelResult<PythonInfo> {
         )));
     }
     let mut cmd = Command::new(executable);
-    cmd.args(["-I", "-c", PROBE]);
+    // `-B`: looking at a Python writes no byte code into it.
+    cmd.args(["-I", "-B", "-c", PROBE]);
     let out = process::run(cmd, Duration::from_secs(30), "the Python probe")?;
     if !out.success() {
         return Err(KernelError::NoPython(format!(
@@ -122,11 +123,15 @@ pub fn interpreter_in(dir: &Path) -> PathBuf {
     }
 }
 
+/// The folder of the app's own Python, whether or not this build has one.
+pub fn bundled_dir(exe: &Path) -> Option<PathBuf> {
+    Some(exe.parent()?.join("python"))
+}
+
 /// Where the app's own Python is: a `python` folder next to the executable.
 /// Linux release packages carry one (ADR-0051, `scripts/package/bundle_python.sh`);
 /// other builds have none, and the person chooses a Python.
 pub fn bundled_candidate(exe: &Path) -> Option<PathBuf> {
-    let dir = exe.parent()?.join("python");
-    let p = interpreter_in(&dir);
+    let p = interpreter_in(&bundled_dir(exe)?);
     p.is_file().then_some(p)
 }

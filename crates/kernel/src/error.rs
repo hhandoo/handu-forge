@@ -23,6 +23,12 @@ pub enum KernelError {
     Notebook(String),
     #[error("{0}")]
     Unsupported(String),
+    /// The operation would change the Python that came with the app, or a
+    /// folder that is not one of the app's environments.
+    #[error("{0}")]
+    Protected(String),
+    #[error("cancelled")]
+    Cancelled,
     #[error("{0} already exists")]
     Exists(String),
     #[error("{0} was not found")]

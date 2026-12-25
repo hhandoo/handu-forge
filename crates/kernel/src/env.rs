@@ -3,7 +3,8 @@
 //! changed with `pip`, always offline. Packages are installed only from
 //! wheel files or folders the user picks (`--no-index`, binary wheels
 //! only), and pip's own configuration files are ignored so that no index
-//! is ever contacted.
+//! is ever contacted. Every pip command takes an [`EnvTarget`], so none
+//! can run in the Python that came with the app (ADR-0065).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,7 @@ use serde::Deserialize;
 use crate::error::{KernelError, KernelResult};
 use crate::process;
 use crate::python::{self, PythonInfo};
+use crate::target::{self, EnvTarget, PROTECTED_MESSAGE, Protected};
 
 const DELETED: &str = ".deleted";
 
@@ -38,6 +40,7 @@ pub struct Package {
 
 pub struct EnvStore {
     root: PathBuf,
+    protected: Protected,
 }
 
 /// Names become folder names.
@@ -58,12 +61,12 @@ pub fn validate_name(name: &str) -> KernelResult<()> {
 }
 
 /// pip with no index, no configuration files and no version check.
-fn pip(python: &Path) -> Command {
-    let mut c = Command::new(python);
+fn pip(env: &EnvTarget) -> Command {
+    let mut c = Command::new(env.python());
     // `--isolated`: pip ignores PIP_* variables and user configuration
     // (an inherited PIP_INDEX_URL or PIP_FIND_LINKS). Any connection it
     // tries anyway goes to a proxy address where nothing listens.
-    c.args(["-I", "-m", "pip", "--isolated"])
+    c.args(["-I", "-B", "-m", "pip", "--isolated"])
         .env("PIP_NO_INDEX", "1")
         .env("HTTP_PROXY", DEAD_PROXY)
         .env("HTTPS_PROXY", DEAD_PROXY)
@@ -296,8 +299,13 @@ print(json.dumps(sorted(out.values(), key=lambda p: p["name"].lower())))
 "#;
 
 impl EnvStore {
-    pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+    /// The environments below `root`. No operation touches the folders in
+    /// `protected`.
+    pub fn new(root: impl Into<PathBuf>, protected: Protected) -> Self {
+        Self {
+            root: root.into(),
+            protected,
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -309,12 +317,17 @@ impl EnvStore {
         Ok(self.root.join(name))
     }
 
+    /// The interpreter that runs the environment's kernels. A folder that is
+    /// not a virtual environment of the app has none: its interpreter would
+    /// be another Python.
     pub fn interpreter(&self, name: &str) -> KernelResult<PathBuf> {
-        let dir = self.path(name)?;
-        if !dir.is_dir() {
-            return Err(KernelError::NotFound(format!("environment {name:?}")));
-        }
+        let dir = target::check_files(&self.root, name, &self.protected)?;
         Ok(python::interpreter_in(&dir))
+    }
+
+    /// The environment, checked for a package operation.
+    pub fn target(&self, name: &str) -> KernelResult<EnvTarget> {
+        EnvTarget::check(&self.root, name, &self.protected)
     }
 
     /// Every environment, with what its interpreter reports.
@@ -331,7 +344,8 @@ impl EnvStore {
             if validate_name(&name).is_err() || !entry.path().is_dir() {
                 continue;
             }
-            let (python, problem) = match python::probe(&python::interpreter_in(&entry.path())) {
+            let probed = self.interpreter(&name).and_then(|p| python::probe(&p));
+            let (python, problem) = match probed {
                 Ok(p) => (Some(p), None),
                 Err(e) => (None, Some(e.to_string())),
             };
@@ -350,14 +364,18 @@ impl EnvStore {
     /// the base interpreter (such as ipykernel) are visible in it.
     pub fn create(&self, name: &str, base: &Path, inherit: bool) -> KernelResult<EnvInfo> {
         let dir = self.path(name)?;
-        if dir.exists() {
+        // Also a link that leads nowhere: `venv` would follow it.
+        if fs::symlink_metadata(&dir).is_ok() {
             return Err(KernelError::Exists(format!("environment {name:?}")));
+        }
+        if self.protected.contains(&dir) {
+            return Err(KernelError::Protected(PROTECTED_MESSAGE.into()));
         }
         // A base too old for kernels makes no environment at all.
         python::probe(base)?;
         fs::create_dir_all(&self.root).map_err(|e| KernelError::io(&self.root, e))?;
         let mut cmd = Command::new(base);
-        cmd.args(["-I", "-m", "venv"]);
+        cmd.args(["-I", "-B", "-m", "venv"]);
         if inherit {
             cmd.arg("--system-site-packages");
         }
@@ -381,9 +399,9 @@ impl EnvStore {
     }
 
     pub fn packages(&self, name: &str) -> KernelResult<Vec<Package>> {
-        let py = self.interpreter(name)?;
-        let mut cmd = Command::new(&py);
-        cmd.args(["-I", "-c", LIST]);
+        let env = self.target(name)?;
+        let mut cmd = Command::new(env.python());
+        cmd.args(["-I", "-B", "-c", LIST]);
         let out = process::run(cmd, Duration::from_secs(60), "the package list")?;
         if !out.success() {
             return Err(KernelError::Python(out.tail()));
@@ -415,7 +433,7 @@ impl EnvStore {
                 )));
             }
         }
-        let py = self.interpreter(name)?;
+        let env = self.target(name)?;
         // pip reads local paths relative to its working folder, so it runs
         // in an empty private one, never in the app's own (a project folder
         // or the home folder); the paths given to it are made absolute.
@@ -430,7 +448,7 @@ impl EnvStore {
             .tempdir()
             .map_err(|e| KernelError::io(&self.root, e))?;
         let absolute = |p: &Path| std::path::absolute(p).map_err(|e| KernelError::io(p, e));
-        let mut cmd = pip(&py);
+        let mut cmd = pip(&env);
         cmd.current_dir(workdir.path());
         cmd.args(["install", "--no-index", "--only-binary", ":all:"]);
         for d in find_links {
@@ -495,8 +513,8 @@ impl EnvStore {
                 "{package:?} is not a package name"
             )));
         }
-        let py = self.interpreter(name)?;
-        let mut cmd = pip(&py);
+        let env = self.target(name)?;
+        let mut cmd = pip(&env);
         cmd.args(["uninstall", "-y", package]);
         let out = process::run(cmd, Duration::from_secs(120), "pip uninstall")?;
         if out.success() {
@@ -510,8 +528,8 @@ impl EnvStore {
     /// itself (`pip list --format=freeze`, which, unlike `pip freeze`, does
     /// not write the local file paths wheels were installed from).
     pub fn export_requirements(&self, name: &str) -> KernelResult<String> {
-        let py = self.interpreter(name)?;
-        let mut cmd = pip(&py);
+        let env = self.target(name)?;
+        let mut cmd = pip(&env);
         cmd.args(["list", "--local", "--format=freeze"]);
         let out = process::run(cmd, Duration::from_secs(60), "pip list")?;
         if out.success() {
@@ -521,11 +539,16 @@ impl EnvStore {
         }
     }
 
-    /// Move the environment to `.deleted/` instead of erasing it.
+    /// Move the environment to `.deleted/` instead of erasing it. A broken
+    /// one, or a link, can be moved away too: only the folder's entry (the
+    /// link itself) moves, and nothing inside it changes.
     pub fn retire(&self, name: &str) -> KernelResult<PathBuf> {
         let dir = self.path(name)?;
         if !dir.is_dir() {
             return Err(KernelError::NotFound(format!("environment {name:?}")));
+        }
+        if self.protected.contains(&self.root) {
+            return Err(KernelError::Protected(PROTECTED_MESSAGE.into()));
         }
         let bin = self.root.join(DELETED);
         fs::create_dir_all(&bin).map_err(|e| KernelError::io(&bin, e))?;
@@ -568,7 +591,7 @@ mod tests {
     #[test]
     fn listing_a_missing_root_is_empty() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let s = EnvStore::new(dir.path().join("none"));
+        let s = EnvStore::new(dir.path().join("none"), Protected::default());
         assert!(s.list().expect("list").is_empty());
         assert!(s.interpreter("x").is_err());
         assert!(s.retire("x").is_err());
@@ -582,17 +605,26 @@ mod tests {
     fn pip_runs_in_an_empty_private_folder() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tempdir");
-        let store = EnvStore::new(dir.path().join("envs"));
-        let bin = dir.path().join("envs").join("work").join("bin");
+        let store = EnvStore::new(dir.path().join("envs"), Protected::default());
+        let env = dir.path().join("envs").join("work");
+        let bin = env.join("bin");
         fs::create_dir_all(&bin).expect("bin");
-        // A stand-in interpreter that records where it was started (GNU
-        // stat, or the one of macOS).
+        fs::write(env.join("pyvenv.cfg"), "home = /usr/bin\n").expect("cfg");
+        // A stand-in interpreter that says it is the environment's own, and
+        // as pip records where it was started (GNU stat, or the one of
+        // macOS).
         let record = dir.path().join("record");
+        let places = serde_json::json!({
+            "prefix": env,
+            "base_prefix": "/usr",
+            "installs": [env.join("lib"), env.join("bin"), env],
+        });
         let fake = bin.join("python3");
         fs::write(
             &fake,
             format!(
-                "#!/bin/sh\n{{ pwd -P; ls -A; stat -c %a . 2>/dev/null || stat -f %Lp .; }} > '{}'\necho done\n",
+                "#!/bin/sh\ncase \"$*\" in *' -m pip '*) ;; *) echo '{places}'; exit;; esac\n\
+                 {{ pwd -P; ls -A; stat -c %a . 2>/dev/null || stat -f %Lp .; }} > '{}'\necho done\n",
                 record.display()
             ),
         )

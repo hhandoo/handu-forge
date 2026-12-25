@@ -51,6 +51,15 @@ pub struct KernelSpec {
     pub startup_timeout: Duration,
     /// Operating-system limits on the kernel process (D14).
     pub limits: KernelLimits,
+    /// `python` is the interpreter of a protected runtime itself
+    /// ([`Protected::is_base`](crate::target::Protected::is_base)): `%pip`
+    /// is refused there, and no byte code is written into it.
+    pub protected_base: bool,
+    /// The protected runtime `python` runs from, also through an
+    /// environment
+    /// ([`Protected::runtime_of`](crate::target::Protected::runtime_of)).
+    /// The kernel is refused when it is damaged.
+    pub runtime: Option<PathBuf>,
 }
 
 /// Limits the operating system enforces on a kernel process. They are set
@@ -121,6 +130,9 @@ if sys.version_info < (3, 11) or not sys.flags.safe_path:
                      "only from 3.11 are files beside a notebook kept off the import path "
                      "of the Pythons it starts; choose a newer Python in Notebooks > Python"
                      % sys.version_info[:2])
+if not sys.flags.no_user_site:
+    raise SystemExit("hds: this Python would also use packages installed for the user account; "
+                     "the kernel was not started")
 import runpy
 def _hds_block_network():
     import ctypes, os, platform, struct
@@ -448,6 +460,39 @@ get_ipython().register_magic_function(_hds_spark_sql, "cell", "spark_sql")
 del _hds_spark_sql
 "#;
 
+/// Variables of the app's own environment that would lead Python or pip to
+/// other packages, or pip to another folder.
+const LEADS_ELSEWHERE: [&str; 11] = [
+    "PYTHONHOME",
+    "PYTHONSTARTUP",
+    "PYTHONUSERBASE",
+    "PYTHONPYCACHEPREFIX",
+    "VIRTUAL_ENV",
+    "CONDA_PREFIX",
+    "__PYVENV_LAUNCHER__",
+    "PIP_USER",
+    "PIP_TARGET",
+    "PIP_PREFIX",
+    "PIP_BREAK_SYSTEM_PACKAGES",
+];
+
+/// A kernel, and every Python it starts, sees the packages of its own
+/// Python and nothing from the user's site folder (HDS-163); without that
+/// folder pip does not fall back to it either. In the protected runtime
+/// itself `%pip` is refused and no byte code is written. Code in a cell can
+/// undo these variables: they prevent accidents, and the file permissions
+/// of the installation are the barrier.
+fn use_only_its_own_packages(cmd: &mut Command, protected_base: bool) {
+    for name in LEADS_ELSEWHERE {
+        cmd.env_remove(name);
+    }
+    cmd.env("PYTHONNOUSERSITE", "1");
+    if protected_base {
+        cmd.env("PIP_REQUIRE_VIRTUALENV", "1")
+            .env("PYTHONDONTWRITEBYTECODE", "1");
+    }
+}
+
 fn to_zmq(frames: Vec<bytes::Bytes>) -> KernelResult<ZmqMessage> {
     ZmqMessage::try_from(frames).map_err(|e| KernelError::Protocol(e.to_string()))
 }
@@ -496,6 +541,9 @@ impl Kernel {
                  and this operating system cannot enforce that yet: the kernel was not started"
                     .into(),
             ));
+        }
+        if let Some(runtime) = &spec.runtime {
+            crate::integrity::before_kernel(runtime)?;
         }
         create_private_dir(&spec.runtime_dir)?;
         let startup = spec.runtime_dir.join("ipython/profile_default/startup");
@@ -555,8 +603,6 @@ impl Kernel {
             .stdin(Stdio::null())
             .stdout(log)
             .stderr(log_err)
-            .env_remove("PYTHONHOME")
-            .env_remove("PYTHONSTARTUP")
             // The kernel exits if the app does.
             .env("JPY_PARENT_PID", std::process::id().to_string())
             // IPython profile and startup scripts of the app's own, not ~/.ipython.
@@ -566,6 +612,7 @@ impl Kernel {
             // or in any Python it starts (BOOTSTRAP checks it took effect).
             .env("PYTHONSAFEPATH", "1")
             .env("HDS_NOTEBOOK_DIR", &spec.cwd);
+        use_only_its_own_packages(&mut cmd, spec.protected_base);
         let pythonpath = std::env::join_paths(&spec.pythonpath)
             .map_err(|e| KernelError::Start(e.to_string()))?;
         cmd.env("PYTHONPATH", pythonpath);
@@ -1027,6 +1074,8 @@ mod tests {
             pythonpath: vec![],
             startup_timeout: Duration::from_secs(60),
             limits: KernelLimits::default(),
+            protected_base: false,
+            runtime: None,
         })
     }
 
@@ -1096,11 +1145,34 @@ mod tests {
                 block_network: true,
                 ..Default::default()
             },
+            protected_base: false,
+            runtime: None,
         };
         let e = Kernel::start_with(spec, Transport::Tcp)
             .err()
             .expect("refused");
         assert!(e.to_string().contains("cannot enforce"), "{e}");
+    }
+
+    #[test]
+    fn a_kernels_environment_leads_to_its_own_packages_only() {
+        let value = |cmd: &Command, name: &str| {
+            cmd.get_envs()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        for protected in [false, true] {
+            let mut cmd = Command::new("python3");
+            use_only_its_own_packages(&mut cmd, protected);
+            for name in LEADS_ELSEWHERE {
+                assert_eq!(value(&cmd, name), Some(None), "{name} is removed");
+            }
+            assert_eq!(value(&cmd, "PYTHONNOUSERSITE"), Some(Some("1".into())));
+            let only_protected = protected.then(|| Some("1".to_string()));
+            for name in ["PIP_REQUIRE_VIRTUALENV", "PYTHONDONTWRITEBYTECODE"] {
+                assert_eq!(value(&cmd, name), only_protected, "{name}");
+            }
+        }
     }
 
     #[test]

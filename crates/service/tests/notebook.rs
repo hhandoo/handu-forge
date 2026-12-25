@@ -111,6 +111,7 @@ impl Fixture {
             base_python: Ok(python),
             limits: Default::default(),
             spark: None,
+            protected: Default::default(),
         };
         Self {
             _dir: dir,
@@ -476,6 +477,7 @@ fn python_quality_rules_check_a_warehouse_table() {
         base_python: Ok(python),
         limits: Default::default(),
         spark: None,
+        protected: Default::default(),
     };
     let warehouses: Arc<dyn Warehouses> = Arc::new(Writable(whs));
     let run = |code: &str| {

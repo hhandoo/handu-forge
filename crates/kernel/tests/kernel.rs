@@ -12,9 +12,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hds_kernel::env::EnvStore;
+use hds_kernel::integrity::{self, Integrity};
 use hds_kernel::output::OutputCollector;
 use hds_kernel::sdk::{self, SdkRequest};
-use hds_kernel::{ExecStatus, ExecuteHandler, Kernel, KernelError, KernelSpec, Output, python};
+use hds_kernel::{
+    CancelToken, ExecStatus, ExecuteHandler, Kernel, KernelError, KernelSpec, Output, Protected,
+    python,
+};
 use serde_json::{Value, json};
 
 fn python_or_skip() -> Option<PathBuf> {
@@ -38,6 +42,8 @@ fn spec(python: &Path, dir: &Path) -> KernelSpec {
         pythonpath: vec![sdk::install(&dir.join("sdk")).expect("sdk")],
         startup_timeout: Duration::from_secs(60),
         limits: Default::default(),
+        protected_base: false,
+        runtime: None,
     }
 }
 
@@ -386,7 +392,7 @@ fn a_missing_interpreter_or_ipykernel_is_reported() {
     assert!(python::probe(&dir.path().join("nope")).is_err());
 
     // A virtual environment without ipykernel starts no kernel, and says why.
-    let store = EnvStore::new(dir.path().join("envs"));
+    let store = EnvStore::new(dir.path().join("envs"), Protected::default());
     let env = store.create("bare", &py, false).expect("create");
     let info = env.python.expect("probe");
     assert!(info.is_venv);
@@ -431,7 +437,7 @@ with zipfile.ZipFile(out, "w") as z:
 fn environments_install_offline_only() {
     let Some(py) = python_or_skip() else { return };
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = EnvStore::new(dir.path().join("envs"));
+    let store = EnvStore::new(dir.path().join("envs"), Protected::default());
     assert!(store.create("../x", &py, false).is_err());
     let env = store.create("work", &py, false).expect("create");
     assert!(store.create("work", &py, false).is_err(), "no duplicate");
@@ -515,6 +521,48 @@ fn environments_install_offline_only() {
     let moved = store.retire("work").expect("retire");
     assert!(moved.is_dir());
     assert!(store.list().expect("list").is_empty());
+}
+
+/// HDS-163: packages in the user's own site folder (`pip install --user`)
+/// are not importable, in a kernel of the base Python, of an environment
+/// that inherits its packages, or in a Python the kernel starts. The probe
+/// never counted them, and they would shadow the bundled ones.
+#[test]
+fn kernels_ignore_user_site() {
+    let Some(py) = python_or_skip() else { return };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = EnvStore::new(dir.path().join("envs"), Protected::default());
+    let env = store.create("inherits", &py, true).expect("create");
+    let user_base = dir.path().join("user");
+    let ask = std::process::Command::new(&py)
+        .args(["-c", "import site; print(site.getusersitepackages())"])
+        .env("PYTHONUSERBASE", &user_base)
+        .output()
+        .expect("ask");
+    let user_site = PathBuf::from(String::from_utf8_lossy(&ask.stdout).trim());
+    assert!(user_site.starts_with(&user_base), "{user_site:?}");
+    std::fs::create_dir_all(&user_site).expect("user site");
+    std::fs::write(user_site.join("hds_planted.py"), "VALUE = 1\n").expect("plant");
+
+    for (name, python) in [
+        ("base", py.clone()),
+        ("inherits", env.python.expect("probe").executable),
+    ] {
+        let mut s = spec(&python, &dir.path().join(name));
+        s.env = vec![("PYTHONUSERBASE".into(), user_base.display().to_string())];
+        let k = Kernel::start(s).expect("start");
+        let mut h = Collect::new();
+        k.execute(
+            "import importlib.util, subprocess, sys\n\
+             seek = \"import importlib.util; print(importlib.util.find_spec('hds_planted') is None)\"\n\
+             print(importlib.util.find_spec('hds_planted') is None)\n\
+             print(subprocess.run([sys.executable, '-c', seek], capture_output=True, text=True).stdout)",
+            &mut h,
+        )
+        .expect("run");
+        assert_eq!(h.text().trim(), "True\nTrue", "{name}");
+        k.shutdown(Duration::from_secs(5));
+    }
 }
 
 #[cfg(unix)]
@@ -685,6 +733,20 @@ fn the_bundled_python_is_found_next_to_the_app_and_runs_notebooks() {
     assert!(!info.is_venv);
     assert!(info.can_run_kernels());
     assert!(info.pandas.is_some() && info.pyarrow.is_some());
+    // It is as it was packaged (ADR-0065). The times are for
+    // PERFORMANCE_REPORT.md; run this with --release for them.
+    let started = std::time::Instant::now();
+    let quick = integrity::quick(&dir.join("python"));
+    eprintln!("quick check: {:?}", started.elapsed());
+    assert!(matches!(quick, Integrity::Ok { .. }), "{quick:?}");
+    let started = std::time::Instant::now();
+    let mut read = 0;
+    let full = integrity::full(&dir.join("python"), &CancelToken::new(), &mut |done, _| {
+        read = done
+    })
+    .expect("not cancelled");
+    eprintln!("full check: {:?}, {read} bytes", started.elapsed());
+    assert_eq!(full, quick);
     // Elsewhere nothing is found: the app never searches the system.
     assert!(python::bundled_candidate(&dir.join("elsewhere").join("app")).is_none());
 }
@@ -972,7 +1034,7 @@ fn environments_are_not_made_from_python_older_than_3_11() {
         return;
     };
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = EnvStore::new(dir.path().join("envs"));
+    let store = EnvStore::new(dir.path().join("envs"), Protected::default());
     let e = store
         .create("old", Path::new(&old), false)
         .expect_err("too old");
