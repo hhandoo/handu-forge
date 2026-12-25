@@ -9,7 +9,7 @@
 #                                kscreen-doctor
 #   --out DIR                    where pictures and results go
 #                                (default: a new folder under $TMPDIR)
-#   scenario                     1 2 3 4 5 6 7 8 11 or "timing" (default: 1-8)
+#   scenario                     1 2 3 4 5 6 7 8 9 11 or "timing" (default: 1-9)
 #
 # <bundle-folder> is a release bundle (flutter build linux --release). A debug
 # bundle works except for scenario 8: debug builds may run more than once.

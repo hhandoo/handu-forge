@@ -621,6 +621,38 @@ def second_launch(s, bundle):
         pass  # a broken session bus does not keep the app from starting
 
 
+def frame_setting(s, bundle):
+    """9 Settings > Appearance > Title bar: System, and back, each from the next start."""
+    data = ROOT / "app" / f"{s.kind}-setting"
+    ini = data / "config" / "window.ini"
+
+    def choose(a, from_right, frame):
+        """Clicks a half of the Title bar row, the second one of Settings."""
+        s.pointer.key(0xFFE3, 0x2C)  # Ctrl+comma, Settings
+        time.sleep(0.5)
+        a.settle()
+        f = a.window()["client"]
+        decorated = a.window()["decorated"]
+        s.pointer.click(*a.at(f[0] + f[2] - from_right, f[1] + 229))
+        deadline = time.time() + 5
+        while time.time() < deadline and not (ini.exists() and f"frame={frame}" in ini.read_text()):
+            time.sleep(0.05)
+        s.picture(f"9-choose-{frame}")
+        check(ini.exists() and f"frame={frame}" in ini.read_text(), f"window.ini does not say frame={frame}")
+        check(a.window()["decorated"] == decorated, "the frame changed before the next start")
+
+    with App(s, bundle, "setting", data=data) as a:
+        check(not a.window()["decorated"], "the first start is decorated")
+        choose(a, 78, "system")
+    with App(s, bundle, "setting", data=data) as a:
+        s.picture("9-system")
+        check(a.window()["decorated"], "KWin draws no frame after System was chosen")
+        choose(a, 187, "app")
+    with App(s, bundle, "setting", data=data) as a:
+        check(not a.window()["decorated"], "KWin still draws its frame after handuFORGE was chosen")
+        check(a.buttons_drawn() == 3, "the app's buttons are missing after handuFORGE was chosen")
+
+
 def scaled(s, bundle):
     """11 The scaled screen: one frame, filled when maximized, buttons in place."""
     # Its own data folder: scenario 1 leaves the window maximized in the other.
@@ -641,7 +673,7 @@ def timing(s, bundle):
 
 
 SCENARIOS = {"1": one_frame, "2": system_frame, "3": buttons, "4": moving, "5": resizing, "6": bar_clicks,
-             "7": dialog_open, "8": second_launch, "11": scaled, "timing": timing}
+             "7": dialog_open, "8": second_launch, "9": frame_setting, "11": scaled, "timing": timing}
 
 
 def main():
@@ -652,7 +684,7 @@ def main():
     ap.add_argument("--scale", type=float, default=1.0)
     ap.add_argument("scenarios", nargs="*")
     o = ap.parse_args()
-    wanted = o.scenarios or ["1", "2", "3", "4", "5", "6", "7", "8"]
+    wanted = o.scenarios or ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
     unknown = [w for w in wanted if w not in SCENARIOS]
     if unknown:
         ap.error(f"unknown scenario {unknown[0]}")
