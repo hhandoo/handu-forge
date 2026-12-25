@@ -78,6 +78,21 @@ pub struct ServiceStatus {
     pub problem: Option<String>,
 }
 
+/// The start-up entry before the app changes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitState {
+    /// There is no unit.
+    Absent,
+    /// The app did not write it; it is left as it is.
+    Foreign,
+    Ours {
+        /// It starts by itself.
+        enabled: bool,
+        /// It runs, or systemd is about to start it (again).
+        active: bool,
+    },
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceError {
     #[error("{0}")]
@@ -86,6 +101,13 @@ pub enum ServiceError {
     Command { args: String, message: String },
     #[error("{0}")]
     Refused(String),
+}
+
+/// What a command printed.
+struct Answer {
+    success: bool,
+    stdout: String,
+    stderr: String,
 }
 
 /// The systemd user-unit adapter. Paths and commands can be replaced for
@@ -116,7 +138,7 @@ impl SystemdUser {
         self.unit_dir.join(UNIT)
     }
 
-    fn run(&self, program: &Path, args: &[&str]) -> Result<String, ServiceError> {
+    fn output(&self, program: &Path, args: &[&str]) -> Result<Answer, ServiceError> {
         let out = Command::new(program)
             .args(args)
             .output()
@@ -124,14 +146,26 @@ impl SystemdUser {
                 args: args.join(" "),
                 message: e.to_string(),
             })?;
-        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if out.status.success() {
-            Ok(stdout)
+        let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
+        Ok(Answer {
+            success: out.status.success(),
+            stdout: text(&out.stdout),
+            stderr: text(&out.stderr),
+        })
+    }
+
+    fn run(&self, program: &Path, args: &[&str]) -> Result<String, ServiceError> {
+        let a = self.output(program, args)?;
+        if a.success {
+            Ok(a.stdout)
         } else {
-            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             Err(ServiceError::Command {
                 args: args.join(" "),
-                message: if stderr.is_empty() { stdout } else { stderr },
+                message: if a.stderr.is_empty() {
+                    a.stdout
+                } else {
+                    a.stderr
+                },
             })
         }
     }
@@ -140,6 +174,21 @@ impl SystemdUser {
         let mut all = vec!["--user"];
         all.extend_from_slice(args);
         self.run(&self.systemctl, &all)
+    }
+
+    /// Ask `is-enabled` or `is-active`. Both exit non-zero for "disabled"
+    /// and "inactive": what counts is the word they print. Without one,
+    /// systemd could not be asked.
+    fn ask(&self, what: &str) -> Result<String, ServiceError> {
+        let args = ["--user", what, UNIT];
+        let a = self.output(&self.systemctl, &args)?;
+        match a.stdout.lines().next() {
+            Some(word) => Ok(word.to_string()),
+            None => Err(ServiceError::Command {
+                args: args.join(" "),
+                message: a.stderr,
+            }),
+        }
     }
 
     /// What the OS says now.
@@ -156,21 +205,10 @@ impl SystemdUser {
             StartMode::NotInstalled
         };
         if installed {
-            // `is-enabled` and `is-active` exit non-zero for "disabled" and
-            // "inactive"; their output is what counts.
-            let ask = |what: &str| match self.systemctl(&[what, UNIT]) {
-                Ok(s) => Ok(s),
-                Err(ServiceError::Command { message, .. })
-                    if !message.contains("Failed to connect") && !message.contains("bus") =>
-                {
-                    Ok(message)
-                }
-                Err(e) => Err(e),
-            };
-            match (ask("is-enabled"), ask("is-active")) {
+            match (self.ask("is-enabled"), self.ask("is-active")) {
                 (Ok(enabled), Ok(state)) => {
-                    active = state.lines().next() == Some("active");
-                    if enabled.lines().next() == Some("enabled") {
+                    active = state == "active";
+                    if enabled == "enabled" {
                         mode = if self.lingering() {
                             StartMode::AtBoot
                         } else {
@@ -211,25 +249,93 @@ impl SystemdUser {
     /// Write the unit for `binary` and `paths`, then enable and start it.
     /// Refuses to replace a unit the app did not write.
     pub fn install(&self, binary: &Path, paths: &AppPaths) -> Result<ServiceStatus, ServiceError> {
-        let path = self.unit_path();
-        if let Ok(existing) = std::fs::read_to_string(&path)
+        if let Ok(existing) = std::fs::read_to_string(self.unit_path())
             && !is_ours(&existing)
         {
-            return Err(ServiceError::Refused(format!(
-                "{} exists and was not written by handuFORGE; it was left as it is",
-                path.display()
-            )));
+            return Err(self.not_ours());
         }
+        self.write_unit(binary, paths)?;
+        self.systemctl(&["daemon-reload"])?;
+        self.systemctl(&["enable", "--now", UNIT])?;
+        Ok(self.status())
+    }
+
+    fn not_ours(&self) -> ServiceError {
+        ServiceError::Refused(format!(
+            "{} was not written by handuFORGE; it was left as it is",
+            self.unit_path().display()
+        ))
+    }
+
+    /// Put the unit file for `binary` and `paths` in place.
+    fn write_unit(&self, binary: &Path, paths: &AppPaths) -> Result<(), ServiceError> {
+        let path = self.unit_path();
         let text = unit_text(binary, paths)?;
         std::fs::create_dir_all(&self.unit_dir)
             .map_err(|e| ServiceError::Io(format!("{}: {e}", self.unit_dir.display())))?;
         let tmp = self.unit_dir.join(format!("{UNIT}.new"));
         std::fs::write(&tmp, text)
             .and_then(|_| std::fs::rename(&tmp, &path))
-            .map_err(|e| ServiceError::Io(format!("{}: {e}", path.display())))?;
+            .map_err(|e| ServiceError::Io(format!("{}: {e}", path.display())))
+    }
+
+    /// Whose the unit is, whether it starts by itself and whether it runs,
+    /// to give to [`Self::rewrite_unit`]. Fails when the user session of
+    /// systemd cannot be asked.
+    pub fn unit_state(&self) -> Result<UnitState, ServiceError> {
+        let path = self.unit_path();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(UnitState::Absent),
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return Ok(UnitState::Foreign),
+            Err(e) => return Err(ServiceError::Io(format!("{}: {e}", path.display()))),
+        };
+        if !is_ours(&text) {
+            return Ok(UnitState::Foreign);
+        }
+        Ok(UnitState::Ours {
+            enabled: self.ask("is-enabled")? == "enabled",
+            active: matches!(
+                self.ask("is-active")?.as_str(),
+                "active" | "activating" | "reloading"
+            ),
+        })
+    }
+
+    /// Write the unit again for `binary` and `paths`, for data that moved,
+    /// and leave it enabled and running as it `was`: unlike
+    /// [`Self::install`], one that was off stays off. A unit that is not
+    /// there is not made, and one the app did not write is refused.
+    ///
+    /// The file is in place before systemd is asked for anything, so after
+    /// an error from `systemctl` the next start of the unit uses the new
+    /// folders, and calling this again completes the rest.
+    pub fn rewrite_unit(
+        &self,
+        binary: &Path,
+        paths: &AppPaths,
+        was: UnitState,
+    ) -> Result<(), ServiceError> {
+        let path = self.unit_path();
+        match std::fs::read_to_string(&path) {
+            Ok(t) if is_ours(&t) => {}
+            Ok(_) => return Err(self.not_ours()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return Err(self.not_ours()),
+            Err(e) => return Err(ServiceError::Io(format!("{}: {e}", path.display()))),
+        }
+        self.write_unit(binary, paths)?;
         self.systemctl(&["daemon-reload"])?;
-        self.systemctl(&["enable", "--now", UNIT])?;
-        Ok(self.status())
+        if let UnitState::Ours { enabled, active } = was {
+            if enabled {
+                self.systemctl(&["enable", UNIT])?;
+            }
+            if active {
+                // One that runs with the old folders has to start again.
+                self.systemctl(&["restart", UNIT])?;
+            }
+        }
+        Ok(())
     }
 
     /// Stop and disable the unit and delete its file (only a file the app
@@ -240,10 +346,7 @@ impl SystemdUser {
             return Ok(self.status());
         };
         if !is_ours(&existing) {
-            return Err(ServiceError::Refused(format!(
-                "{} was not written by handuFORGE; it was left as it is",
-                path.display()
-            )));
+            return Err(self.not_ours());
         }
         self.systemctl(&["disable", "--now", UNIT])?;
         std::fs::remove_file(&path)
@@ -293,6 +396,8 @@ pub fn unit_text(binary: &Path, paths: &AppPaths) -> Result<String, ServiceError
         path_arg(&paths.log_dir)?,
         "--cache-dir".into(),
         path_arg(&paths.cache_dir)?,
+        "--state-dir".into(),
+        path_arg(&paths.state_dir)?,
     ]
     .join(" ");
     Ok(format!(

@@ -3,11 +3,14 @@
 //! second scheduler on the same files) defers to it.
 #![cfg(unix)]
 
+mod common;
+
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use common::hds_runtime;
 use hds_connectors::profiles::set_profile_config;
 use hds_connectors::{ConnectionConfig, Driver, TlsConfig, TlsMode};
 use hds_core::AppPaths;
@@ -19,6 +22,7 @@ use hds_runtime::{
     Pipeline, RunStore, ThreadSleeper,
 };
 use hds_scheduler::{Ledger, Schedule, SystemClock, TargetRow, TriggerDefinition};
+use hds_service::systemd::unit_text;
 use hds_service::unattended::{PREF_NETWORK, set_connection_allowed};
 use hds_service::{Client, IpcError, RunHost, RunWarehouses, RuntimeDir, UnattendedConnections};
 use parking_lot::Mutex;
@@ -253,15 +257,17 @@ impl ActivityHost for Refuse {
     }
 }
 
-fn spawn(paths: &AppPaths) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_hds-runtime"))
-        .arg("run")
-        .arg("--data-dir")
-        .arg(&paths.data_dir)
-        .arg("--log-dir")
-        .arg(&paths.log_dir)
-        .arg("--cache-dir")
-        .arg(&paths.cache_dir)
+/// Start the runtime as the unit in `unit` does.
+fn spawn(home: &Path, unit: &str) -> Child {
+    let exec = unit
+        .lines()
+        .find_map(|l| l.strip_prefix("ExecStart="))
+        .expect("ExecStart");
+    // The test's paths need no quoting: split at the spaces.
+    let mut args = exec.split(' ').map(|a| a.trim_matches('"'));
+    assert_eq!(args.next(), Some(env!("CARGO_BIN_EXE_hds-runtime")));
+    hds_runtime(home)
+        .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -302,7 +308,8 @@ fn the_runtime_process_leads_runs_and_stops_while_the_app_defers() {
     // The app: its own store and scheduler on the same runtime.sqlite.
     let rt = RuntimeDir::new(&paths.data_dir);
     let client = Client::new(rt.clone());
-    let runtime_db = paths.data_dir.join("runtime.sqlite");
+    let unit = unit_text(Path::new(env!("CARGO_BIN_EXE_hds-runtime")), &paths).expect("unit");
+    let runtime_db = paths.runtime_database();
     let app_store = Arc::new(
         RunStore::open_as(
             &runtime_db,
@@ -358,7 +365,7 @@ fn the_runtime_process_leads_runs_and_stops_while_the_app_defers() {
     )
     .expect("save");
 
-    let mut child = spawn(&paths);
+    let mut child = spawn(root.path(), &unit);
     let status = until("the runtime to answer", 30, || {
         client.call("status", Value::Null).ok()
     });
@@ -377,7 +384,7 @@ fn the_runtime_process_leads_runs_and_stops_while_the_app_defers() {
     });
 
     // A second runtime for the same folder refuses to start.
-    let mut second = spawn(&paths);
+    let mut second = spawn(root.path(), &unit);
     let code = wait_exit(&mut second, 30);
     assert!(!code.success());
     let mut err = String::new();
@@ -414,7 +421,7 @@ fn the_runtime_process_leads_runs_and_stops_while_the_app_defers() {
         .iter()
         .map(|a| hds_service::review::fingerprint(&a.kind))
         .collect();
-    hds_service::ApprovalStore::in_data_dir(&paths.data_dir)
+    hds_service::ApprovalStore::new(paths.pipeline_approvals_file())
         .approve(&fingerprints)
         .expect("approve");
 
@@ -457,7 +464,7 @@ fn the_runtime_process_leads_runs_and_stops_while_the_app_defers() {
     ));
 
     // The command-line client.
-    let out = Command::new(env!("CARGO_BIN_EXE_hds-runtime"))
+    let out = hds_runtime(root.path())
         .args(["status", "--data-dir"])
         .arg(&paths.data_dir)
         .output()
@@ -466,7 +473,7 @@ fn the_runtime_process_leads_runs_and_stops_while_the_app_defers() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("\"leader\": true"));
 
     // Stopping gives the lease up: the app leads again at once.
-    let out = Command::new(env!("CARGO_BIN_EXE_hds-runtime"))
+    let out = hds_runtime(root.path())
         .args(["stop", "--data-dir"])
         .arg(&paths.data_dir)
         .output()
@@ -485,7 +492,7 @@ fn the_runtime_process_leads_runs_and_stops_while_the_app_defers() {
     // too, with the status the unit treats as success and restarts after
     // when systemd did not ask for the stop.
     app.stop(Duration::from_secs(1));
-    let mut child = spawn(&paths);
+    let mut child = spawn(root.path(), &unit);
     until("the runtime to lead again", 30, || {
         client
             .call("status", Value::Null)
@@ -794,7 +801,8 @@ fn a_draining_stop_lets_the_run_in_progress_finish() {
     paths.ensure().expect("dirs");
     let rt = RuntimeDir::new(&paths.data_dir);
     let client = Client::new(rt.clone());
-    let runtime_db = paths.data_dir.join("runtime.sqlite");
+    let unit = unit_text(Path::new(env!("CARGO_BIN_EXE_hds-runtime")), &paths).expect("unit");
+    let runtime_db = paths.runtime_database();
     let app_store = Arc::new(
         RunStore::open_as(
             &runtime_db,
@@ -834,7 +842,7 @@ fn a_draining_stop_lets_the_run_in_progress_finish() {
     )
     .expect("save");
 
-    let mut child = spawn(&paths);
+    let mut child = spawn(root.path(), &unit);
     until("the runtime to lead", 30, || {
         client
             .call("status", Value::Null)
@@ -853,7 +861,7 @@ fn a_draining_stop_lets_the_run_in_progress_finish() {
     });
 
     // `stop --drain`: the runtime starts nothing new and lets the run end.
-    let out = Command::new(env!("CARGO_BIN_EXE_hds-runtime"))
+    let out = hds_runtime(root.path())
         .args(["stop", "--drain", "--data-dir"])
         .arg(&paths.data_dir)
         .output()
@@ -867,4 +875,69 @@ fn a_draining_stop_lets_the_run_in_progress_finish() {
         .next()
         .expect("run");
     assert_eq!(run.status, "succeeded", "{:?}", run.message);
+}
+
+/// The unit file 0.2.1 wrote names no state folder. After an upgrade systemd
+/// starts the new program with it, before the app is opened.
+#[test]
+fn a_unit_of_the_last_version_still_starts_and_leaves_whole_databases() {
+    let root = tempfile::tempdir().expect("tmp");
+    let data = root.path().join(".local/share/handuforge");
+    let cache = root.path().join(".cache/handuforge");
+    let unit = format!(
+        "# Written by handuFORGE. Remove it in the app: Settings, Background runtime.\n\
+         [Service]\n\
+         ExecStart=\"{}\" run --data-dir \"{data}\" --log-dir \"{data}/logs\" --cache-dir \"{cache}\"\n",
+        env!("CARGO_BIN_EXE_hds-runtime"),
+        data = data.display(),
+        cache = cache.display(),
+    );
+    let mut child = spawn(root.path(), &unit);
+    let client = Client::new(RuntimeDir::new(&data));
+    until("the runtime to lead", 30, || {
+        client
+            .call("status", Value::Null)
+            .ok()
+            .filter(|s| s["leader"] == json!(true))
+    });
+    assert!(data.join("app.sqlite").is_file() && data.join("runtime.sqlite").is_file());
+    assert!(data.join("logs").is_dir());
+    // The app is open too: an idle connection of its own on each database.
+    let app: Vec<_> = ["app.sqlite", "runtime.sqlite"]
+        .map(|n| {
+            let c = rusqlite::Connection::open(data.join(n)).expect("open");
+            c.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .expect("read");
+            c
+        })
+        .into();
+    let wal = |n: &str| std::fs::metadata(data.join(n)).map_or(0, |m| m.len());
+    assert!(wal("runtime.sqlite-wal") > 0, "nothing to write back");
+
+    client
+        .call("shutdown", json!({ "drain": true }))
+        .expect("stop");
+    assert!(wait_exit(&mut child, 30).success());
+    assert_eq!((wal("app.sqlite-wal"), wal("runtime.sqlite-wal")), (0, 0));
+    drop(app);
+    // No other folder was made in the home folder.
+    let mut made: Vec<_> = std::fs::read_dir(root.path())
+        .expect("list")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    made.sort();
+    assert_eq!(made, [".cache", ".local"]);
+    assert!(!root.path().join(".local/state").exists());
+
+    // Folders are given together or not at all.
+    for args in [
+        vec!["run", "--data-dir", "d"],
+        vec!["run", "--state-dir", "s"],
+        vec!["status", "--data-dir", "d", "--state-dir", "s"],
+    ] {
+        let out = hds_runtime(root.path()).args(&args).output().expect("run");
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
 }

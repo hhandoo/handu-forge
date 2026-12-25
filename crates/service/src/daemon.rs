@@ -53,23 +53,23 @@ pub struct RuntimeHosts {
     store: Arc<Mutex<AppStore>>,
     os_vault: Arc<dyn SecretStore>,
     warehouses: Arc<RunWarehouses>,
-    data_dir: std::path::PathBuf,
+    paths: AppPaths,
     runs: Mutex<HashMap<i64, Arc<RunHost>>>,
 }
 
 impl RuntimeHosts {
-    /// `data_dir` is the app's data folder (warehouses, Python
-    /// environments and notebook trust records live under it).
+    /// `paths` are the app's folders: warehouses, Python environments and
+    /// notebook trust records are found there.
     pub fn new(
         store: Arc<Mutex<AppStore>>,
         os_vault: Arc<dyn SecretStore>,
-        data_dir: &std::path::Path,
+        paths: &AppPaths,
     ) -> Self {
         Self {
             store,
             os_vault,
-            warehouses: Arc::new(RunWarehouses::new(data_dir.join("warehouses"))),
-            data_dir: data_dir.to_path_buf(),
+            warehouses: Arc::new(RunWarehouses::new(paths.warehouses_dir())),
+            paths: paths.clone(),
             runs: Mutex::new(HashMap::new()),
         }
     }
@@ -84,14 +84,14 @@ impl JobHost for RuntimeHosts {
         let project = Ok(std::path::PathBuf::from(&target.project_path));
         // The interpreter is read from the app's settings for each run.
         let notebooks = crate::notebook::NotebookSetup::from_app_settings(
-            self.data_dir.clone(),
+            &self.paths,
             &self.store.lock(),
             std::env::current_exe().ok().as_deref(),
         );
         // Only what was approved when the schedule was saved.
-        let approval = crate::review::RunApproval::recorded(
-            &crate::review::ApprovalStore::in_data_dir(&self.data_dir),
-        );
+        let approval = crate::review::RunApproval::recorded(&crate::review::ApprovalStore::new(
+            self.paths.pipeline_approvals_file(),
+        ));
         let host = Arc::new(
             RunHost::new(conns, self.warehouses.clone(), project)
                 .with_notebooks(notebooks)
@@ -218,7 +218,7 @@ pub fn run_with(
         std::process::id(),
         uuid::Uuid::new_v4().simple()
     );
-    let db = paths.data_dir.join("runtime.sqlite");
+    let db = paths.runtime_database();
     let store = Arc::new(
         RunStore::open_as(&db, &paths.backups_dir(), Arc::new(SystemClock), &holder)
             .context("opening the run history")?,
@@ -232,7 +232,7 @@ pub fn run_with(
         Arc::new(RuntimeHosts::new(
             app_store.clone(),
             os_vault.clone(),
-            &paths.data_dir,
+            paths,
         )),
         Arc::new(ThreadSleeper),
         DEFAULT_GLOBAL_LIMIT,
@@ -271,6 +271,12 @@ pub fn run_with(
     }
     tracing::info!("background runtime stopping");
     svc.stop(STOP_GRACE);
+    // Someone who copies the databases while nothing runs gets all of them.
+    for db in [paths.app_database(), db] {
+        if let Err(e) = hds_scheduler::checkpoint(&db) {
+            tracing::warn!("a database was not written back at exit: {e}");
+        }
+    }
     drop(server);
     Ok(())
 }

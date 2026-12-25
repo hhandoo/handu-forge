@@ -34,7 +34,7 @@ pub use ipc::{Client, IpcError, RuntimeDir};
 pub use notebook::NotebookSetup;
 pub use quality::{RunWarehouses, WarehouseHandle, WarehouseWork, Warehouses};
 pub use review::{ApprovalStore, ReviewItem, RunApproval};
-pub use systemd::{ServiceStatus, StartMode, SystemdUser};
+pub use systemd::{ServiceStatus, StartMode, SystemdUser, UnitState};
 pub use unattended::{
     PREF_UNATTENDED, UnattendedConnections, allowed_connections, set_connection_allowed,
 };

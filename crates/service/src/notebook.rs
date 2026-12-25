@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use hds_core::AppPaths;
 use hds_kernel::env::EnvStore;
 use hds_kernel::sdk::{self, SdkRequest};
 use hds_kernel::{
@@ -44,8 +45,8 @@ const STARTUP: Duration = Duration::from_secs(60);
 /// Where notebook runs find Python, the SDK and the trust records.
 #[derive(Debug, Clone)]
 pub struct NotebookSetup {
-    /// The app's data folder.
-    pub data_dir: PathBuf,
+    /// The app's folders.
+    pub paths: AppPaths,
     /// The base interpreter, or why there is none.
     pub base_python: Result<PathBuf, String>,
     /// Limits on every kernel (D14), set in Notebooks > Python.
@@ -87,7 +88,7 @@ impl NotebookSetup {
     /// The base interpreter as the app chooses it: the one set in
     /// Notebooks > Python, then a bundled one next to `exe`, then
     /// `HDS_PYTHON` (development). The system is never searched.
-    pub fn from_app_settings(data_dir: PathBuf, store: &AppStore, exe: Option<&Path>) -> Self {
+    pub fn from_app_settings(paths: &AppPaths, store: &AppStore, exe: Option<&Path>) -> Self {
         let configured = store
             .get_pref::<String>(PREF_PYTHON)
             .ok()
@@ -107,8 +108,8 @@ impl NotebookSetup {
                     .to_string()
             });
         Self {
-            protected: Protected::new(exe, &data_dir),
-            data_dir,
+            protected: Protected::new(exe, &paths.data_dir),
+            paths: paths.clone(),
             base_python,
             limits: kernel_limits(store),
             spark: SparkRuntime::find(exe),
@@ -126,13 +127,13 @@ impl NotebookSetup {
                 hds_kernel::spark::REFUSED_NETWORK_BLOCKED,
             ));
         }
-        let scratch = self.data_dir.join("spark");
+        let scratch = self.paths.spark_scratch_dir();
         hds_kernel::create_private_dir(&scratch).map_err(|e| e.to_string())?;
         Ok(spark.kernel_env(&scratch))
     }
 
     pub fn trust_store(&self) -> TrustStore {
-        TrustStore::new(self.data_dir.join("trusted-notebooks.json"))
+        TrustStore::new(self.paths.trusted_notebooks_file())
     }
 
     /// The kernel for `notebook` in `environment` (or the base Python).
@@ -142,13 +143,13 @@ impl NotebookSetup {
         environment: Option<&str>,
     ) -> Result<KernelSpec, String> {
         let python = match environment {
-            Some(env) => EnvStore::new(self.data_dir.join("python-envs"), self.protected.clone())
+            Some(env) => EnvStore::new(self.paths.python_envs_dir(), self.protected.clone())
                 .interpreter(env)
                 .map_err(|e| format!("Python environment {env}: {e}"))?,
             None => self.base_python.clone()?,
         };
-        let runtime_dir = self.data_dir.join("kernels");
-        let sdk_dir = sdk::install(&self.data_dir.join("python-sdk")).map_err(|e| e.to_string())?;
+        let runtime_dir = self.paths.kernels_dir();
+        let sdk_dir = sdk::install(&self.paths.python_sdk_dir()).map_err(|e| e.to_string())?;
         Ok(KernelSpec {
             env: self.spark_env()?,
             protected_base: self.protected.is_base(&python),
@@ -238,7 +239,7 @@ impl NotebookRun<'_> {
             spec,
             ctx,
             Headless::new(self.warehouses.clone(), warehouse, Value::Object(params)).emitting(
-                &self.setup.data_dir,
+                &self.setup.paths,
                 &ctx.pipeline_id,
                 rel,
             ),
@@ -352,7 +353,7 @@ impl ScriptRun<'_> {
                 warehouse,
                 Value::Object(self.parameters.clone()),
             )
-            .emitting(&self.setup.data_dir, &ctx.pipeline_id, rel),
+            .emitting(&self.setup.paths, &ctx.pipeline_id, rel),
             &cells,
             |i| {
                 if i == usize::MAX {
@@ -419,7 +420,7 @@ pub fn run_python_rule(
     code: &str,
     ctx: &ActivityContext,
 ) -> Result<hds_governance::quality::PythonFound, String> {
-    let anchor = setup.data_dir.join("kernels").join("quality-rule.py");
+    let anchor = setup.paths.kernels_dir().join("quality-rule.py");
     let spec = setup.kernel_spec(&anchor, None)?;
     let name = serde_json::to_string(table).map_err(|e| e.to_string())?;
     let load = format!("_HDS_TABLE = {name}\n{QUALITY_LOAD}");
@@ -486,7 +487,7 @@ fn run_cells(
     cells: &[(usize, &str)],
     place: impl Fn(usize) -> String,
 ) -> Result<(u64, Value), String> {
-    let stage = setup.data_dir.join("kernels").join(format!(
+    let stage = setup.paths.kernels_dir().join(format!(
         "run-{}-{}",
         ctx.run_id,
         uuid::Uuid::new_v4().simple()
@@ -622,7 +623,7 @@ struct Headless {
     collector: OutputCollector,
     /// Where `hds.emit` raises events, and the source it records; `None`
     /// where events cannot be raised (quality rules).
-    events: Option<(PathBuf, String)>,
+    events: Option<(AppPaths, String)>,
 }
 
 fn split_name(name: &str) -> (String, String) {
@@ -646,14 +647,14 @@ impl Headless {
         }
     }
 
-    /// Let `hds.emit` raise events in the schedules of `data_dir`, as
+    /// Let `hds.emit` raise events in the app's schedules, as
     /// raised by a run of `pipeline_id` from `place`.
-    fn emitting(mut self, data_dir: &Path, pipeline_id: &str, place: &str) -> Self {
+    fn emitting(mut self, paths: &AppPaths, pipeline_id: &str, place: &str) -> Self {
         let source = format!(
             "{} ({place})",
             hds_runtime::event_source_of_pipeline(pipeline_id)
         );
-        self.events = Some((data_dir.to_path_buf(), source));
+        self.events = Some((paths.clone(), source));
         self
     }
 
@@ -739,11 +740,11 @@ impl Headless {
             }
             SdkRequest::Params => Ok(self.params.clone()),
             SdkRequest::Emit { event } => {
-                let (data_dir, source) = self
+                let (paths, source) = self
                     .events
                     .as_ref()
                     .ok_or("hds.emit cannot be used in a data-quality rule")?;
-                crate::events::raise(data_dir, &event, source).map(|(id, _)| json!(id))
+                crate::events::raise(paths, &event, source).map(|(id, _)| json!(id))
             }
             SdkRequest::Output { values } => {
                 let Value::Object(m) = values else {
@@ -841,14 +842,15 @@ mod tests {
     #[test]
     fn kernel_limits_come_from_the_app_preferences() {
         let dir = tempfile::tempdir().expect("tmp");
+        let paths = AppPaths::rooted_at(dir.path());
         let store = AppStore::open(&dir.path().join("app.sqlite"), &dir.path().join("b"))
             .expect("store")
             .0;
-        let setup = NotebookSetup::from_app_settings(dir.path().into(), &store, None);
+        let setup = NotebookSetup::from_app_settings(&paths, &store, None);
         assert!(setup.limits.is_none());
         store.set_pref(PREF_LIMIT_MEMORY, &2048u64).expect("pref");
         store.set_pref(PREF_LIMIT_CPU, &0u64).expect("pref");
-        let setup = NotebookSetup::from_app_settings(dir.path().into(), &store, None);
+        let setup = NotebookSetup::from_app_settings(&paths, &store, None);
         assert_eq!(
             setup.limits,
             KernelLimits {
@@ -893,7 +895,8 @@ mod tests {
     fn kernel_specs_know_the_bundled_python() {
         use std::os::unix::fs::symlink;
         let dir = tempfile::tempdir().expect("tmp");
-        let data = dir.path().join("data");
+        let paths = AppPaths::rooted_at(dir.path());
+        let data = paths.data_dir.clone();
         std::fs::create_dir_all(&data).expect("data");
         let store = AppStore::open(&data.join("app.sqlite"), &data.join("b"))
             .expect("store")
@@ -902,7 +905,7 @@ mod tests {
         std::fs::create_dir_all(&bin).expect("bin");
         std::fs::write(bin.join("python3"), "").expect("python");
         let exe = dir.path().join("app/handu_forge");
-        let setup = NotebookSetup::from_app_settings(data.clone(), &store, Some(&exe));
+        let setup = NotebookSetup::from_app_settings(&paths, &store, Some(&exe));
         let notebook = dir.path().join("n.ipynb");
         let runtime = std::fs::canonicalize(dir.path().join("app/python")).expect("real");
 
@@ -912,7 +915,7 @@ mod tests {
 
         // The background runtime is in the package's `lib` folder.
         let daemon = dir.path().join("app/lib/hds-runtime");
-        let scheduled = NotebookSetup::from_app_settings(data.clone(), &store, Some(&daemon));
+        let scheduled = NotebookSetup::from_app_settings(&paths, &store, Some(&daemon));
         assert_eq!(scheduled.base_python, Ok(bin.join("python3")));
         let spec = scheduled.kernel_spec(&notebook, None).expect("scheduled");
         assert!(spec.protected_base);

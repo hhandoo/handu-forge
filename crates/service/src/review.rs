@@ -541,11 +541,6 @@ impl ApprovalStore {
         Self { file: file.into() }
     }
 
-    /// The store in the app's data folder.
-    pub fn in_data_dir(data_dir: &Path) -> Self {
-        Self::new(data_dir.join("approved-pipeline-activities.json"))
-    }
-
     fn read(&self) -> Result<Stored, String> {
         match std::fs::read_to_string(&self.file) {
             Ok(t) => serde_json::from_str(&t).map_err(|e| {
@@ -897,7 +892,9 @@ mod tests {
     #[test]
     fn concurrent_approvals_are_all_kept() {
         let dir = tempfile::tempdir().expect("tmp");
-        let store = std::sync::Arc::new(ApprovalStore::in_data_dir(dir.path()));
+        let store = std::sync::Arc::new(ApprovalStore::new(
+            dir.path().join("approved-pipeline-activities.json"),
+        ));
         let threads: Vec<_> = (0..16)
             .map(|i| {
                 let store = store.clone();
@@ -964,7 +961,7 @@ mod tests {
     #[test]
     fn approvals_are_kept_and_checked() {
         let dir = tempfile::tempdir().expect("tmp");
-        let store = ApprovalStore::in_data_dir(dir.path());
+        let store = ApprovalStore::new(dir.path().join("approved-pipeline-activities.json"));
         assert!(store.load().expect("empty").is_empty());
         let f = fingerprint(&sql("c1", "DELETE FROM t"));
         store.approve(std::slice::from_ref(&f)).expect("approve");

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use hds_core::AppPaths;
 use hds_kernel::{Cell, CellType, Notebook, TrustStore};
 use hds_runtime::{Activity, ActivityContext, ActivityHost, ActivityKind, CancelToken, Pipeline};
 use hds_service::quality::{WarehouseHandle, WarehouseWork, Warehouses};
@@ -93,7 +94,8 @@ struct Fixture {
 impl Fixture {
     fn new(python: PathBuf) -> Self {
         let dir = tempfile::tempdir().expect("tmp");
-        let data = dir.path().join("data");
+        let paths = AppPaths::rooted_at(dir.path());
+        let data = paths.data_dir.clone();
         let project = dir.path().join("p");
         std::fs::create_dir_all(project.join("notebooks")).expect("dirs");
         let wh = WarehouseStore::new(data.join("warehouses"))
@@ -107,7 +109,7 @@ impl Fixture {
         .expect("fixture");
         drop(wh);
         let setup = NotebookSetup {
-            data_dir: data.clone(),
+            paths,
             base_python: Ok(python),
             limits: Default::default(),
             spark: None,
@@ -353,7 +355,7 @@ fn a_failing_cell_input_and_cancelling_end_the_run() {
     );
 
     // Staged files and kernels are gone.
-    let kernels = f.data.join("kernels");
+    let kernels = f.setup.paths.kernels_dir();
     let left: Vec<_> = std::fs::read_dir(&kernels)
         .map(|d| d.flatten().map(|e| e.file_name()).collect())
         .unwrap_or_default();
@@ -473,7 +475,7 @@ fn python_quality_rules_check_a_warehouse_table() {
     .expect("table");
     drop(w);
     let setup = NotebookSetup {
-        data_dir: dir.path().join("data"),
+        paths: AppPaths::rooted_at(dir.path()),
         base_python: Ok(python),
         limits: Default::default(),
         spark: None,
@@ -681,8 +683,8 @@ fn a_spark_activity_reads_and_writes_the_warehouse_with_local_spark() {
     );
     assert_eq!(r.result.rows[0][1].as_deref(), Some("3"));
     drop(wh);
-    // Nothing of Spark's is left in the data folder but its private scratch.
-    assert!(f.data.join("spark").is_dir());
+    // Nothing of Spark's is left but its private scratch.
+    assert!(f.setup.paths.spark_scratch_dir().is_dir());
 
     // Cut off from the network: Spark is refused with the reason.
     f.setup.limits.block_network = true;
