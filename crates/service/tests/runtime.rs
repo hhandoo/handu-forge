@@ -882,8 +882,8 @@ fn a_draining_stop_lets_the_run_in_progress_finish() {
 #[test]
 fn a_unit_of_the_last_version_still_starts_and_leaves_whole_databases() {
     let root = tempfile::tempdir().expect("tmp");
-    let data = root.path().join(".local/share/handuforge");
-    let cache = root.path().join(".cache/handuforge");
+    let data = root.path().join("data");
+    let cache = root.path().join("cache");
     let unit = format!(
         "# Written by handuFORGE. Remove it in the app: Settings, Background runtime.\n\
          [Service]\n\
@@ -928,8 +928,7 @@ fn a_unit_of_the_last_version_still_starts_and_leaves_whole_databases() {
         .map(|e| e.expect("entry").file_name())
         .collect();
     made.sort();
-    assert_eq!(made, [".cache", ".local"]);
-    assert!(!root.path().join(".local/state").exists());
+    assert_eq!(made, ["cache", "data"]);
 
     // Folders are given together or not at all.
     for args in [
