@@ -33,7 +33,7 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     (
         "crates/file_engine/src/sql_text.rs",
-        8,
+        4,
         "tokens of the lexers, not of engines",
     ),
     (
@@ -51,18 +51,8 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     (
         "crates/bridge/src/api/app.rs",
-        3,
+        2,
         "versions of the linked libraries",
-    ),
-    (
-        "crates/bridge/src/api/lineage.rs",
-        6,
-        "until the bridge uses ConnInfo::driver and Driver::default_database",
-    ),
-    (
-        "packages/sql_editor/lib/src/tokenizer.dart",
-        1,
-        "`forDriver`, until SQL Studio gets the lexer from the engine",
     ),
     (
         "apps/desktop/lib/src/modeler/model_doc.dart",
@@ -80,14 +70,9 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "file extensions",
     ),
     (
-        "apps/desktop/lib/src/connections/connection_dialogs.dart",
-        2,
-        "until the form is built from the descriptor",
-    ),
-    (
         "apps/desktop/lib/src/sql_studio/sql_studio_controller.dart",
-        5,
-        "Local DuckDB as a target; the rest until SqlInfo reaches SQL Studio",
+        3,
+        "Local DuckDB as a target",
     ),
 ];
 
