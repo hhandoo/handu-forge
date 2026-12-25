@@ -28,7 +28,7 @@ const List<_Rule> _rules = <_Rule>[
     'design_system/lib/src/theme.dart: hadow',
   ]),
   _Rule(r'fontSize:\s*\d', 'sizes come from HdsType'),
-  _Rule(r'letterSpacing:(?!\s*0\b)', 'text is not tracked'),
+  _Rule(r'letterSpacing:(?!\s*0\s*[,)])', 'text is not tracked'),
   _Rule(r'FontWeight\.(w[789]00|bold)', 'w600 is the strongest weight'),
   _Rule(r'fontFamily:', 'fonts come from HdsFonts', <String>['design_system/lib/src/theme.dart: HdsFonts.sansFamily']),
   _Rule(r'(?<!\w)Radius\.circular\(\d|BorderRadius\.circular\(\d', 'radii come from HdsRadius', <String>[
@@ -79,6 +79,27 @@ void main() {
   }
 
   test('the sources are found', () => expect(lines.length, greaterThan(20000)));
+
+  test('the rules find what they name', () {
+    bool found(String line) => _rules.any((_Rule r) => RegExp(r.pattern).hasMatch(line));
+    for (final line in <String>[
+      'color: const Color(0xFF112233),',
+      'color: Colors.red,',
+      'fontSize: 13,',
+      'letterSpacing: 0.5,',
+      'letterSpacing: 1.2)',
+      'fontWeight: FontWeight.w700,',
+      "fontFamily: 'Arial',",
+      'borderRadius: BorderRadius.circular(5),',
+      'Text(name.toUpperCase()),',
+      r"'$a · $b'",
+    ]) {
+      expect(found(line), isTrue, reason: line);
+    }
+    for (final line in <String>['color: Colors.transparent,', 'letterSpacing: 0,', 'letterSpacing: 0)', 'fontWeight: FontWeight.w600,']) {
+      expect(found(line), isFalse, reason: line);
+    }
+  });
 
   for (final rule in _rules) {
     test(rule.why, () {

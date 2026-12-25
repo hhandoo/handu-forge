@@ -8,7 +8,7 @@ The script ends by sealing the runtime (ADR-0065): byte code is compiled by cont
 python/bin/python3 -I -B scripts/package/python_manifest.py --check <bundle-dir>/python
 ```
 
-`scripts/ci/smoke-bundle.sh` runs that check, tries a `pip install` that must be refused, and checks again. Two tests in `crates/kernel/tests/environments.rs` need such a runtime with ipykernel; with another Python they return early.
+`scripts/ci/smoke-bundle.sh` runs that check, tries a `pip install` that must be refused, and checks again. Two tests in `crates/kernel/tests/environments.rs` need such a runtime with ipykernel; with another Python they return early. No workflow gives them one, so in CI they check nothing: run `HDS_TEST_PYTHON=<bundle-dir>/python/bin/python3 cargo test -p hds-kernel --test environments` before a release.
 
 ## Updating the pins
 

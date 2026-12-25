@@ -9,6 +9,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:design_system/design_system.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/app.dart';
 import 'package:handu_forge/src/app/app_controller.dart';
@@ -103,6 +105,23 @@ void main() {
     await _decodeImages(tester);
     await tester.pumpAndSettle();
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/about_dark.png'));
+  }, skip: !linux);
+
+  testWidgets('new project (dark)', (WidgetTester tester) async {
+    await _pump(tester, 'dark');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyN);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(find.byType(HdsDialog), findsOneWidget);
+    // A still picture: the text cursor blinks.
+    EditableText.debugDeterministicCursor = true;
+    addTearDown(() => EditableText.debugDeterministicCursor = false);
+    await tester.enterText(find.descendant(of: find.byType(HdsDialog), matching: find.byType(TextField)).first, 'Sales');
+    await tester.pumpAndSettle();
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/new_project_dark.png'));
   }, skip: !linux);
 
   for (final theme in <String>['light', 'dark']) {

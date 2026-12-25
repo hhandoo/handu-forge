@@ -144,8 +144,13 @@ Future<void> _openAsset(BuildContext context, CatalogController ctl, String key)
   await ctl.select(key);
 }
 
-/// The toolbar's width from which its commands show their labels.
+/// The toolbar's width from which its commands show their labels, and the room
+/// they then need beside the tabs, both at the normal text size.
 const double _labelledWidth = 760;
+const double _labelledCommands = 440;
+
+/// The room the commands need while they are only icons.
+const double _iconCommands = 160;
 
 /// A toolbar command that shows its label where there is room for it, and only
 /// its icon in a small window.
@@ -184,60 +189,67 @@ class _Workspace extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           LayoutBuilder(
-            builder: (BuildContext context, BoxConstraints box) => HdsToolbar(
-              children: <Widget>[
-                // The commands beside the tabs always fit; with large counts
-                // or text the tabs scroll instead.
-                ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: math.max(0, box.maxWidth - (box.maxWidth < _labelledWidth ? 160 : 440))),
-                  child: IntrinsicWidth(
-                    child: HdsViewTabs(
-                      key: const ValueKey<String>('cat-views'),
-                      labels: const <String>['Assets', 'Lineage', 'Quality', 'Glossary'],
-                      counts: <int?>[ctl.result?.total, null, null, ctl.glossary.length],
-                      selected: ctl.view.index,
-                      onChanged: (int i) => ctl.setView(CatalogView.values[i]),
+            builder: (BuildContext context, BoxConstraints box) {
+              // Labels grow with the text size.
+              final scale = MediaQuery.textScalerOf(context).scale(HdsType.body) / HdsType.body;
+              final compact = box.maxWidth < _labelledWidth * scale;
+              return HdsToolbar(
+                children: <Widget>[
+                  // The commands beside the tabs always fit; with large counts
+                  // or text the tabs scroll instead.
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: math.max(0, box.maxWidth - (compact ? _iconCommands : _labelledCommands * scale)),
+                    ),
+                    child: IntrinsicWidth(
+                      child: HdsViewTabs(
+                        key: const ValueKey<String>('cat-views'),
+                        labels: const <String>['Assets', 'Lineage', 'Quality', 'Glossary'],
+                        counts: <int?>[ctl.result?.total, null, null, ctl.glossary.length],
+                        selected: ctl.view.index,
+                        onChanged: (int i) => ctl.setView(CatalogView.values[i]),
+                      ),
                     ),
                   ),
-                ),
-                const ToolbarSeparator(),
-                _ToolbarCommand(
-                  key: const ValueKey<String>('cat-refresh'),
-                  compact: box.maxWidth < _labelledWidth,
-                  icon: Icons.refresh,
-                  label: 'Refresh',
-                  onPressed: idle ? ctl.refresh : null,
-                ),
-                _ToolbarCommand(
-                  key: const ValueKey<String>('cat-scan'),
-                  compact: box.maxWidth < _labelledWidth,
-                  icon: Icons.storage_outlined,
-                  label: 'Read a connection…',
-                  hint: 'Reads the tables and views of an open connection',
-                  onPressed: idle ? () => _scanFlow(context, ctl) : null,
-                ),
-                if (ctl.view == CatalogView.glossary) ...<Widget>[
                   const ToolbarSeparator(),
                   _ToolbarCommand(
-                    key: const ValueKey<String>('cat-new-term'),
-                    compact: box.maxWidth < _labelledWidth,
-                    icon: Icons.add,
-                    label: 'New term',
-                    onPressed: idle ? () => _editTerm(context, ctl, null) : null,
+                    key: const ValueKey<String>('cat-refresh'),
+                    compact: compact,
+                    icon: Icons.refresh,
+                    label: 'Refresh',
+                    onPressed: idle ? ctl.refresh : null,
+                  ),
+                  _ToolbarCommand(
+                    key: const ValueKey<String>('cat-scan'),
+                    compact: compact,
+                    icon: Icons.storage_outlined,
+                    label: 'Read a connection…',
+                    hint: 'Reads the tables and views of an open connection',
+                    onPressed: idle ? () => _scanFlow(context, ctl) : null,
+                  ),
+                  if (ctl.view == CatalogView.glossary) ...<Widget>[
+                    const ToolbarSeparator(),
+                    _ToolbarCommand(
+                      key: const ValueKey<String>('cat-new-term'),
+                      compact: compact,
+                      icon: Icons.add,
+                      label: 'New term',
+                      onPressed: idle ? () => _editTerm(context, ctl, null) : null,
+                    ),
+                  ],
+                  const SizedBox(width: HdsSpace.md),
+                  Expanded(
+                    child: Text(
+                      ctl.busy ?? '',
+                      textAlign: TextAlign.end,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: c.textMuted),
+                    ),
                   ),
                 ],
-                const SizedBox(width: HdsSpace.md),
-                Expanded(
-                  child: Text(
-                    ctl.busy ?? '',
-                    textAlign: TextAlign.end,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: c.textMuted),
-                  ),
-                ),
-              ],
-            ),
+              );
+            },
           ),
           if (ctl.busy != null || ctl.searching) const HdsActivityBar() else const SizedBox(height: HdsSpace.xxs),
           Expanded(
