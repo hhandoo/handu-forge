@@ -535,7 +535,8 @@ class _TitleBar extends StatelessWidget {
       ),
       child: LayoutBuilder(
         // Narrow windows (the minimum is 800 px): the chips show their icon
-        // only and the search box becomes a button, so nothing overflows.
+        // only, the search box becomes a button and the version is left to the
+        // status bar, so nothing overflows.
         builder: (BuildContext context, BoxConstraints box) {
           final compact = box.maxWidth < 1100;
           final narrow = box.maxWidth < 940;
@@ -546,11 +547,9 @@ class _TitleBar extends StatelessWidget {
               ),
               Row(
                 children: <Widget>[
-                  if (window.buttons == WindowButtons.leading)
-                    WindowControls(window: window, height: HdsSize.titleBarHeight - 1)
-                  else
-                    const SizedBox(width: HdsSpace.md),
-                  const IgnorePointer(child: _ProductMark()),
+                  WindowControlsSpace(window: window, leading: true),
+                  if (window.buttons != WindowButtons.leading) const SizedBox(width: HdsSpace.md),
+                  IgnorePointer(child: _ProductMark(showVersion: !narrow)),
                   const SizedBox(width: HdsSpace.lg),
                   if (showMenus)
                     MenuBar(
@@ -609,11 +608,8 @@ class _TitleBar extends StatelessWidget {
                       ],
                     ),
                   ),
-                  if (window.buttons == WindowButtons.trailing) ...<Widget>[
-                    const SizedBox(width: HdsSpace.sm),
-                    WindowControls(window: window, height: HdsSize.titleBarHeight - 1),
-                  ] else
-                    const SizedBox(width: HdsSpace.md),
+                  SizedBox(width: window.buttons == WindowButtons.trailing ? HdsSpace.sm : HdsSpace.md),
+                  WindowControlsSpace(window: window, leading: false),
                 ],
               ),
             ],
@@ -626,7 +622,9 @@ class _TitleBar extends StatelessWidget {
 
 /// The product's logo, name and running version, at the title bar's left.
 class _ProductMark extends StatelessWidget {
-  const _ProductMark();
+  const _ProductMark({required this.showVersion});
+
+  final bool showVersion;
 
   @override
   Widget build(BuildContext context) {
@@ -638,8 +636,7 @@ class _ProductMark extends StatelessWidget {
         const BrandLogo(size: 24),
         const SizedBox(width: HdsSpace.sm),
         const BrandWordmark(fontSize: HdsType.bodyLarge),
-        const SizedBox(width: HdsSpace.sm),
-        VersionBadge(version: version),
+        if (showVersion) ...<Widget>[const SizedBox(width: HdsSpace.sm), VersionBadge(version: version)],
       ],
     );
   }

@@ -52,7 +52,13 @@ class FakeWindowFrame extends WindowFrame {
   Future<void> startDragging() async => calls.add('startDragging');
 
   @override
-  Widget frame(Widget child) => KeyedSubtree(key: const ValueKey<String>('fake-frame'), child: child);
+  Future<void> showWindowMenu(Offset position) async => calls.add('menu ${position.dx.round()},${position.dy.round()}');
+
+  @override
+  Future<void> flush() async => calls.add('flush');
+
+  @override
+  Widget edges(Widget child, Color border) => KeyedSubtree(key: const ValueKey<String>('fake-frame'), child: child);
 }
 
 /// An engine whose start-up fails, to show the start-up failure screen.
@@ -72,6 +78,8 @@ Future<void> pumpWithWindow(WidgetTester tester, WindowFrame window, {FakeEngine
 const ValueKey<String> _minimize = ValueKey<String>('window-minimize');
 const ValueKey<String> _maximize = ValueKey<String>('window-maximize');
 const ValueKey<String> _close = ValueKey<String>('window-close');
+final Finder _leadingSpace = find.byWidgetPredicate((Widget w) => w is WindowControlsSpace && w.leading);
+final Finder _trailingSpace = find.byWidgetPredicate((Widget w) => w is WindowControlsSpace && !w.leading);
 
 void main() {
   testWidgets('without a window frame the title bar draws no window buttons', (WidgetTester tester) async {
@@ -101,6 +109,10 @@ void main() {
     expect(minimize.right, lessThanOrEqualTo(maximize.left));
     expect(close.top, greaterThanOrEqualTo(bar.top));
     expect(close.bottom, lessThanOrEqualTo(bar.bottom));
+    // The bar keeps exactly their room free.
+    final space = tester.getRect(find.descendant(of: find.byKey(const ValueKey<String>('title-bar')), matching: _trailingSpace));
+    expect(space.left, minimize.left);
+    expect(space.right, close.right);
     // The network chip is still there, left of the buttons.
     expect(tester.getRect(find.text('Local-first')).right, lessThan(minimize.left));
 
@@ -108,16 +120,16 @@ void main() {
     await tester.pump();
     expect(window.calls, <String>['minimize']);
 
-    expect(find.byTooltip('Maximize'), findsOneWidget);
+    expect(find.bySemanticsLabel('Maximize'), findsOneWidget);
     await tester.tap(find.byKey(_maximize));
     await tester.pumpAndSettle();
     expect(window.calls.last, 'toggleMaximize');
     // Maximized: the button now restores.
-    expect(find.byTooltip('Restore'), findsOneWidget);
-    expect(find.byTooltip('Maximize'), findsNothing);
+    expect(find.bySemanticsLabel('Restore'), findsOneWidget);
+    expect(find.bySemanticsLabel('Maximize'), findsNothing);
     await tester.tap(find.byKey(_maximize));
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Maximize'), findsOneWidget);
+    expect(find.bySemanticsLabel('Maximize'), findsOneWidget);
 
     await tester.tap(find.byKey(_close));
     await tester.pump();
@@ -185,6 +197,9 @@ void main() {
     expect(close.right, lessThan(minimize.left));
     expect(minimize.right, lessThan(zoom.left));
     expect(zoom.right, lessThan(product.left));
+    final space = tester.getRect(find.descendant(of: find.byKey(const ValueKey<String>('title-bar')), matching: _leadingSpace));
+    expect(space.right, greaterThan(zoom.right));
+    expect(space.width, tester.getSize(find.byType(WindowControls)).width);
     expect(close.width, 12);
 
     await tester.tap(find.byKey(_close));
@@ -281,18 +296,169 @@ void main() {
     expect(window.maximized, isFalse);
   });
 
-  group('framePolicy (ADR-0057)', () {
-    test('Linux always keeps the system frame, so KDE and GNOME show one title bar', () {
-      expect(framePolicy('linux', const <String, String>{}), FramePolicy.system);
+  testWidgets('the window buttons and the title bar work while a dialog is open', (WidgetTester tester) async {
+    final window = FakeWindowFrame(WindowButtons.trailing);
+    await pumpWithWindow(tester, window);
+    unawaited(
+      showDialog<void>(
+        context: tester.element(find.byType(Shell)),
+        builder: (BuildContext context) => const AlertDialog(title: Text('A question')),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('A question'), findsOneWidget);
+
+    await tester.tap(find.byKey(_minimize));
+    await tester.tap(find.byKey(_maximize));
+    await tester.tap(find.byKey(_close));
+    await tester.pumpAndSettle();
+    expect(window.calls, <String>['minimize', 'toggleMaximize', 'close']);
+    expect(find.text('A question'), findsOneWidget);
+
+    // Dragging the title bar moves the window and leaves the dialog open,
+    // also where a menu or the search box is below the barrier.
+    window.calls.clear();
+    final search = tester.getCenter(find.byKey(const ValueKey<String>('command-search')));
+    await tester.dragFrom(search, const Offset(80, 30));
+    await tester.pumpAndSettle();
+    expect(window.calls, <String>['startDragging']);
+    expect(find.text('A question'), findsOneWidget);
+
+    // A click there still closes the dialog, as anywhere beside it.
+    window.calls.clear();
+    await tester.tapAt(search);
+    await tester.pump(kDoubleTapTimeout);
+    await tester.pumpAndSettle();
+    expect(find.text('A question'), findsNothing);
+    expect(find.byKey(const ValueKey<String>('command-palette')), findsNothing);
+    expect(window.calls, isEmpty);
+
+    // Closed: the search box has its clicks and drags back.
+    await tester.dragFrom(search, const Offset(80, 30));
+    await tester.pumpAndSettle();
+    expect(window.calls, isEmpty);
+    await tester.tapAt(search);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey<String>('command-palette')), findsOneWidget);
+  });
+
+  testWidgets('controls of a dialog under the title bar strip keep their clicks', (WidgetTester tester) async {
+    final window = FakeWindowFrame(WindowButtons.trailing);
+    await pumpWithWindow(tester, window);
+    var pressed = 0;
+    unawaited(
+      showDialog<void>(
+        context: tester.element(find.byType(Shell)),
+        builder: (BuildContext context) => Align(
+          alignment: Alignment.topCenter,
+          child: TextButton(onPressed: () => pressed++, child: const Text('At the top')),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(find.text('At the top')).dy, lessThan(HdsSize.titleBarHeight));
+    await tester.tap(find.text('At the top'));
+    await tester.pump(kDoubleTapTimeout);
+    await tester.pumpAndSettle();
+    expect(pressed, 1);
+    expect(window.calls, isEmpty);
+  });
+
+  testWidgets('a menu is not a dialog: a click on the title bar only closes it', (WidgetTester tester) async {
+    final modals = ModalDepthObserver();
+    addTearDown(modals.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorObservers: <NavigatorObserver>[modals],
+        home: Scaffold(
+          body: PopupMenuButton<int>(itemBuilder: (_) => const <PopupMenuEntry<int>>[PopupMenuItem<int>(value: 1, child: Text('One'))]),
+        ),
+      ),
+    );
+    await tester.tap(find.byType(PopupMenuButton<int>));
+    await tester.pumpAndSettle();
+    expect(find.text('One'), findsOneWidget);
+    expect(modals.depth.value, 0);
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator))..pop();
+    unawaited(showDialog<void>(context: navigator.context, builder: (_) => const SizedBox.shrink()));
+    unawaited(showDialog<void>(context: navigator.context, builder: (_) => const SizedBox.shrink()));
+    await tester.pumpAndSettle();
+    expect(modals.depth.value, 2);
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(modals.depth.value, 1);
+    navigator.popUntil((Route<Object?> r) => r.isFirst);
+    await tester.pumpAndSettle();
+    expect(modals.depth.value, 0);
+  });
+
+  testWidgets('a right press on the title bar opens the window menu at the pointer', (WidgetTester tester) async {
+    final window = FakeWindowFrame(WindowButtons.trailing);
+    await pumpWithWindow(tester, window);
+    final mark = tester.getCenter(find.byKey(const ValueKey<String>('product-mark')));
+    final gesture = await tester.startGesture(mark, kind: PointerDeviceKind.mouse, buttons: kSecondaryButton);
+    // While the button is still down: Wayland refuses the menu later.
+    expect(window.calls, <String>['menu ${mark.dx.round()},${mark.dy.round()}']);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(window.calls, hasLength(1));
+
+    // Not on the bar's own controls.
+    window.calls.clear();
+    await tester.tapAt(
+      tester.getCenter(find.byKey(const ValueKey<String>('command-search'))),
+      buttons: kSecondaryButton,
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    expect(window.calls, isEmpty);
+  });
+
+  testWidgets('maximizing keeps the state of the workbench', (WidgetTester tester) async {
+    final window = FakeWindowFrame(WindowButtons.trailing);
+    await pumpWithWindow(tester, window);
+    final before = tester.state(find.byType(Shell));
+    await window.toggleMaximize();
+    await tester.pumpAndSettle();
+    expect(tester.state(find.byType(Shell)), same(before));
+    await window.toggleMaximize();
+    await tester.pumpAndSettle();
+    expect(tester.state(find.byType(Shell)), same(before));
+  });
+
+  testWidgets('closing the app saves a size that is still waiting', (WidgetTester tester) async {
+    final window = FakeWindowFrame(WindowButtons.trailing);
+    await pumpWithWindow(tester, window);
+    window.calls.clear();
+    await tester.runAsync(() async {
+      final answer = ServicesBinding.instance.handleRequestAppExit();
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect((await answer).name, 'exit');
+    });
+    expect(window.calls, <String>['flush']);
+  });
+
+  group('framePolicy (ADR-0061)', () {
+    test('Linux does what the runner did, and never guesses', () {
+      const env = <String, String>{};
+      expect(framePolicy('linux', env, runner: FramePolicy.app), FramePolicy.app);
+      expect(framePolicy('linux', env, runner: FramePolicy.system), FramePolicy.system);
+      // The runner has read HDS_SYSTEM_FRAME already; a second reading here
+      // could disagree and bring back two title bars.
+      expect(framePolicy('linux', const <String, String>{'HDS_SYSTEM_FRAME': '1'}, runner: FramePolicy.app), FramePolicy.app);
+      // No word from the runner: the desktop's frame may be there.
+      expect(framePolicy('linux', env), FramePolicy.system);
       expect(framePolicy('linux', const <String, String>{'HDS_SYSTEM_FRAME': '0'}), FramePolicy.system);
-      expect(framePolicy('linux', const <String, String>{'XDG_SESSION_TYPE': 'wayland'}), FramePolicy.system);
-      expect(framePolicy('linux', const <String, String>{'XDG_SESSION_TYPE': 'x11'}), FramePolicy.system);
     });
 
     test('Windows and macOS use the app frame unless HDS_SYSTEM_FRAME=1', () {
       for (final os in <String>['windows', 'macos']) {
         expect(framePolicy(os, const <String, String>{}), FramePolicy.app, reason: os);
         expect(framePolicy(os, const <String, String>{'HDS_SYSTEM_FRAME': '1'}), FramePolicy.system, reason: os);
+        expect(framePolicy(os, const <String, String>{}, runner: FramePolicy.system), FramePolicy.app, reason: os);
       }
     });
 

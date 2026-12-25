@@ -3,11 +3,16 @@
 #include <flutter_linux/flutter_linux.h>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "window_config.h"
 
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
+  gint64 start_us;
 };
+
+// Seen before the first frame and at the edges while the window grows.
+static constexpr char kBackgroundColor[] = "#0C0C0E";
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 
@@ -16,24 +21,65 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
 }
 
+// Tells Dart what was decided here. Dart reads the last value of each, so an
+// argument the user typed cannot win.
+static void append_launch_arguments(MyApplication* self,
+                                    const WindowConfig& config) {
+  g_autoptr(GStrvBuilder) builder = g_strv_builder_new();
+  if (self->dart_entrypoint_arguments != nullptr) {
+    g_strv_builder_addv(
+        builder, const_cast<const char**>(self->dart_entrypoint_arguments));
+  }
+  g_strv_builder_add(builder, config.frame == FrameMode::kApp
+                                  ? "--hf-frame=app"
+                                  : "--hf-frame=system");
+  g_autofree gchar* file = g_strconcat("--hf-window-file=", config.path, nullptr);
+  g_strv_builder_add(builder, file);
+  g_autofree gchar* start =
+      g_strdup_printf("--hf-start-us=%" G_GINT64_FORMAT, self->start_us);
+  g_strv_builder_add(builder, start);
+  g_strfreev(self->dart_entrypoint_arguments);
+  self->dart_entrypoint_arguments = g_strv_builder_end(builder);
+}
+
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
 
+  // A second start: show the window there is. On Wayland the compositor
+  // decides whether that raises it or only marks its task bar entry.
+  GList* windows = gtk_application_get_windows(GTK_APPLICATION(application));
+  if (windows != nullptr) {
+    gtk_window_present(GTK_WINDOW(windows->data));
+    return;
+  }
+
+  WindowConfig config = window_config_load();
+  window_config_fit_monitor(&config);
+  append_launch_arguments(self, config);
+
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
-  gtk_window_set_default_size(window, 1280, 720);
+  gtk_window_set_default_size(window, config.width, config.height);
 
-  // The window keeps the desktop's own title bar and buttons (ADR-0057):
-  // no header bar, and the app draws no window buttons of its own, so KDE
-  // Plasma, GNOME and other window managers show exactly one title bar on
-  // Wayland and X11 alike. Below this size the workbench's panels no longer
-  // fit, so the window manager is asked not to go smaller.
+  if (config.frame == FrameMode::kApp) {
+    // The app draws the title bar (ADR-0061). A title bar widget, set before
+    // the window is realized, is what makes GTK tell the desktop that this
+    // window decorates itself; "not decorated" alone tells KDE Plasma to draw
+    // its own (that was the second title bar of ADR-0033). The widget is
+    // never shown, and "not decorated" keeps GTK from drawing a frame too.
+    gtk_window_set_titlebar(window, gtk_header_bar_new());
+    gtk_window_set_decorated(window, FALSE);
+  }
+
+  // Below this size the workbench's panels no longer fit, so the window
+  // manager is asked not to go smaller.
   GdkGeometry hints = {};
-  hints.min_width = 800;
-  hints.min_height = 560;
+  hints.min_width = kMinimumWidth;
+  hints.min_height = kMinimumHeight;
   gtk_window_set_geometry_hints(window, nullptr, &hints, GDK_HINT_MIN_SIZE);
 
+  // After the title bar, whose own (empty) title would replace this one.
   gtk_window_set_title(window, "handuFORGE");
 
   // The window's icon (task bar, Alt+Tab) comes from the logo bundled with
@@ -47,15 +93,26 @@ static void my_application_activate(GApplication* application) {
     gtk_window_set_icon_from_file(window, icon, nullptr);
   }
 
+  g_autoptr(GtkCssProvider) css = gtk_css_provider_new();
+  g_autofree gchar* rule =
+      g_strdup_printf("window { background-color: %s; }", kBackgroundColor);
+  gtk_css_provider_load_from_data(css, rule, -1, nullptr);
+  gtk_style_context_add_provider(
+      gtk_widget_get_style_context(GTK_WIDGET(window)),
+      GTK_STYLE_PROVIDER(css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+
+  if (config.maximized) {
+    gtk_window_maximize(window);
+  }
+  window_config_clear(&config);
+
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(
       project, self->dart_entrypoint_arguments);
 
   FlView* view = fl_view_new(project);
   GdkRGBA background_color;
-  // Background defaults to black, override it here if necessary, e.g. #00000000
-  // for transparent.
-  gdk_rgba_parse(&background_color, "#070D1A");
+  gdk_rgba_parse(&background_color, kBackgroundColor);
   fl_view_set_background_color(view, &background_color);
   gtk_widget_show(GTK_WIDGET(view));
   gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(view));
@@ -81,9 +138,16 @@ static gboolean my_application_local_command_line(GApplication* application,
 
   g_autoptr(GError) error = nullptr;
   if (!g_application_register(application, nullptr, &error)) {
+    // A broken session bus must not keep the app from starting: it then runs
+    // without looking for a first copy.
     g_warning("Failed to register: %s", error->message);
-    *exit_status = 1;
-    return TRUE;
+    g_clear_error(&error);
+    g_application_set_flags(application, G_APPLICATION_NON_UNIQUE);
+    if (!g_application_register(application, nullptr, &error)) {
+      g_warning("Failed to register: %s", error->message);
+      *exit_status = 1;
+      return TRUE;
+    }
   }
 
   g_application_activate(application);
@@ -128,14 +192,20 @@ static void my_application_class_init(MyApplicationClass* klass) {
 
 static void my_application_init(MyApplication* self) {}
 
-MyApplication* my_application_new() {
+MyApplication* my_application_new(gint64 start_us, gboolean unique) {
   // Set the program name to the application ID, which helps various systems
   // like GTK and desktop environments map this running application to its
   // corresponding .desktop file. This ensures better integration by allowing
   // the application to be recognized beyond its binary name.
   g_set_prgname(APPLICATION_ID);
 
-  return MY_APPLICATION(g_object_new(my_application_get_type(),
-                                     "application-id", APPLICATION_ID, "flags",
-                                     G_APPLICATION_NON_UNIQUE, nullptr));
+  // Zero, not a named flag: G_APPLICATION_DEFAULT_FLAGS needs GLib 2.74 and
+  // G_APPLICATION_FLAGS_NONE is deprecated since then.
+  const GApplicationFlags flags =
+      unique ? static_cast<GApplicationFlags>(0) : G_APPLICATION_NON_UNIQUE;
+  MyApplication* self = MY_APPLICATION(
+      g_object_new(my_application_get_type(), "application-id", APPLICATION_ID,
+                   "flags", flags, nullptr));
+  self->start_us = start_us;
+  return self;
 }

@@ -81,6 +81,7 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
   bool _closing = false;
   late final WindowFrame _ownWindow = NoWindowFrame();
   WindowFrame get _window => widget.window ?? _ownWindow;
+  final ModalDepthObserver _modals = ModalDepthObserver();
 
   @override
   void initState() {
@@ -93,6 +94,8 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
   /// in progress) so the scheduler lease is free for the next launch at once.
   Future<AppExitResponse> _onExitRequested() async {
     await _scheduler.stop().timeout(const Duration(seconds: 8), onTimeout: () {});
+    // The window's size, if it changed a moment ago.
+    await _window.flush().timeout(const Duration(milliseconds: 250), onTimeout: () {});
     // Stop every animation and let the last frame finish before the engine
     // takes the window down: on Linux a frame still being drawn as the
     // window goes away could crash the process on its way out (ISSUE_REGISTER).
@@ -137,6 +140,7 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
     _explorer.dispose();
     _updates.dispose();
     _app.dispose();
+    _modals.dispose();
     if (widget.window == null) {
       _ownWindow.dispose();
     }
@@ -171,8 +175,16 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
           theme: buildHdsTheme(Brightness.light),
           darkTheme: buildHdsTheme(Brightness.dark),
           themeMode: _app.themeMode,
-          builder: (BuildContext context, Widget? child) =>
-              TickerMode(enabled: !_closing, child: _window.frame(child ?? const SizedBox.shrink())),
+          navigatorObservers: <NavigatorObserver>[_modals],
+          builder: (BuildContext context, Widget? child) => TickerMode(
+            enabled: !_closing,
+            child: _window.frame(
+              child ?? const SizedBox.shrink(),
+              modalDepth: _modals.depth,
+              // The splash is dark in both themes, and so are the buttons on it.
+              chromeOverride: _app.ready || _app.startupError != null ? null : Brightness.dark,
+            ),
+          ),
           // The splash fades into the workbench (or the failure screen) as
           // soon as the engine is ready: it is never held longer for show.
           home: AnimatedSwitcher(

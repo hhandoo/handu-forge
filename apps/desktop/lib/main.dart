@@ -9,6 +9,7 @@ import 'src/engine/engine.dart';
 import 'src/settings/components.dart' show componentsReport, printComponentsFlag;
 import 'src/rust/frb_generated.dart';
 import 'src/shell/window_frame.dart';
+import 'src/shell/window_launch.dart';
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -30,7 +31,7 @@ Future<void> main(List<String> args) async {
   if (Platform.isAndroid || Platform.isIOS) {
     dataDir = (await getApplicationSupportDirectory()).path;
   }
-  // The app draws its own title bar and window buttons (ADR-0033).
-  final window = await NativeWindowFrame.start();
+  // The app draws its own title bar and window buttons (ADR-0033, ADR-0061).
+  final window = await NativeWindowFrame.start(WindowLaunch.parse(args));
   runApp(HanduForgeApp(engine: const BridgeEngine(), dataDirOverride: dataDir, window: window));
 }

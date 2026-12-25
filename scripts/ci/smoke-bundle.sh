@@ -5,8 +5,8 @@
 # the background runtime reports the workspace version, that the versions the
 # app lists in Settings > About > Components (`handu_forge --print-components`)
 # match the bundle's own files, and that the app starts and keeps running for
-# 15 seconds under a virtual display, with its own empty home folder so no
-# real user data is touched.
+# 15 seconds under a virtual display, with its own empty home folder and no
+# session bus, so no real user data and no running copy is touched.
 set -euo pipefail
 bundle="$(cd "$1" && pwd)"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -33,9 +33,14 @@ got="$("$bundle/lib/hds-runtime" --version)"
 [[ "$got" == "hds-runtime $version" ]] || fail "runtime reports '$got', expected 'hds-runtime $version'"
 
 home="$(mktemp -d)"; trap 'rm -rf "$home"' EXIT
+mkdir -m 700 "$home/run"
+# The app runs once per session: on the caller's bus it would only show the
+# window of a copy that is open there and exit. Without the address, GLib and
+# others look for a bus in XDG_RUNTIME_DIR, so both are replaced.
 run_app() {
   HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" XDG_CACHE_HOME="$home/.cache" \
-    "$@"
+    XDG_RUNTIME_DIR="$home/run" DBUS_SESSION_BUS_ADDRESS=disabled: \
+    env -u HDS_DATA_DIR -u WAYLAND_DISPLAY "$@"
 }
 
 # ---- Settings > About > Components against the bundle's files -----------------
