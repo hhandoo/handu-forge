@@ -4394,8 +4394,7 @@ class FakeEngine implements Engine {
   Stream<CellEventDto> kernelExecute(int id, String code, {String? warehouse, String paramsJson = '{}'}) async* {
     calls.add('kernelExecute:$id:$warehouse');
     if (!kernels.containsKey(id)) {
-      // The real binding drops the reason: a refusal only ends the stream.
-      return;
+      throw Exception('the kernel is not running');
     }
     _interrupted = false;
     final count = _kernelCounts[id] = (_kernelCounts[id] ?? 0) + 1;
@@ -4586,7 +4585,7 @@ class FakeWarehouse {
     history.add(
       WarehouseLoadDto(
         id: history.length + 1,
-        at: '2026-12-19 12:00:0${history.length}',
+        at: DateTime(2026, 12, 19, 12, 0, history.length).toUtc().toIso8601String(),
         target: target,
         operation: op,
         source: source,

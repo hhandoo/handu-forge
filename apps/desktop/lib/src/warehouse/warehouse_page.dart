@@ -4,6 +4,7 @@ import 'package:data_grid/data_grid.dart';
 import 'package:design_system/design_system.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app/app_controller.dart' show describeTime;
 import '../app/scope.dart';
 import '../connections/connection_dialogs.dart' show confirmAction;
 import '../engine/engine.dart';
@@ -767,7 +768,7 @@ class _LoadsTab extends StatelessWidget {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: <Widget>[
-                  Text(l.at.split('.').first, style: quiet),
+                  Text(describeTime(l.at), style: quiet),
                   Text('${groupDigits(l.elapsedMs)} ms', style: quiet),
                 ],
               ),

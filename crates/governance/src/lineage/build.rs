@@ -979,7 +979,7 @@ impl<'a> Builder<'a> {
                         &table,
                         format!(
                             "Loaded from a query on {} whose tables were not recorded",
-                            load.at
+                            load.at.get(..16).unwrap_or(&load.at).replace('T', " ") + " UTC"
                         ),
                     ),
                 }

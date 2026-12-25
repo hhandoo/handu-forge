@@ -109,6 +109,7 @@ void main() {
     expect(find.byKey(key('wh-history-1')), findsOneWidget);
     expect(find.text('merge'), findsOneWidget);
     expect(within('wh-history-1', '1 inserted, 1 updated'), findsOneWidget);
+    expect(within('wh-history-1', '2026-12-19 12:00'), findsOneWidget, reason: 'local time');
   });
 
   testWidgets('an incremental file load creates a table; SCD2 and external tables go through their dialogs', (WidgetTester tester) async {

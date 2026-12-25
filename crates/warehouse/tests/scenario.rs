@@ -220,6 +220,10 @@ fn loads_replace_append_incremental_and_merge() {
     );
     assert_eq!(history[4].rows_inserted, 2);
     assert_eq!(history[0].target, "\"main\".\"orders\"");
+    // The time names its zone (UTC), or a reader takes it for local time.
+    assert_eq!(history[0].at.len(), 24, "{}", history[0].at);
+    assert_eq!(history[0].at.as_bytes()[10], b'T');
+    assert!(history[0].at.ends_with('Z'), "{}", history[0].at);
 }
 
 #[test]
