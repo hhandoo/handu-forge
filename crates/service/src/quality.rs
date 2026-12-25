@@ -370,7 +370,7 @@ pub(crate) fn verdict(
         named.push(format!("and {} more", failing.len() - NAMED));
     }
     let mut message = format!(
-        "{} of {} data-quality rules did not pass: {} (quality run {}; see Catalogue, Quality)",
+        "{} of {} data-quality rules did not pass: {} (quality run {}; see Catalog, Quality)",
         failing.len(),
         c.total(),
         named.join(", "),
@@ -486,7 +486,7 @@ mod tests {
         assert_eq!(
             verdict(&warned, FailOn::Warning).expect_err("fails"),
             "1 of 2 data-quality rules did not pass: \"rule 1\" warned (quality run 9; see \
-             Catalogue, Quality)"
+             Catalog, Quality)"
         );
     }
 

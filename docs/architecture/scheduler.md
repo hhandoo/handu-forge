@@ -40,7 +40,7 @@ Missed-run policies: `{"policy":"skip"}`, `{"policy":"run_latest"}`, `{"policy":
 ## Diagnostics ("why did or didn't this run?")
 
 - `occurrences(trigger_id)`: every decided occurrence, with `decision` and `reason`. The reasons are `due`, `missed; run by the missed-run policy` and `missed; skipped by the missed-run policy`.
-- `events(trigger_id)`: for example `missed_skipped` ("8 missed occurrence(s) between … and … skipped") and `clock_went_back`.
+- `events(trigger_id)`: for example `missed_skipped` ("8 missed occurrences between … and … skipped by the missed-run policy") and `clock_went_back`.
 - `requests(state)` and `transition_request(id, from, to)`: the work queue, with compare-and-set state changes.
 
 ## DST examples (Europe/Berlin)
