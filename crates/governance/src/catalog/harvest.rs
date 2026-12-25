@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use hds_connectors::{Connector, ObjectKind as DbKind, ObjectPath};
+use hds_connectors::{Connector, ObjectKind as DbKind};
 use hds_project::Dataset;
 use hds_warehouse::{ObjectKind as WhKind, Warehouse};
 
@@ -130,62 +130,72 @@ pub fn connection(
         let mut problems = Vec::new();
         let mut truncated = false;
         'schemas: for schema in schemas {
-            let objects = conn
+            let relations: Vec<_> = conn
                 .list_objects(database, schema.as_deref())
-                .map_err(fail)?;
-            for o in objects.into_iter().filter(|o| o.kind.is_relation()) {
-                if out.len() >= max_objects {
+                .map_err(fail)?
+                .into_iter()
+                .filter(|o| o.kind.is_relation())
+                .collect();
+            let schema_s = schema.clone().unwrap_or_default();
+            let location = if schema_s.is_empty() {
+                format!("{connection_name}, {database}")
+            } else {
+                format!("{connection_name}, {database}, {schema_s}")
+            };
+            let mut left = relations.as_slice();
+            // One round reads as many as there is room for. Tables that
+            // cannot be read take no room, so another round may follow.
+            while !left.is_empty() {
+                let room = max_objects.saturating_sub(out.len());
+                if room == 0 {
                     truncated = true;
                     break 'schemas;
                 }
-                let path = ObjectPath {
-                    database: database.to_string(),
-                    schema: schema.clone(),
-                    name: o.name.clone(),
-                };
-                let columns = match conn.describe(&path) {
-                    Ok(d) => d
-                        .columns
-                        .into_iter()
-                        .map(|c| Column {
-                            nullable: Some(c.nullable),
-                            ..Column::new(c.name, c.data_type)
-                        })
-                        .collect(),
-                    Err(e) => {
-                        // Listed but not readable (permissions). Recording
-                        // it without columns would look like every column
-                        // was dropped, so it is left out, and the source
-                        // is not marked complete.
-                        problems.push(format!("{}: {e}", o.name));
-                        continue;
-                    }
-                };
-                let schema_s = schema.clone().unwrap_or_default();
-                let location = if schema_s.is_empty() {
-                    format!("{connection_name}, {database}")
-                } else {
-                    format!("{connection_name}, {database}, {schema_s}")
-                };
-                out.push(Asset {
-                    key: keys::connection(connection_name, database, &schema_s, &o.name),
-                    kind: if o.kind == DbKind::Table {
-                        AssetKind::DbTable
-                    } else {
-                        AssetKind::DbView
-                    },
-                    name: o.name,
-                    source: source.clone(),
-                    location,
-                    detail: match o.kind {
-                        DbKind::Table => "table".into(),
-                        DbKind::MaterializedView => "materialized view".into(),
-                        _ => "view".into(),
-                    },
-                    description: String::new(),
-                    columns,
-                    row_estimate: None,
-                });
+                let (now, later) = left.split_at(room.min(left.len()));
+                left = later;
+                let names: Vec<String> = now.iter().map(|o| o.name.clone()).collect();
+                let described = conn
+                    .describe_many(database, schema.as_deref(), &names)
+                    .map_err(fail)?;
+                for (o, table) in now.iter().zip(described) {
+                    let columns = match table.result {
+                        Ok(d) => d
+                            .columns
+                            .into_iter()
+                            .map(|c| Column {
+                                nullable: Some(c.nullable),
+                                ..Column::new(c.name, c.data_type)
+                            })
+                            .collect(),
+                        Err(e) => {
+                            // Listed but not readable (permissions).
+                            // Recording it without columns would look like
+                            // every column was dropped, so it is left out,
+                            // and the source is not marked complete.
+                            problems.push(format!("{}: {e}", o.name));
+                            continue;
+                        }
+                    };
+                    out.push(Asset {
+                        key: keys::connection(connection_name, database, &schema_s, &o.name),
+                        kind: if o.kind == DbKind::Table {
+                            AssetKind::DbTable
+                        } else {
+                            AssetKind::DbView
+                        },
+                        name: o.name.clone(),
+                        source: source.clone(),
+                        location: location.clone(),
+                        detail: match o.kind {
+                            DbKind::Table => "table".into(),
+                            DbKind::MaterializedView => "materialized view".into(),
+                            _ => "view".into(),
+                        },
+                        description: String::new(),
+                        columns,
+                        row_estimate: None,
+                    });
+                }
             }
         }
         Ok((out, truncated, problems))

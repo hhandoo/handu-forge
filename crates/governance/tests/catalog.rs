@@ -357,6 +357,10 @@ fn a_connection_scan_reads_tables_and_views_up_to_its_limit() {
 struct CannotDescribe {
     inner: Box<dyn hds_connectors::Connector>,
     table: &'static str,
+    /// How many tables each round asked for.
+    rounds: Vec<usize>,
+    /// The connection ends during a round.
+    lost: bool,
 }
 
 impl hds_connectors::Connector for CannotDescribe {
@@ -393,6 +397,29 @@ impl hds_connectors::Connector for CannotDescribe {
             )));
         }
         self.inner.describe(object)
+    }
+    fn describe_many(
+        &mut self,
+        database: &str,
+        schema: Option<&str>,
+        names: &[String],
+    ) -> hds_connectors::ConnectorResult<Vec<hds_connectors::DescribedTable>> {
+        self.rounds.push(names.len());
+        if self.lost {
+            return Err(hds_connectors::ConnectorError::Disconnected(
+                "the server went away".into(),
+            ));
+        }
+        let mut out = self.inner.describe_many(database, schema, names)?;
+        for t in &mut out {
+            if t.name == self.table {
+                t.result = Err(hds_connectors::ConnectorError::Query(format!(
+                    "permission denied for table {}",
+                    t.name
+                )));
+            }
+        }
+        Ok(out)
     }
     fn preview(
         &mut self,
@@ -453,6 +480,8 @@ fn a_table_that_cannot_be_described_is_neither_missing_nor_drifted() {
     let mut conn = CannotDescribe {
         inner: conn,
         table: "",
+        rounds: Vec::new(),
+        lost: false,
     };
     let inv = Inventory::new(project.database());
     let orders = keys::connection("Shop", "main", "", "orders");
@@ -497,6 +526,50 @@ fn a_table_that_cannot_be_described_is_neither_missing_nor_drifted() {
         "{r:?}"
     );
     assert!(inv.drift(&orders, 10).expect("drift").is_empty());
+}
+
+/// A scan asks for many tables at once, for no more than it may record, and
+/// a connection that ends is not many unreadable tables.
+#[test]
+fn a_scan_describes_tables_together() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("many.sqlite");
+    let c = rusqlite::Connection::open(&db).expect("sqlite");
+    for i in 0..12 {
+        c.execute_batch(&format!("CREATE TABLE t{i:02} (id INTEGER, v{i} TEXT)"))
+            .expect("table");
+    }
+    drop(c);
+    let mut cfg = ConnectionConfig::new(Driver::Sqlite);
+    cfg.file_path = db.display().to_string();
+    let policy = NetworkPolicy::new(NetworkSettings::default());
+    let mut conn = CannotDescribe {
+        inner: hds_connectors::connect(&cfg, &Password::none(), &policy).expect("connect"),
+        table: "t03",
+        rounds: Vec::new(),
+        lost: false,
+    };
+    let names =
+        |h: &harvest::Harvest| -> Vec<String> { h.assets.iter().map(|a| a.name.clone()).collect() };
+
+    let h = harvest::connection("Many", &mut conn, "main", 100);
+    assert_eq!(conn.rounds, [12]);
+    assert_eq!(h.assets.len(), 11);
+    assert_eq!(h.assets[4].name, "t05");
+    assert_eq!(h.assets[4].columns[1].name, "v5", "its own columns");
+
+    // The unreadable table takes no room; the limit is still reached.
+    conn.rounds.clear();
+    let h = harvest::connection("Many", &mut conn, "main", 5);
+    assert_eq!(conn.rounds, [5, 1]);
+    assert_eq!(names(&h), ["t00", "t01", "t02", "t04", "t05"]);
+    assert!(!h.sources[0].complete);
+
+    conn.lost = true;
+    let h = harvest::connection("Many", &mut conn, "main", 100);
+    assert!(h.assets.is_empty() && !h.sources[0].complete);
+    let error = h.sources[0].error.clone().unwrap_or_default();
+    assert!(error.contains("the server went away"), "{error}");
 }
 
 #[test]
