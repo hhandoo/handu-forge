@@ -48,12 +48,12 @@ if want rust; then
   chmod 644 "$tls/server.crt"; chmod 600 "$tls/server.key"
   docker rm -f hds-local-pg hds-local-mysql hds-local-maria >/dev/null 2>&1
   # The postgres image runs as uid 999; give it the key through a copy it owns.
-  docker run -d --name hds-local-pg -p 5432:5432 -e POSTGRES_USER=hds -e POSTGRES_PASSWORD=hds-test-pw -e POSTGRES_DB=hds_test \
+  docker run -d --name hds-local-pg -p 127.0.0.1:5432:5432 -e POSTGRES_USER=hds -e POSTGRES_PASSWORD=hds-test-pw -e POSTGRES_DB=hds_test \
     -v "$tls:/tls-src:ro" --entrypoint sh postgres:16 -c \
     'mkdir -p /tls && cp /tls-src/* /tls/ && chown postgres /tls/* && chmod 600 /tls/server.key && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tls/server.key' >/dev/null
-  docker run -d --name hds-local-mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root-test-pw -e MYSQL_DATABASE=hds_test \
+  docker run -d --name hds-local-mysql -p 127.0.0.1:3306:3306 -e MYSQL_ROOT_PASSWORD=root-test-pw -e MYSQL_DATABASE=hds_test \
     -e MYSQL_USER=hds -e MYSQL_PASSWORD=hds-test-pw mysql:8.4 >/dev/null
-  docker run -d --name hds-local-maria -p 3307:3306 -e MARIADB_ROOT_PASSWORD=root-test-pw -e MARIADB_DATABASE=hds_test \
+  docker run -d --name hds-local-maria -p 127.0.0.1:3307:3306 -e MARIADB_ROOT_PASSWORD=root-test-pw -e MARIADB_DATABASE=hds_test \
     -e MARIADB_USER=hds -e MARIADB_PASSWORD=hds-test-pw mariadb:11.4 >/dev/null
   for _ in $(seq 1 90); do docker exec hds-local-pg pg_isready -U hds -d hds_test >/dev/null 2>&1 && break; sleep 2; done
   for _ in $(seq 1 90); do docker exec hds-local-mysql mysql -uroot -proot-test-pw -e "SELECT 1" >/dev/null 2>&1 && break; sleep 2; done
