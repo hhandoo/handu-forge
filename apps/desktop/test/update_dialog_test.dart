@@ -41,12 +41,36 @@ class _Engine extends FakeEngine {
     canVerifyDownloads: verifies,
   );
 
+  /// While set, answering "later" and the installer wait for it.
+  Completer<void>? gate;
+  String? saveFailure;
+
   @override
   Stream<DownloadProgress> downloadUpdate() => downloads.stream;
+
+  @override
+  Future<void> remindUpdateLater(int hours) async {
+    await super.remindUpdateLater(hours);
+    await gate?.future;
+  }
+
+  @override
+  Future<void> installDownloadedUpdate() async {
+    calls.add('installUpdate');
+    await gate?.future;
+  }
+
+  @override
+  Future<NotebookSavedDto> notebookSave(NotebookDocDto notebook, {bool overwrite = false}) {
+    if (saveFailure != null) {
+      throw Exception(saveFailure);
+    }
+    return super.notebookSave(notebook, overwrite: overwrite);
+  }
 }
 
-Future<UpdateController> _open(WidgetTester tester, FakeEngine engine) async {
-  tester.view.physicalSize = const Size(800, 560);
+Future<UpdateController> _open(WidgetTester tester, FakeEngine engine, {Size size = const Size(800, 560)}) async {
+  tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(HanduForgeApp(engine: engine, checkUpdatesOnLaunch: false, healthCheckInterval: null));
@@ -58,6 +82,10 @@ Future<UpdateController> _open(WidgetTester tester, FakeEngine engine) async {
   await tester.pumpAndSettle();
   return updates;
 }
+
+/// A verified download; the Windows installer needs the app to close.
+DownloadProgress _verified({required bool requiresExit}) =>
+    DownloadProgress(downloaded: 1024, total: 1024, done: true, installSummary: 'The installer will start.', requiresExit: requiresExit);
 
 FilledButton _button(WidgetTester tester, String label) => tester.widget<FilledButton>(find.widgetWithText(FilledButton, label));
 
@@ -90,6 +118,74 @@ void main() {
     await _open(tester, _Engine(verifies: false));
     expect(find.textContaining('no verification key'), findsOneWidget);
     expect(_button(tester, 'Download update').onPressed, isNull);
+  });
+
+  testWidgets('a second click or an early close does not close the page behind the dialog', (WidgetTester tester) async {
+    final engine = _Engine();
+    await _open(tester, engine);
+    final gate = engine.gate = Completer<void>();
+    await tester.tap(find.text('Remind me later'));
+    await tester.pump();
+    await tester.tap(find.text('Remind me later'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pump();
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(HdsDialog), findsNothing);
+    expect(find.byType(Shell), findsOneWidget);
+  });
+
+  testWidgets('the installer is started once', (WidgetTester tester) async {
+    final engine = _Engine();
+    await _open(tester, engine);
+    await tester.tap(find.text('Download update'));
+    engine.downloads.add(_verified(requiresExit: false));
+    await tester.pumpAndSettle();
+    final gate = engine.gate = Completer<void>();
+    await tester.tap(find.text('Install'));
+    await tester.pump();
+    await tester.tap(find.text('Install'), warnIfMissed: false);
+    await tester.pump();
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(engine.calls.where((String c) => c == 'installUpdate'), hasLength(1));
+    expect(find.byType(HdsDialog), findsNothing);
+    expect(find.byType(Shell), findsOneWidget);
+  });
+
+  testWidgets('an update that closes the app waits until open work is saved', (WidgetTester tester) async {
+    final engine = _Engine();
+    engine.addNotebook('analysis', const <NotebookCellDto>[
+      NotebookCellDto(id: 'a', cellType: 'code', source: 'saved', outputsJson: '[]', metadataJson: '{}'),
+    ]);
+    final updates = await _open(tester, engine);
+    var quits = 0;
+    updates.quit = () => quits++;
+    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    await scope.app.createProject('/home/projects', 'Demo');
+    await tester.pumpAndSettle();
+    await scope.notebooks.open('notebooks/analysis.ipynb');
+    engine.saveFailure = 'the disk is full';
+    scope.notebooks.setSource('a', 'precious');
+    await tester.tap(find.text('Download update'));
+    engine.downloads.add(_verified(requiresExit: true));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Install and restart'));
+    await tester.pumpAndSettle();
+    expect(engine.calls, isNot(contains('installUpdate')));
+    expect(quits, 0);
+    expect(scope.app.project, isNotNull);
+    expect(scope.notebooks.dirty, isTrue);
+    expect(find.textContaining('so the update was not installed'), findsOneWidget);
+
+    // Once it can be saved, the same button installs.
+    engine.saveFailure = null;
+    await tester.tap(find.text('Install and restart'));
+    await tester.pumpAndSettle();
+    expect(engine.notebookFiles['notebooks/analysis.ipynb']!.cells.single.source, 'precious');
+    expect(engine.calls, contains('installUpdate'));
+    expect(quits, 1);
   });
 
   test('a check that ends after the controller was disposed is ignored', () async {

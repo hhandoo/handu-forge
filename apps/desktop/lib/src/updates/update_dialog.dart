@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -36,6 +34,43 @@ Future<void> showUpdateDialog(BuildContext context) {
   ).whenComplete(() => updates.openDialog = null);
 }
 
+/// Closes the dialog after an answer that took a while. It may have been
+/// closed meanwhile, and then the page behind it must stay.
+void _close(BuildContext context) {
+  if (context.mounted && (ModalRoute.of(context)?.isCurrent ?? false)) {
+    Navigator.pop(context);
+  }
+}
+
+/// Runs the installer. One that replaces the app needs it to exit, so open
+/// work is saved before the installer starts; if that fails, nothing starts.
+Future<void> _install(BuildContext context, UpdateController updates, {required bool requiresExit}) async {
+  final scope = AppScope.of(context);
+  var quit = false;
+  final started = await updates.install(
+    saveFirst: !requiresExit
+        ? null
+        : () async {
+            final unsaved = await saveOpenWork(scope);
+            return unsaved.isEmpty
+                ? null
+                : '${unsaved.map((UnsavedWork w) => w.what).join(', ')} could not be saved, so the update was not installed. '
+                      'Close this dialog, save your work and try again.';
+          },
+    onStarted: !requiresExit
+        ? null
+        : () async {
+            if (await prepareForExit(scope)) {
+              quit = true;
+              updates.quit(); // the installer upgrades in place; user data lives elsewhere
+            }
+          },
+  );
+  if (started && !quit && context.mounted) {
+    _close(context);
+  }
+}
+
 class _UpdateDialog extends StatelessWidget {
   const _UpdateDialog({required this.updates});
 
@@ -63,7 +98,7 @@ class _UpdateDialog extends StatelessWidget {
           title: s.prerelease ? 'A new pre-release of handuFORGE is available' : 'A new version of handuFORGE is available',
           width: HdsSize.dialogLg,
           // A running download is stopped with Cancel or Remind me later.
-          closable: !updates.downloading,
+          closable: !updates.downloading && !updates.installing,
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -118,20 +153,10 @@ class _UpdateDialog extends StatelessWidget {
           ),
           actions: verified
               ? <Widget>[
-                  TextButton(onPressed: () => Navigator.pop(context), child: const Text('Not now')),
+                  TextButton(onPressed: updates.installing ? null : () => _close(context), child: const Text('Not now')),
                   if (d.platformInstallerPath == null)
                     FilledButton(
-                      onPressed: () async {
-                        final scope = AppScope.of(context);
-                        final ok = await updates.install();
-                        if (ok && d.requiresExit) {
-                          await prepareForExit(scope);
-                          exit(0); // the installer upgrades in place; user data lives elsewhere
-                        }
-                        if (ok && context.mounted) {
-                          Navigator.pop(context);
-                        }
-                      },
+                      onPressed: updates.installing ? null : () => _install(context, updates, requiresExit: d.requiresExit),
                       child: Text(d.requiresExit ? 'Install and restart' : 'Install'),
                     ),
                 ]
@@ -142,7 +167,7 @@ class _UpdateDialog extends StatelessWidget {
                         : () async {
                             await updates.skip(s.latestVersion ?? '');
                             if (context.mounted) {
-                              Navigator.pop(context);
+                              _close(context);
                             }
                           },
                     child: const Text('Skip this version'),
@@ -154,7 +179,7 @@ class _UpdateDialog extends StatelessWidget {
                       }
                       await updates.remindLater();
                       if (context.mounted) {
-                        Navigator.pop(context);
+                        _close(context);
                       }
                     },
                     child: const Text('Remind me later'),

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show exit;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -17,10 +18,17 @@ class UpdateController extends ChangeNotifier {
   bool checking = false;
   DownloadProgress? download;
   bool downloading = false;
+
+  /// From the click on Install until the installer has started (and the app
+  /// has closed for it) or failed.
+  bool installing = false;
   String? error;
 
   /// The update dialog while it is open; see `showUpdateDialog`.
   Future<void>? openDialog;
+
+  /// Ends the process for an installer that replaces the app. Tests set it.
+  void Function() quit = () => exit(0);
   StreamSubscription<DownloadProgress>? _sub;
   bool _disposed = false;
 
@@ -140,14 +148,31 @@ class UpdateController extends ChangeNotifier {
 
   Future<void> cancelDownload() => engine.cancelUpdateDownload();
 
-  Future<bool> install() async {
+  /// Starts the installer, once. [saveFirst] runs before it and answers why
+  /// the installer must not start, or null. [onStarted] closes the app for an
+  /// installer that needs it.
+  Future<bool> install({Future<String?> Function()? saveFirst, Future<void> Function()? onStarted}) async {
+    if (installing) {
+      return false;
+    }
+    installing = true;
+    error = null;
+    notifyListeners();
     try {
+      final refused = await saveFirst?.call();
+      if (refused != null) {
+        error = refused;
+        return false;
+      }
       await engine.installDownloadedUpdate();
+      await onStarted?.call();
       return true;
     } catch (e) {
       error = describeError(e);
-      notifyListeners();
       return false;
+    } finally {
+      installing = false;
+      notifyListeners();
     }
   }
 
