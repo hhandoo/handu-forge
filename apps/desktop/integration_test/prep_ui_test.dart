@@ -150,7 +150,7 @@ void main() {
     final reader = "read_csv_auto('${orders.path}')";
 
     // 1. Open the workspace from the navigation.
-    await tester.tap(find.text('Data Preparation').first);
+    await tester.tap(find.text('Data preparation').first);
     await shot('01-recipe-list');
     expect(find.text('No recipes yet'), findsOneWidget);
 
@@ -164,7 +164,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey<String>('new-recipe-create')));
     await shot('02-source-preview');
     expect(find.text('Source: orders'), findsOneWidget);
-    expect(summary(), 'first 1,000 rows · 4 columns');
+    expect(summary(), 'first 1,000 rows, 4 columns');
     await tester.tap(find.byKey(const ValueKey<String>('count-rows')));
     await settle();
     expect(find.text('2,550 rows in all'), findsOneWidget);
@@ -238,7 +238,7 @@ void main() {
       ),
     );
     await shot('06-grouped-and-sorted');
-    expect(summary(), '4 rows · 3 columns');
+    expect(summary(), '4 rows, 3 columns');
 
     // The preview is what a query written by hand gives.
     final expected = await sql(
@@ -275,7 +275,7 @@ void main() {
     expect(scope.app.workspace, Workspace.sqlStudio);
     final studioSql = scope.sqlStudio.active!.editor.text;
     expect((await engine.runSql(9001, studioSql, 100)).result.rows, expected);
-    await tester.tap(find.text('Data Preparation').first);
+    await tester.tap(find.text('Data preparation').first);
     await settle();
 
     // 11. Run to a CSV file: every row is written; an existing file is only

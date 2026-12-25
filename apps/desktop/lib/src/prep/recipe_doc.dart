@@ -92,10 +92,10 @@ String sourceOrigin(Map<String, Object?> source, {String? Function(String id)? c
   if (source['table'] case final Map<String, Object?> t) {
     final id = t['connection_id'] as String? ?? '';
     final place = <Object?>[t['database'], t['schema'], t['name']].whereType<String>().where((String p) => p.isNotEmpty).join('.');
-    return '${connectionName?.call(id) ?? id}  ·  $place';
+    return '${connectionName?.call(id) ?? id}, $place';
   }
   final sheet = source['sheet'] as String? ?? '';
-  return sheet.isEmpty ? '${source['path']}' : '${source['path']}  ·  $sheet';
+  return sheet.isEmpty ? '${source['path']}' : '${source['path']}, sheet $sheet';
 }
 
 // ---- step catalogue ---------------------------------------------------------------------
@@ -575,7 +575,7 @@ final List<StepSpec> stepSpecs = <StepSpec>[
     label: 'Replace values',
     group: 'Clean',
     icon: Icons.find_replace,
-    help: 'Replace exact values in a column, e.g. to standardise spellings.',
+    help: 'Replace exact values in a column, e.g. to standardize spellings.',
     fields: <FieldSpec>[
       const FieldSpec('column', 'Column', FieldKind.column),
       FieldSpec(

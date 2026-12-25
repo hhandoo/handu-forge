@@ -78,7 +78,7 @@ void main() {
   testWidgets('recipes need a project', (WidgetTester tester) async {
     await pumpPrep(tester, FakeEngine(), project: false);
     expect(find.text('Recipes are kept in a project'), findsOneWidget);
-    expect(find.text('New Project'), findsOneWidget);
+    expect(find.text('New project'), findsOneWidget);
   });
 
   testWidgets('a new recipe reads a file, takes steps from the menu, previews each, and undoes', (WidgetTester tester) async {
@@ -98,7 +98,7 @@ void main() {
 
     // The source is selected and previewed.
     expect(find.text('Source: orders'), findsOneWidget);
-    expect(summary(tester), '3 rows · 3 columns');
+    expect(summary(tester), '3 rows, 3 columns');
     expect(find.text('amount0'), findsOneWidget);
 
     // Add "Remove columns" from the toolbar menu and pick a column.
@@ -112,17 +112,17 @@ void main() {
     await tester.tap(find.text('amount').last);
     await settle(tester);
     expect(scope.prep.recipe!.steps.single['columns'], <Object?>['amount']);
-    expect(summary(tester), '3 rows · 2 columns');
+    expect(summary(tester), '3 rows, 2 columns');
     expect(find.text('amount0'), findsNothing);
 
     // Each edit is one undo step; previews follow.
     await tester.tap(find.byTooltip('Undo'));
     await settle(tester);
     expect(scope.prep.recipe!.steps.single['columns'], isEmpty);
-    expect(summary(tester), '3 rows · 3 columns');
+    expect(summary(tester), '3 rows, 3 columns');
     await tester.tap(find.byTooltip('Redo'));
     await settle(tester);
-    expect(summary(tester), '3 rows · 2 columns');
+    expect(summary(tester), '3 rows, 2 columns');
 
     // Saved into the project without being asked.
     expect(find.text('Saved'), findsOneWidget);
@@ -131,7 +131,7 @@ void main() {
     // Selecting the source shows its rows again, with the same session.
     await tester.tap(find.byKey(const ValueKey<String>('step-source')));
     await settle(tester);
-    expect(summary(tester), '3 rows · 3 columns');
+    expect(summary(tester), '3 rows, 3 columns');
     expect(engine.calls.where((String c) => c.startsWith('prepPreview:-1')), isNotEmpty);
 
     // Back to the list: the session is released.
@@ -278,17 +278,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(engine.calls, contains('newRecipeSource:/data/book.xlsx:Q2'));
     expect(tester.widget<TextField>(find.byKey(const ValueKey<String>('new-recipe-name'))).controller!.text, 'Prepare book · Q2');
-    expect(find.text('/data/book.xlsx  ·  Q2'), findsOneWidget);
+    expect(find.text('/data/book.xlsx, sheet Q2'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey<String>('new-recipe-create')));
     await settle(tester);
 
     expect(scope.prep.recipe!.input, containsPair('sheet', 'Q2'));
     expect(scope.prep.readsTables, isFalse);
     expect(find.byKey(const ValueKey<String>('prep-reload-sources')), findsNothing);
-    expect(find.text('/data/book.xlsx  ·  Q2'), findsWidgets);
+    expect(find.text('/data/book.xlsx, sheet Q2'), findsWidgets);
   });
 
-  testWidgets('a cancelled sheet choice creates nothing', (WidgetTester tester) async {
+  testWidgets('a canceled sheet choice creates nothing', (WidgetTester tester) async {
     final engine = FakeEngine()..recipeSheets['/data/book.xlsx'] = <String>['Q1', 'Q2'];
     final dialogs = QueueDialogs()..opens.add('/data/book.xlsx');
     await pumpPrep(tester, engine, dialogs: dialogs);
@@ -322,7 +322,7 @@ void main() {
     await tester.tap(find.text('Choose'));
     await tester.pumpAndSettle();
     expect(engine.calls, contains('newRecipeTableSource:${profile.id}:app:public:users'));
-    expect(find.text('Warehouse  ·  app.public.users'), findsOneWidget);
+    expect(find.text('Warehouse, app.public.users'), findsOneWidget);
     expect(tester.widget<TextField>(find.byKey(const ValueKey<String>('new-recipe-name'))).controller!.text, 'Prepare users');
     await tester.tap(find.byKey(const ValueKey<String>('new-recipe-create')));
     await settle(tester);
@@ -421,7 +421,7 @@ void main() {
     final engine = FakeEngine()..prepRows = 5000;
     final scope = await pumpPrep(tester, engine);
     await openRecipe(tester, scope, engine, <Map<String, Object?>>[newStep('distinct', 's1')]);
-    expect(summary(tester), 'first 1,000 rows · 3 columns');
+    expect(summary(tester), 'first 1,000 rows, 3 columns');
 
     await tester.tap(find.byKey(const ValueKey<String>('count-rows')));
     await settle(tester);
@@ -434,7 +434,7 @@ void main() {
     await scope.prep.setPreviewLimit(100);
     await settle(tester);
     expect(engine.calls.last, 'prepPreview:-1:100');
-    expect(summary(tester), 'first 100 rows · 3 columns');
+    expect(summary(tester), 'first 100 rows, 3 columns');
 
     await tester.tap(find.byTooltip('Show the query'));
     await tester.pumpAndSettle();
@@ -453,7 +453,7 @@ void main() {
       newStep('remove', 's1')..['columns'] = <Object?>['amount'],
     ]);
     final ctl = scope.prep;
-    expect(summary(tester), '3 rows · 2 columns');
+    expect(summary(tester), '3 rows, 2 columns');
 
     engine.prepGate = Completer<void>();
     ctl.select(-1);
@@ -466,7 +466,7 @@ void main() {
     engine.prepGate = null;
     await settle(tester);
     expect(ctl.selected, 0);
-    expect(summary(tester), '3 rows · 2 columns');
+    expect(summary(tester), '3 rows, 2 columns');
   });
 
   testWidgets('edits are saved before the project closes', (WidgetTester tester) async {
