@@ -49,9 +49,9 @@ void main() {
     final engine = FakeEngine();
     await pumpApp(tester, engine);
     expect(engine.calls, contains('init'));
-    expect(find.text('New Project'), findsOneWidget);
-    expect(find.text('Open Data File'), findsWidgets);
-    expect(find.text('Model. Connect. Explore.'), findsOneWidget);
+    expect(find.text('New project'), findsOneWidget);
+    expect(find.text('Open data file'), findsWidgets);
+    expect(find.text('Welcome to ${FakeEngine.info.name}'), findsOneWidget);
     // No update traffic when the launch check is disabled.
     expect(engine.calls.where((String c) => c.startsWith('checkUpdates')), isEmpty);
   });
@@ -365,12 +365,12 @@ void main() {
     await pumpApp(tester, engine, checkUpdates: true);
     await tester.pumpAndSettle();
     expect(engine.calls, contains('checkUpdates:false'));
-    expect(find.text('Download Update'), findsOneWidget);
-    expect(find.text('View Release Notes'), findsOneWidget);
-    expect(find.text('Remind Me Later'), findsOneWidget);
-    expect(find.text('Skip This Version'), findsOneWidget);
+    expect(find.text('Download update'), findsOneWidget);
+    expect(find.text('View release notes'), findsOneWidget);
+    expect(find.text('Remind me later'), findsOneWidget);
+    expect(find.text('Skip this version'), findsOneWidget);
 
-    await tester.tap(find.text('Skip This Version'));
+    await tester.tap(find.text('Skip this version'));
     await tester.pumpAndSettle();
     expect(engine.calls, contains('skip:0.2.0'));
     expect(engine.calls.where((String c) => c.startsWith('install')), isEmpty);

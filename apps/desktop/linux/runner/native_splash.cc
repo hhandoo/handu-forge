@@ -2,7 +2,7 @@
 
 namespace {
 
-// These three are the ones of splash.dart (HdsColors.splash, splashLogoSize);
+// These are the ones of splash.dart (HdsColors.splash, splashLogoSize);
 // test/startup_test.dart compares them.
 constexpr double kBackground[] = {0x0C / 255.0, 0x0C / 255.0, 0x0E / 255.0};
 double logo_size(double window_height) {
