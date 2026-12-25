@@ -1,3 +1,4 @@
+import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/app.dart';
@@ -23,6 +24,12 @@ Future<AppScope> pumpWarehouse(WidgetTester tester, FakeEngine engine) async {
 }
 
 ValueKey<String> key(String k) => ValueKey<String>(k);
+
+/// The view tab, or the choice in a dialog, with this label.
+Finder tab(String label) => find.descendant(of: find.byType(HdsViewTabs), matching: find.text(label));
+
+/// [text] inside the widget with key [k].
+Finder within(String k, String text) => find.descendant(of: find.byKey(key(k)), matching: find.text(text));
 
 bool noticed(AppScope scope, String part) => scope.app.notifications.records.any((r) => r.notice.message.contains(part));
 
@@ -75,17 +82,16 @@ void main() {
     await tester.tap(find.byKey(key('wh-object-main.orders')));
     await settle(tester);
     expect(find.text('main.orders'), findsOneWidget);
-    expect(find.byKey(key('wh-preview-count')), findsOneWidget);
-    expect(find.text('2 row(s)'), findsOneWidget);
+    expect(within('wh-preview-count', '2 rows'), findsOneWidget);
 
     // Load with merge: the dialog starts on the selected table.
     await tester.tap(find.byKey(key('wh-load')));
     await settle(tester);
     expect(tester.widget<TextField>(find.byKey(key('wh-load-table'))).controller!.text, 'orders');
-    await tester.tap(find.byKey(key('wh-load-source-query')));
+    await tester.tap(tab('A query'));
     await settle(tester);
     await tester.enterText(find.byKey(key('wh-load-sql')), 'SELECT * FROM staging');
-    await tester.tap(find.byKey(key('wh-load-mode-merge')));
+    await tester.tap(tab('Merge'));
     await settle(tester);
     // Merge needs keys before it can run.
     expect(tester.widget<FilledButton>(find.byKey(key('wh-load-confirm'))).onPressed, isNull);
@@ -95,13 +101,14 @@ void main() {
     await settle(tester);
     expect(engine.calls, contains('warehouseLoad:sales:main.orders:query:merge:id:'));
     expect(noticed(scope, 'Loaded main.orders: 1 inserted, 1 updated'), isTrue);
-    expect(find.text('3 row(s)'), findsOneWidget);
+    expect(within('wh-preview-count', '3 rows'), findsOneWidget);
 
     // The history tab lists the run.
-    await tester.tap(find.byKey(key('wh-tab-loads')));
+    await tester.tap(tab('Load history'));
     await settle(tester);
     expect(find.byKey(key('wh-history-1')), findsOneWidget);
     expect(find.text('merge'), findsOneWidget);
+    expect(within('wh-history-1', '1 inserted, 1 updated'), findsOneWidget);
   });
 
   testWidgets('an incremental file load creates a table; SCD2 and external tables go through their dialogs', (WidgetTester tester) async {
@@ -112,7 +119,7 @@ void main() {
     await settle(tester);
     await tester.enterText(find.byKey(key('wh-load-table')), 'events');
     await tester.enterText(find.byKey(key('wh-load-path')), '/data/events.csv');
-    await tester.tap(find.byKey(key('wh-load-mode-incremental')));
+    await tester.tap(tab('Incremental'));
     await settle(tester);
     expect(tester.widget<FilledButton>(find.byKey(key('wh-load-confirm'))).onPressed, isNull, reason: 'needs a watermark');
     await tester.enterText(find.byKey(key('wh-load-watermark')), 'day');
@@ -189,7 +196,7 @@ void main() {
     expect(tester.widget<TextField>(find.byKey(key('wh-sql'))).controller!.text, 'SELECT * FROM "main"."orders" LIMIT 100');
     await tester.tap(find.byKey(key('wh-run')));
     await settle(tester);
-    expect(find.text('1 row(s) · 3 ms'), findsOneWidget);
+    expect(find.text('1 row, 3 ms'), findsOneWidget);
 
     await tester.enterText(find.byKey(key('wh-sql')), 'SELEC boom');
     await tester.tap(find.byKey(key('wh-run')));
@@ -206,7 +213,7 @@ void main() {
   testWidgets('backups are taken, restored with a safety copy, and deleted after confirmation', (WidgetTester tester) async {
     final engine = withSales();
     final scope = await pumpWarehouse(tester, engine);
-    await tester.tap(find.byKey(key('wh-tab-backups')));
+    await tester.tap(tab('Backups'));
     await settle(tester);
     expect(find.text('No backups'), findsOneWidget);
     await tester.tap(find.byKey(key('wh-backup-now')));
@@ -237,7 +244,7 @@ void main() {
     expect(find.byKey(key('wh-restore-$first')), findsNothing);
 
     // Storage shows file and backup sizes.
-    await tester.tap(find.byKey(key('wh-tab-storage')));
+    await tester.tap(tab('Storage'));
     await settle(tester);
     expect(find.byKey(key('wh-usage-db')), findsOneWidget);
     expect(find.text('Backups (1)'), findsOneWidget);

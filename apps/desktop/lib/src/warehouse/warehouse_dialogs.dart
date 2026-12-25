@@ -8,36 +8,18 @@ const List<String> _dataExtensions = <String>['parquet', 'csv', 'tsv', 'json', '
 
 List<String> _list(String text) => text.split(',').map((String s) => s.trim()).where((String s) => s.isNotEmpty).toList();
 
-/// A row of mutually exclusive choices, each a [TextButton] with key `<prefix>-<value>`.
+/// Mutually exclusive choices, `value: label`, as tabs.
 class _Choice extends StatelessWidget {
-  const _Choice({required this.prefix, required this.value, required this.options, required this.onChanged});
+  const _Choice({required this.value, required this.options, required this.onChanged});
 
-  final String prefix;
   final String value;
   final Map<String, String> options;
   final ValueChanged<String> onChanged;
 
   @override
   Widget build(BuildContext context) {
-    final c = context.hds;
-    return Wrap(
-      spacing: HdsSpace.xxs,
-      runSpacing: HdsSpace.xxs,
-      children: <Widget>[
-        for (final e in options.entries)
-          TextButton(
-            key: ValueKey<String>('$prefix-${e.key}'),
-            style: TextButton.styleFrom(
-              backgroundColor: value == e.key ? c.accentSoft : null,
-              foregroundColor: value == e.key ? c.accent : c.textMuted,
-              minimumSize: const Size(0, 30),
-              padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md),
-            ),
-            onPressed: () => onChanged(e.key),
-            child: Text(e.value),
-          ),
-      ],
-    );
+    final values = options.keys.toList();
+    return HdsViewTabs(labels: options.values.toList(), selected: values.indexOf(value), onChanged: (int i) => onChanged(values[i]));
   }
 }
 
@@ -48,42 +30,126 @@ class _Label extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: HdsSpace.md, bottom: HdsSpace.xs),
-    child: Text(
-      text,
-      style: TextStyle(color: context.hds.textMuted, fontWeight: FontWeight.w600),
+    padding: const EdgeInsets.only(top: HdsSpace.xl, bottom: HdsSpace.md),
+    child: HdsSectionLabel(text),
+  );
+}
+
+const SizedBox _gap = SizedBox(height: HdsSpace.lg);
+
+/// A labelled text field; every change calls [onChanged].
+class _TextInput extends StatelessWidget {
+  const _TextInput({
+    required this.fieldKey,
+    required this.label,
+    required this.controller,
+    this.hint,
+    this.helper,
+    this.required = false,
+    this.trailing,
+    this.onChanged,
+  });
+
+  final String fieldKey;
+  final String label;
+  final TextEditingController controller;
+  final String? hint;
+  final String? helper;
+  final bool required;
+  final Widget? trailing;
+  final VoidCallback? onChanged;
+
+  @override
+  Widget build(BuildContext context) => HdsField(
+    label: label,
+    helper: helper,
+    required: required,
+    trailing: trailing,
+    child: TextField(
+      key: ValueKey<String>(fieldKey),
+      controller: controller,
+      decoration: InputDecoration(hintText: hint),
+      onChanged: (_) => onChanged?.call(),
     ),
   );
 }
 
-class _SchemaPicker extends StatelessWidget {
-  const _SchemaPicker({required this.schemas, required this.value, required this.onChanged, required this.keyName});
+/// The schema and name of a table, side by side.
+class _TableTarget extends StatelessWidget {
+  const _TableTarget({
+    required this.schemaKey,
+    required this.nameKey,
+    required this.schemas,
+    required this.schema,
+    required this.name,
+    required this.onSchema,
+    required this.onName,
+  });
 
+  final String schemaKey;
+  final String nameKey;
   final List<String> schemas;
-  final String value;
-  final ValueChanged<String> onChanged;
-  final String keyName;
+  final String schema;
+  final TextEditingController name;
+  final ValueChanged<String> onSchema;
+  final VoidCallback onName;
 
   @override
-  Widget build(BuildContext context) => DropdownButton<String>(
-    key: ValueKey<String>(keyName),
-    value: schemas.contains(value) ? value : null,
-    isDense: true,
-    items: <DropdownMenuItem<String>>[for (final s in schemas) DropdownMenuItem<String>(value: s, child: Text(s))],
-    onChanged: (String? v) {
-      if (v != null) {
-        onChanged(v);
-      }
-    },
+  Widget build(BuildContext context) => Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: <Widget>[
+      Expanded(
+        flex: 2,
+        child: HdsField(
+          label: 'Schema',
+          child: DropdownButtonFormField<String>(
+            key: ValueKey<String>(schemaKey),
+            isExpanded: true,
+            initialValue: schemas.contains(schema) ? schema : null,
+            items: <DropdownMenuItem<String>>[
+              for (final s in schemas)
+                DropdownMenuItem<String>(
+                  value: s,
+                  child: Text(s, overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (String? v) {
+              if (v != null) {
+                onSchema(v);
+              }
+            },
+          ),
+        ),
+      ),
+      const SizedBox(width: HdsSpace.lg),
+      Expanded(
+        flex: 3,
+        child: _TextInput(fieldKey: nameKey, label: 'Table', controller: name, required: true, onChanged: onName),
+      ),
+    ],
   );
 }
 
+/// A yes or no with its text, aligned with the fields above it.
+Widget _check(String key, String text, bool value, ValueChanged<bool> onChanged) => CheckboxListTile(
+  key: ValueKey<String>(key),
+  contentPadding: EdgeInsets.zero,
+  dense: true,
+  controlAffinity: ListTileControlAffinity.leading,
+  value: value,
+  title: Text(text),
+  onChanged: (bool? v) => onChanged(v ?? false),
+);
+
 /// Where rows come from: a local file (with its format) or one query.
 class _SourceEditor extends StatefulWidget {
-  const _SourceEditor({required this.prefix, required this.state});
+  const _SourceEditor({required this.prefix, required this.state, required this.onChanged});
 
   final String prefix;
   final _SourceState state;
+
+  /// The dialog's main button depends on the source being complete.
+  final VoidCallback onChanged;
 
   @override
   State<_SourceEditor> createState() => _SourceEditorState();
@@ -104,6 +170,11 @@ class _SourceState {
 }
 
 class _SourceEditorState extends State<_SourceEditor> {
+  void _change(VoidCallback edit) {
+    setState(edit);
+    widget.onChanged();
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = widget.state;
@@ -112,51 +183,49 @@ class _SourceEditorState extends State<_SourceEditor> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         _Choice(
-          prefix: '$p-source',
           value: s.kind,
           options: const <String, String>{'file': 'A file on this computer', 'query': 'A query'},
-          onChanged: (String v) => setState(() => s.kind = v),
+          onChanged: (String v) => _change(() => s.kind = v),
         ),
-        const SizedBox(height: HdsSpace.sm),
+        _gap,
         if (s.kind == 'file') ...<Widget>[
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: TextField(
-                  key: ValueKey<String>('$p-path'),
-                  controller: s.path,
-                  decoration: const InputDecoration(labelText: 'File or pattern', hintText: '/data/orders/*.parquet', isDense: true),
-                  onChanged: (_) => setState(() {}),
-                ),
-              ),
-              const SizedBox(width: HdsSpace.sm),
-              OutlinedButton(
-                onPressed: () async {
-                  final picked = await AppScope.of(context).dialogs.openLocation(label: 'Data files', extensions: _dataExtensions);
-                  if (picked != null && mounted) {
-                    setState(() => s.path.text = picked);
-                  }
-                },
-                child: const Text('Browse…'),
-              ),
-            ],
+          _TextInput(
+            fieldKey: '$p-path',
+            label: 'File or pattern',
+            hint: '/data/orders/*.parquet',
+            controller: s.path,
+            required: true,
+            onChanged: () => _change(() {}),
+            trailing: OutlinedButton(
+              onPressed: () async {
+                final picked = await AppScope.of(context).dialogs.openLocation(label: 'Data files', extensions: _dataExtensions);
+                if (picked != null && mounted) {
+                  _change(() => s.path.text = picked);
+                }
+              },
+              child: const Text('Browse…'),
+            ),
           ),
-          const SizedBox(height: HdsSpace.sm),
+          _gap,
+          Text('Format', style: context.text.labelMedium),
           _Choice(
-            prefix: '$p-format',
             value: s.format,
             options: const <String, String>{'auto': 'From extension', 'parquet': 'Parquet', 'csv': 'CSV', 'json': 'JSON'},
-            onChanged: (String v) => setState(() => s.format = v),
+            onChanged: (String v) => _change(() => s.format = v),
           ),
         ] else
-          TextField(
-            key: ValueKey<String>('$p-sql'),
-            controller: s.sql,
-            minLines: 3,
-            maxLines: 8,
-            style: context.mono,
-            decoration: const InputDecoration(hintText: 'SELECT * FROM staging.orders WHERE …', isDense: true),
-            onChanged: (_) => setState(() {}),
+          HdsField(
+            label: 'Query',
+            required: true,
+            child: TextField(
+              key: ValueKey<String>('$p-sql'),
+              controller: s.sql,
+              minLines: 3,
+              maxLines: 8,
+              style: context.mono,
+              decoration: const InputDecoration(hintText: 'SELECT * FROM staging.orders WHERE …'),
+              onChanged: (_) => _change(() {}),
+            ),
           ),
       ],
     );
@@ -222,79 +291,64 @@ class _LoadDialogState extends State<_LoadDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Load data'),
-      content: SizedBox(
-        width: 560,
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              const _Label('Into table'),
-              Row(
-                children: <Widget>[
-                  _SchemaPicker(
-                    keyName: 'wh-load-schema',
-                    schemas: widget.schemas,
-                    value: _schema,
-                    onChanged: (String v) => setState(() => _schema = v),
-                  ),
-                  const SizedBox(width: HdsSpace.sm),
-                  Expanded(
-                    child: TextField(
-                      key: const ValueKey<String>('wh-load-table'),
-                      controller: _table,
-                      decoration: const InputDecoration(labelText: 'Table', isDense: true),
-                      onChanged: (_) => setState(() {}),
-                    ),
-                  ),
-                ],
-              ),
-              CheckboxListTile(
-                key: const ValueKey<String>('wh-load-create'),
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                controlAffinity: ListTileControlAffinity.leading,
-                value: _create,
-                title: const Text('Create the table from the source if it does not exist'),
-                onChanged: (bool? v) => setState(() => _create = v ?? true),
-              ),
-              const _Label('From'),
-              _SourceEditor(prefix: 'wh-load', state: _source),
-              const _Label('How'),
-              _Choice(prefix: 'wh-load-mode', value: _mode, options: _modes, onChanged: (String v) => setState(() => _mode = v)),
-              Padding(
-                padding: const EdgeInsets.only(top: HdsSpace.xs),
-                child: Text(_help, style: TextStyle(color: context.hds.textMuted)),
-              ),
-              if (_mode == 'incremental')
-                TextField(
-                  key: const ValueKey<String>('wh-load-watermark'),
-                  controller: _watermark,
-                  decoration: const InputDecoration(labelText: 'Watermark column', hintText: 'updated_at', isDense: true),
-                  onChanged: (_) => setState(() {}),
-                ),
-              if (_mode == 'merge') ...<Widget>[
-                TextField(
-                  key: const ValueKey<String>('wh-load-keys'),
-                  controller: _keys,
-                  decoration: const InputDecoration(labelText: 'Key columns (comma separated)', hintText: 'order_id', isDense: true),
-                  onChanged: (_) => setState(() {}),
-                ),
-                CheckboxListTile(
-                  key: const ValueKey<String>('wh-load-delete-missing'),
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  controlAffinity: ListTileControlAffinity.leading,
-                  value: _deleteMissing,
-                  title: const Text('Delete table rows whose key is not in the source (full sync)'),
-                  onChanged: (bool? v) => setState(() => _deleteMissing = v ?? false),
-                ),
-              ],
-            ],
+    return HdsDialog(
+      title: 'Load data',
+      width: HdsSize.dialogLg,
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          _TableTarget(
+            schemaKey: 'wh-load-schema',
+            nameKey: 'wh-load-table',
+            schemas: widget.schemas,
+            schema: _schema,
+            name: _table,
+            onSchema: (String v) => setState(() => _schema = v),
+            onName: () => setState(() {}),
           ),
-        ),
+          _check(
+            'wh-load-create',
+            'Create the table from the source if it does not exist',
+            _create,
+            (bool v) => setState(() => _create = v),
+          ),
+          const _Label('Load from'),
+          _SourceEditor(prefix: 'wh-load', state: _source, onChanged: () => setState(() {})),
+          const _Label('Mode'),
+          _Choice(value: _mode, options: _modes, onChanged: (String v) => setState(() => _mode = v)),
+          const SizedBox(height: HdsSpace.md),
+          Text(_help, style: context.text.bodySmall?.copyWith(color: context.hds.textMuted)),
+          if (_mode == 'incremental') ...<Widget>[
+            _gap,
+            _TextInput(
+              fieldKey: 'wh-load-watermark',
+              label: 'Watermark column',
+              hint: 'updated_at',
+              controller: _watermark,
+              required: true,
+              onChanged: () => setState(() {}),
+            ),
+          ],
+          if (_mode == 'merge') ...<Widget>[
+            _gap,
+            _TextInput(
+              fieldKey: 'wh-load-keys',
+              label: 'Key columns',
+              hint: 'order_id',
+              helper: 'Separate several with commas.',
+              controller: _keys,
+              required: true,
+              onChanged: () => setState(() {}),
+            ),
+            _check(
+              'wh-load-delete-missing',
+              'Delete table rows whose key is not in the source (full sync)',
+              _deleteMissing,
+              (bool v) => setState(() => _deleteMissing = v),
+            ),
+          ],
+        ],
       ),
       actions: <Widget>[
         TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
@@ -317,7 +371,7 @@ class _LoadDialogState extends State<_LoadDialog> {
                   ),
                 )
               : null,
-          child: const Text('Load'),
+          child: const Text('Load data'),
         ),
       ],
     );
@@ -365,76 +419,56 @@ class _Scd2DialogState extends State<_Scd2Dialog> {
 
   @override
   Widget build(BuildContext context) {
-    final muted = TextStyle(color: context.hds.textMuted);
-    return AlertDialog(
-      title: const Text('Slowly changing dimension (type 2)'),
-      content: SizedBox(
-        width: 560,
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Text(
-                'Keeps every version of each row. When a tracked column changes, the current version is closed '
-                '(valid_to, is_current = false) and a new one opens. The table is created on the first run.',
-                style: muted,
-              ),
-              const _Label('Dimension table'),
-              Row(
-                children: <Widget>[
-                  _SchemaPicker(
-                    keyName: 'wh-scd-schema',
-                    schemas: widget.schemas,
-                    value: _schema,
-                    onChanged: (String v) => setState(() => _schema = v),
-                  ),
-                  const SizedBox(width: HdsSpace.sm),
-                  Expanded(
-                    child: TextField(
-                      key: const ValueKey<String>('wh-scd-table'),
-                      controller: _table,
-                      decoration: const InputDecoration(labelText: 'Table', isDense: true),
-                      onChanged: (_) => setState(() {}),
-                    ),
-                  ),
-                ],
-              ),
-              const _Label('Current snapshot'),
-              _SourceEditor(prefix: 'wh-scd', state: _source),
-              const _Label('Columns'),
-              TextField(
-                key: const ValueKey<String>('wh-scd-keys'),
-                controller: _keys,
-                decoration: const InputDecoration(labelText: 'Business key (comma separated)', hintText: 'customer_id', isDense: true),
-                onChanged: (_) => setState(() {}),
-              ),
-              TextField(
-                key: const ValueKey<String>('wh-scd-tracked'),
-                controller: _tracked,
-                decoration: const InputDecoration(
-                  labelText: 'Tracked columns (comma separated)',
-                  hintText: 'Empty: every column except the key',
-                  isDense: true,
-                ),
-              ),
-              TextField(
-                key: const ValueKey<String>('wh-scd-as-of'),
-                controller: _asOf,
-                decoration: const InputDecoration(labelText: 'Effective from', hintText: 'Empty: now. Or 2026-12-01 00:00', isDense: true),
-              ),
-              CheckboxListTile(
-                key: const ValueKey<String>('wh-scd-close-missing'),
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                controlAffinity: ListTileControlAffinity.leading,
-                value: _closeMissing,
-                title: const Text('Close the current version of keys missing from the snapshot'),
-                onChanged: (bool? v) => setState(() => _closeMissing = v ?? false),
-              ),
-            ],
+    return HdsDialog(
+      title: 'Slowly changing dimension (type 2)',
+      width: HdsSize.dialogLg,
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Text(
+            'Keeps every version of each row. When a tracked column changes, the current version is closed '
+            '(valid_to, is_current = false) and a new one opens. The table is created on the first run.',
+            style: TextStyle(color: context.hds.textMuted),
           ),
-        ),
+          const _Label('Dimension'),
+          _TableTarget(
+            schemaKey: 'wh-scd-schema',
+            nameKey: 'wh-scd-table',
+            schemas: widget.schemas,
+            schema: _schema,
+            name: _table,
+            onSchema: (String v) => setState(() => _schema = v),
+            onName: () => setState(() {}),
+          ),
+          const _Label('Current snapshot'),
+          _SourceEditor(prefix: 'wh-scd', state: _source, onChanged: () => setState(() {})),
+          const _Label('Columns'),
+          _TextInput(
+            fieldKey: 'wh-scd-keys',
+            label: 'Business key',
+            hint: 'customer_id',
+            helper: 'Separate several columns with commas.',
+            controller: _keys,
+            required: true,
+            onChanged: () => setState(() {}),
+          ),
+          _gap,
+          _TextInput(
+            fieldKey: 'wh-scd-tracked',
+            label: 'Tracked columns',
+            helper: 'Separate several with commas. Empty: every column except the key.',
+            controller: _tracked,
+          ),
+          _gap,
+          _TextInput(fieldKey: 'wh-scd-as-of', label: 'Effective from', hint: '2026-12-01 00:00', helper: 'Empty: now.', controller: _asOf),
+          _check(
+            'wh-scd-close-missing',
+            'Close the current version of keys missing from the snapshot',
+            _closeMissing,
+            (bool v) => setState(() => _closeMissing = v),
+          ),
+        ],
       ),
       actions: <Widget>[
         TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
@@ -456,7 +490,7 @@ class _Scd2DialogState extends State<_Scd2Dialog> {
                   ),
                 )
               : null,
-          child: const Text('Run'),
+          child: const Text('Update history'),
         ),
       ],
     );
@@ -502,51 +536,39 @@ class _ExternalDialogState extends State<_ExternalDialog> {
   @override
   Widget build(BuildContext context) {
     final dialogs = AppScope.of(context).dialogs;
-    return AlertDialog(
-      title: const Text('External table'),
-      content: SizedBox(
-        width: 560,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Text(
-              'Query files where they are, without copying them into the warehouse. Removing the external table '
-              'later never touches the files. Only files on this computer can be used.',
-              style: TextStyle(color: context.hds.textMuted),
-            ),
-            const _Label('Name'),
-            Row(
+    return HdsDialog(
+      title: 'External table',
+      width: HdsSize.dialogLg,
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Text(
+            'Query files where they are, without copying them into the warehouse. Removing the external table '
+            'later never touches the files. Only files on this computer can be used.',
+            style: TextStyle(color: context.hds.textMuted),
+          ),
+          const SizedBox(height: HdsSpace.xl),
+          _TableTarget(
+            schemaKey: 'wh-ext-schema',
+            nameKey: 'wh-ext-name',
+            schemas: widget.schemas,
+            schema: _schema,
+            name: _name,
+            onSchema: (String v) => setState(() => _schema = v),
+            onName: () => setState(() {}),
+          ),
+          _gap,
+          _TextInput(
+            fieldKey: 'wh-ext-location',
+            label: 'File or pattern',
+            hint: '/data/events/*/*.parquet',
+            controller: _location,
+            required: true,
+            onChanged: () => setState(() {}),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                _SchemaPicker(
-                  keyName: 'wh-ext-schema',
-                  schemas: widget.schemas,
-                  value: _schema,
-                  onChanged: (String v) => setState(() => _schema = v),
-                ),
-                const SizedBox(width: HdsSpace.sm),
-                Expanded(
-                  child: TextField(
-                    key: const ValueKey<String>('wh-ext-name'),
-                    controller: _name,
-                    decoration: const InputDecoration(labelText: 'Table', isDense: true),
-                    onChanged: (_) => setState(() {}),
-                  ),
-                ),
-              ],
-            ),
-            const _Label('Files'),
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: TextField(
-                    key: const ValueKey<String>('wh-ext-location'),
-                    controller: _location,
-                    decoration: const InputDecoration(labelText: 'File or pattern', hintText: '/data/events/*/*.parquet', isDense: true),
-                    onChanged: (_) => setState(() {}),
-                  ),
-                ),
-                const SizedBox(width: HdsSpace.sm),
                 OutlinedButton(
                   onPressed: () async {
                     final picked = await dialogs.openLocation(label: 'Data files', extensions: _dataExtensions);
@@ -556,10 +578,10 @@ class _ExternalDialogState extends State<_ExternalDialog> {
                   },
                   child: const Text('File…'),
                 ),
-                const SizedBox(width: HdsSpace.xs),
+                const SizedBox(width: HdsSpace.md),
                 OutlinedButton(
                   onPressed: () async {
-                    final picked = await dialogs.folder(confirm: 'Use Folder');
+                    final picked = await dialogs.folder(confirm: 'Use folder');
                     if (picked != null && mounted) {
                       final sep = picked.contains('\\') && !picked.contains('/') ? '\\' : '/';
                       setState(() => _location.text = '$picked$sep**$sep*.$_format');
@@ -569,24 +591,22 @@ class _ExternalDialogState extends State<_ExternalDialog> {
                 ),
               ],
             ),
-            const SizedBox(height: HdsSpace.sm),
-            _Choice(
-              prefix: 'wh-ext-format',
-              value: _format,
-              options: const <String, String>{'parquet': 'Parquet', 'csv': 'CSV', 'json': 'JSON'},
-              onChanged: (String v) => setState(() => _format = v),
-            ),
-            CheckboxListTile(
-              key: const ValueKey<String>('wh-ext-hive'),
-              contentPadding: EdgeInsets.zero,
-              dense: true,
-              controlAffinity: ListTileControlAffinity.leading,
-              value: _hive,
-              title: const Text('Folder names like year=2026 become columns (Hive partitioning)'),
-              onChanged: (bool? v) => setState(() => _hive = v ?? false),
-            ),
-          ],
-        ),
+          ),
+          _gap,
+          Text('Format', style: context.text.labelMedium),
+          _Choice(
+            value: _format,
+            options: const <String, String>{'parquet': 'Parquet', 'csv': 'CSV', 'json': 'JSON'},
+            onChanged: (String v) => setState(() => _format = v),
+          ),
+          const SizedBox(height: HdsSpace.xs),
+          _check(
+            'wh-ext-hive',
+            'Folder names like year=2026 become columns (Hive partitioning)',
+            _hive,
+            (bool v) => setState(() => _hive = v),
+          ),
+        ],
       ),
       actions: <Widget>[
         TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
@@ -597,7 +617,7 @@ class _ExternalDialogState extends State<_ExternalDialog> {
                     Navigator.of(context)
                         .pop((schema: _schema, name: _name.text.trim(), location: _location.text.trim(), format: _format, hive: _hive))
               : null,
-          child: const Text('Register'),
+          child: const Text('Register files'),
         ),
       ],
     );
