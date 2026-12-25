@@ -199,10 +199,14 @@ class CodeGutterState extends State<CodeGutter> {
       return;
     }
     final old = widget.controller.selection;
-    _anchor = HardwareKeyboard.instance.isShiftPressed && old.isValid ? widget.controller.lines.lineOf(old.baseOffset) : line;
-    // From the end of a line backwards, the line begins the selection.
-    if (_anchor > line && !old.isCollapsed && old.baseOffset == widget.controller.lines.start(_anchor)) {
-      _anchor--;
+    _anchor = line;
+    if (HardwareKeyboard.instance.isShiftPressed && old.isValid) {
+      final lines = widget.controller.lines;
+      _anchor = lines.lineOf(old.baseOffset);
+      // Made upwards, a selection begins behind the line break of its last line.
+      if (_anchor > 0 && old.baseOffset > old.extentOffset && old.baseOffset == lines.start(_anchor)) {
+        _anchor--;
+      }
     }
     widget.focusNode.requestFocus();
     _extendTo(line);

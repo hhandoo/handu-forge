@@ -107,6 +107,13 @@ void main() {
       expect(typed('f"{|}"', "'"), "f\"{'|'}\"", reason: 'the braces hold code');
     });
 
+    test('the text after a field of an f-string is still in the string', () {
+      expect(typed('f"{x}|', '"'), 'f"{x}"|');
+      expect(typed('f"{x}| b"', "'"), "f\"{x}'| b\"");
+      expect(typed('    return f"""{x}|', '\n'), '    return f"""{x}\n    |', reason: 'the statement goes on');
+      expect(typed('f"{x}"|', ' + "'), 'f"{x}" + "|"');
+    });
+
     test('the third quote makes a triple-quoted string', () {
       expect(typed('|', '"""'), '"""|"""');
       expect(typed('x = f|', "'''"), "x = f'''|'''");

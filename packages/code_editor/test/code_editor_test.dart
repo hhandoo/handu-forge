@@ -238,6 +238,26 @@ void main() {
       await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
       await tester.pumpAndSettle();
       expect(controller.selection.textInside(controller.text), 'one = 1\ntwo = 2\nthree = 3\n');
+
+      // Upwards, and then around the line it began on.
+      Future<String> extendTo(int i) async {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.tapAt(line(i), kind: PointerDeviceKind.mouse);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.pumpAndSettle();
+        return controller.selection.textInside(controller.text);
+      }
+
+      await tester.tapAt(line(2), kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+      expect(await extendTo(0), 'one = 1\ntwo = 2\nthree = 3\n');
+      expect(await extendTo(1), 'two = 2\nthree = 3\n');
+      expect(await extendTo(3), 'three = 3\nfour = 4');
+      await tester.tapAt(line(2), kind: PointerDeviceKind.mouse);
+      await extendTo(1);
+      await tester.tapAt(line(3), kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+      expect(controller.selection.textInside(controller.text), 'four = 4', reason: 'a click without Shift begins anew');
     });
 
     testWidgets('a line with a problem has a mark that names it', (WidgetTester tester) async {
@@ -382,6 +402,20 @@ void main() {
       await tester.pump();
       expect(show(controller.value), 'x|');
     }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    testWidgets('on macOS the Command key takes the place of Ctrl', (WidgetTester tester) async {
+      final controller = await open(tester, 'a|');
+      await chord(tester, LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.slash);
+      expect(controller.text, 'a');
+      await chord(tester, LogicalKeyboardKey.metaLeft, LogicalKeyboardKey.slash);
+      expect(show(controller.value), '# a|');
+      await chord(tester, LogicalKeyboardKey.metaLeft, LogicalKeyboardKey.keyD, shift: true);
+      expect(controller.text, '# a\n# a');
+      await tester.pump(const Duration(seconds: 1));
+      await chord(tester, LogicalKeyboardKey.metaLeft, LogicalKeyboardKey.keyZ);
+      await tester.pump(const Duration(seconds: 1));
+      expect(controller.text, isNot('# a\n# a'));
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
     testWidgets('a command is one step of undo', (WidgetTester tester) async {
       final controller = await open(tester, '|a\nb|');

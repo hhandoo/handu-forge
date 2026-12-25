@@ -146,18 +146,16 @@ class EditRules {
   }
 
   /// Whether [at] is inside a string or a comment.
-  bool _inText(String text, int at) => _isInside(_tokenBefore(tokenize(text), at), text, at);
+  bool _inText(String text, int at) => _kindAt(text, at) != null;
 
-  static bool _isInside(CodeToken? token, String text, int at) {
-    if (token == null) {
-      return false;
-    }
-    return switch (token.kind) {
-      CodeTokenKind.string => at < token.end || !token.closed,
-      // A comment of a line goes on at its end, one with an end does not.
-      CodeTokenKind.comment => at < token.end || !token.closed || !text.startsWith('/*', token.start),
-      _ => false,
-    };
+  /// [CodeTokenKind.string] or [CodeTokenKind.comment] when [at] is inside
+  /// one, else null. It asks what a letter typed there would be, because the
+  /// token before it does not tell: after a field of an f-string that is a
+  /// brace, and the string goes on.
+  CodeTokenKind? _kindAt(String text, int at) {
+    final tokens = tokenize('${text.substring(0, at)}x');
+    final kind = tokens.isEmpty ? null : tokens.last.kind;
+    return kind == CodeTokenKind.string || kind == CodeTokenKind.comment ? kind : null;
   }
 
   /// A new line that begins where this one does; one level deeper after `:`
@@ -178,13 +176,11 @@ class EditRules {
       text: text.replaceRange(at, at, '\n$before$after'),
       selection: TextSelection.collapsed(offset: at + 1 + before.length),
     );
-    final tokens = tokenize(text);
-    final here = _tokenBefore(tokens, at);
-    if (_isInside(here, text, at) && here!.kind == CodeTokenKind.string) {
+    if (_kindAt(text, at) == CodeTokenKind.string) {
       return insert(indent);
     }
     final code = <CodeToken>[
-      for (final t in tokens)
+      for (final t in tokenize(text))
         if (t.end > lineStart && t.start < at && t.kind != CodeTokenKind.whitespace && t.kind != CodeTokenKind.comment) t,
     ];
     final last = code.isEmpty ? '' : text.substring(code.last.start, code.last.end);
