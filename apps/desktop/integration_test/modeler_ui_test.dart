@@ -107,6 +107,8 @@ void main() {
             readOnly: false,
             connectTimeoutSecs: 15,
             queryTimeoutSecs: 0,
+            auth: '',
+            options: const <OptionDto>[],
           ),
           favorite: false,
           tags: const <String>[],
