@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/app.dart';
+import 'package:handu_forge/src/app/app_controller.dart';
 import 'package:handu_forge/src/app/scope.dart';
 import 'package:handu_forge/src/app/shutdown.dart';
 import 'package:handu_forge/src/explorer/explorer_tabs.dart';
@@ -19,6 +22,28 @@ Future<AppScope> _pump(WidgetTester tester, FakeEngine engine) async {
   await tester.pumpWidget(HanduForgeApp(engine: engine, checkUpdatesOnLaunch: false, healthCheckInterval: null));
   await tester.pumpAndSettle();
   return AppScope.of(tester.element(find.byType(Shell)));
+}
+
+/// Refuses or holds saves of the open tabs on demand.
+class _TroubledEngine extends FakeEngine {
+  String? failure;
+
+  /// The saves that wait, in the order they came, when [hold] is set.
+  bool hold = false;
+  final List<Completer<void>> held = <Completer<void>>[];
+
+  @override
+  Future<void> setOpenTabs(String json) async {
+    if (failure case final String why) {
+      throw Exception(why);
+    }
+    if (hold) {
+      final gate = Completer<void>();
+      held.add(gate);
+      await gate.future;
+    }
+    await super.setOpenTabs(json);
+  }
 }
 
 /// A second launch: a fresh widget tree on an engine holding what the first saved.
@@ -126,5 +151,52 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     expect(engine.openTabsWrites, writes + 1);
     expect(engine.openTabsJson, contains('SELECT 1'));
+  });
+
+  testWidgets('open tabs that cannot be saved are asked about before the app closes', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await _pump(tester, engine);
+    scope.sqlStudio.newTab(sql: 'SELECT precious');
+    engine.failure = 'the disk is full';
+    AppExitResponse? answer;
+    unawaited(tester.binding.handleRequestAppExit().then((AppExitResponse r) => answer = r));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byKey(const ValueKey<String>('exit-unsaved')), findsOneWidget);
+    expect(find.textContaining('SQL tabs'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey<String>('exit-stay')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(answer, AppExitResponse.cancel);
+    expect(scope.app.workspace, Workspace.sqlStudio);
+
+    // An installer does not close the app either, and the tabs stay.
+    expect(await prepareForExit(scope), isFalse);
+    expect(scope.sqlStudio.tabs.single.editor.text, 'SELECT precious');
+
+    // It goes on being saved afterwards.
+    engine.failure = null;
+    scope.sqlStudio.tabs.single.editor.text = 'SELECT saved';
+    await tester.pump(const Duration(seconds: 1));
+    expect(engine.openTabsJson, contains('SELECT saved'));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('saves of the open tabs never overlap', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await _pump(tester, engine);
+    final tab = scope.sqlStudio.newTab(sql: 'SELECT 1');
+    engine.hold = true;
+    final first = scope.openTabs.save();
+    tab.editor.text = 'SELECT 2';
+    final second = scope.openTabs.save();
+    await tester.pump();
+    expect(engine.held, hasLength(1), reason: 'an older save must not be able to finish last');
+    engine.hold = false;
+    engine.held.single.complete();
+    await first;
+    await second;
+    expect(engine.openTabsJson, contains('SELECT 2'));
+    await tester.pumpAndSettle();
   });
 }

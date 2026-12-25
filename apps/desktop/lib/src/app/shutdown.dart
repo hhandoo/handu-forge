@@ -1,8 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
-
 import 'app_controller.dart';
+import 'document_saver.dart';
 import 'scope.dart';
 
 /// Open work that could not be saved.
@@ -22,105 +21,80 @@ class UnsavedWork {
 /// autosave waits a moment after the last edit. Returns what is still not
 /// saved, because it failed or [limit] passed. Never throws.
 Future<List<UnsavedWork>> saveOpenWork(AppScope scope, {Duration limit = const Duration(seconds: 5)}) async {
-  // `dirty` rather than the calls' results: a save that hangs has none.
-  Future<void> bounded(Future<void> save) async {
-    try {
-      await save.timeout(limit);
-    } on Object {
-      // Too late, or failed: the answer below says what is not saved.
-    }
-  }
-
-  final hasProject = scope.app.project != null;
-  var late = false;
-  // The recipe's and the pipeline's flush neither waits for a save that is
-  // running nor saves again what was edited during it: the older text could
-  // then reach the file last.
-  Future<void> settle(
-    Listenable of, {
-    required bool Function() saving,
-    required bool Function() dirty,
-    required String? Function() error,
-    required Future<void> Function() flush,
-  }) async {
-    do {
-      await _until(of, () => !saving());
-      await flush();
-    } while (hasProject && !late && error() == null && (saving() || dirty()));
-  }
-
-  final prep = scope.prep;
-  final pipelines = scope.pipelines;
-  final notebook = scope.notebooks.flush(limit: limit);
-  await Future.wait(<Future<void>>[
-    bounded(notebook),
-    bounded(settle(prep, saving: () => prep.saving, dirty: () => prep.dirty, error: () => prep.saveError, flush: prep.flush)),
-    bounded(
-      settle(
-        pipelines,
-        saving: () => pipelines.saving,
-        dirty: () => pipelines.dirty,
-        error: () => pipelines.saveError,
-        flush: pipelines.flush,
-      ),
-    ),
+  await commitFocusedField();
+  Future<bool> bounded(Future<bool> save) => save.timeout(limit, onTimeout: () => false);
+  final saved = await Future.wait(<Future<bool>>[
+    scope.notebooks.flush(limit: limit),
+    bounded(scope.prep.flush()),
+    bounded(scope.pipelines.flush()),
     bounded(scope.modeler.flush()),
     bounded(scope.openTabs.save()),
   ]);
-  late = true;
-  final project = scope.app.project != null;
+  final sqlStudio = scope.sqlStudio.tabs.isNotEmpty || scope.explorer.tabs.isEmpty;
+  final work = <UnsavedWork>[
+    UnsavedWork(what: 'The notebook', workspace: Workspace.notebooks, error: scope.notebooks.saveError),
+    UnsavedWork(what: 'The recipe', workspace: Workspace.prep, error: scope.prep.saveError),
+    UnsavedWork(what: 'The pipeline', workspace: Workspace.pipelines, error: scope.pipelines.saveError),
+    UnsavedWork(what: 'The data model', workspace: Workspace.modeler, error: scope.modeler.saveError),
+    UnsavedWork(
+      what: 'The list of open files and SQL tabs, with the SQL in them,',
+      workspace: sqlStudio ? Workspace.sqlStudio : Workspace.explorer,
+      error: scope.openTabs.saveError,
+    ),
+  ];
   return <UnsavedWork>[
-    if (!await notebook) UnsavedWork(what: 'The notebook', workspace: Workspace.notebooks, error: scope.notebooks.saveError),
-    if (project && (prep.dirty || prep.saving)) UnsavedWork(what: 'The recipe', workspace: Workspace.prep, error: prep.saveError),
-    if (project && (pipelines.dirty || pipelines.saving))
-      UnsavedWork(what: 'The pipeline', workspace: Workspace.pipelines, error: pipelines.saveError),
-    if (project && scope.modeler.dirty) UnsavedWork(what: 'The data model', workspace: Workspace.modeler, error: scope.modeler.saveError),
+    for (final (i, ok) in saved.indexed)
+      if (!ok) work[i],
   ];
 }
 
-/// Completes when [holds] does, which is asked again on each change of [of].
-Future<void> _until(Listenable of, bool Function() holds) {
-  final done = Completer<void>();
-  void check() {
-    if (!done.isCompleted && holds()) {
-      of.removeListener(check);
-      done.complete();
+/// Release native resources before the process exits (for example when an
+/// installer replaces the app): save what is open, stop running schedules
+/// (cancelling scheduled runs in progress), close Explorer and SQL Studio tabs
+/// and their engine handles, disconnect database sessions and close the
+/// project. Failures are reported by the controllers and never block the
+/// exit; each step is bounded by [timeout].
+///
+/// Only work that cannot be saved stops it: then nothing that holds edits is
+/// closed, a notice says so and the answer is false. The app must not exit.
+Future<bool> prepareForExit(AppScope scope, {Duration timeout = const Duration(seconds: 5)}) async {
+  /// Whether all work is saved; else says what is not.
+  Future<bool> saved() async {
+    final unsaved = await saveOpenWork(scope, limit: timeout);
+    if (unsaved.isEmpty) {
+      return true;
     }
+    scope.app
+      ..setWorkspace(unsaved.first.workspace)
+      ..notify(
+        '${unsaved.map((UnsavedWork w) => w.what).join(', ')}: not saved yet. The app stays open so that no change is lost.',
+        isError: true,
+      );
+    return false;
   }
 
-  of.addListener(check);
-  check();
-  return done.future;
-}
-
-/// Release native resources before the process exits (for example when an
-/// installer replaces the app): save what is open, close Explorer and SQL
-/// Studio tabs and their engine handles, stop running schedules (cancelling
-/// scheduled runs in progress), disconnect database sessions and close the
-/// project. Failures are reported by the controllers and never block the
-/// exit; the whole sequence is bounded by [timeout].
-///
-/// Only work that cannot be saved stops it: then nothing is closed, a notice
-/// says so and the answer is false. The app must not exit.
-Future<bool> prepareForExit(AppScope scope, {Duration timeout = const Duration(seconds: 5)}) async {
-  final unsaved = await saveOpenWork(scope, limit: timeout);
-  if (unsaved.isNotEmpty) {
-    scope.app.setWorkspace(unsaved.first.workspace);
-    scope.app.notify(
-      '${unsaved.map((UnsavedWork w) => w.what).join(', ')}: not saved yet. The app stays open so that no change is lost.',
-      isError: true,
-    );
+  if (!await saved()) {
     return false;
+  }
+  final stopped = scope.scheduler.stop();
+  bool stay() {
+    unawaited(stopped.then((_) => scope.scheduler.start()));
+    return false;
+  }
+
+  await stopped.timeout(timeout, onTimeout: () {});
+  // The window could still be used meanwhile.
+  if (!await saved()) {
+    return stay();
   }
 
   Future<void> run() async {
     // Remember the open tabs before they are closed.
-    await scope.openTabs.stop();
+    if (!await scope.prep.closeAll() || !await scope.pipelines.closeAll() || !await scope.openTabs.stop()) {
+      return;
+    }
     await scope.explorer.closeAll();
     await scope.sqlStudio.closeAll();
-    await scope.prep.closeAll();
-    await scope.pipelines.closeAll();
-    await scope.scheduler.stop();
     for (final id in scope.connections.sessions.keys.toList()) {
       await scope.connections.disconnect(id);
     }
@@ -130,5 +104,5 @@ Future<bool> prepareForExit(AppScope scope, {Duration timeout = const Duration(s
   }
 
   await run().timeout(timeout, onTimeout: () {});
-  return true;
+  return await saved() || stay();
 }

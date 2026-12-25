@@ -82,6 +82,9 @@ class StartEngine extends FakeEngine {
 
 /// An engine that takes its time to stop the schedules and to save a recipe.
 class ExitEngine extends SaveEngine {
+  /// Why recipes and pipelines cannot be saved.
+  String? documentFailure;
+
   Completer<void>? stopGate;
 
   /// Each save of a recipe takes one of these and waits for it.
@@ -94,7 +97,18 @@ class ExitEngine extends SaveEngine {
   }
 
   @override
+  Future<void> savePipeline(String pipelineJson) async {
+    if (documentFailure case final String why) {
+      throw Exception(why);
+    }
+    await super.savePipeline(pipelineJson);
+  }
+
+  @override
   Future<void> saveRecipe(String recipeJson) async {
+    if (documentFailure case final String why) {
+      throw Exception(why);
+    }
     if (recipeGates.isNotEmpty) {
       await recipeGates.removeAt(0).future;
     }
@@ -661,6 +675,87 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
       expect(unsaved, isEmpty);
       expect(engine.recipeFiles.values.single, contains('"Second"'));
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('asks about a recipe and a pipeline that cannot be saved', (WidgetTester tester) async {
+      final engine = ExitEngine();
+      await pumpStart(tester, engine);
+      await tester.pumpAndSettle();
+      final scope = AppScope.of(tester.element(find.byType(Shell)));
+      await scope.app.createProject('/home/projects', 'Demo');
+      expect(await scope.prep.create('Sales', await engine.newRecipeSource('/data/sales.csv')), isTrue);
+      expect(await scope.pipelines.create('Nightly'), isTrue);
+      engine.documentFailure = 'the disk is full';
+      scope.prep.rename('Kept');
+      scope.pipelines.rename('Kept too');
+      final unsaved = await saveOpenWork(scope);
+      expect(unsaved.map((UnsavedWork w) => w.workspace), <Workspace>[Workspace.prep, Workspace.pipelines]);
+      expect(unsaved.map((UnsavedWork w) => w.error), everyElement('the disk is full'));
+      expect(await prepareForExit(scope), isFalse);
+      expect(scope.prep.recipe?.name, 'Kept');
+      expect(scope.pipelines.pipeline?.name, 'Kept too');
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('an installer waits for what is edited while the schedules are stopped', (WidgetTester tester) async {
+      final engine = ExitEngine();
+      await pumpStart(tester, engine);
+      await tester.pumpAndSettle();
+      final scope = AppScope.of(tester.element(find.byType(Shell)));
+      await scope.app.createProject('/home/projects', 'Demo');
+      expect(await scope.prep.create('Sales', await engine.newRecipeSource('/data/sales.csv')), isTrue);
+      final gate = engine.stopGate = Completer<void>();
+      bool? ready;
+      unawaited(prepareForExit(scope).then((bool r) => ready = r));
+      await tester.pump(const Duration(milliseconds: 50));
+      scope.prep.rename('Typed late');
+      engine.documentFailure = 'the disk is full';
+      gate.complete();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(ready, isFalse);
+      expect(scope.prep.recipe?.name, 'Typed late');
+      expect(engine.schedulerRunning, isTrue, reason: 'the app goes on, and so do its schedules');
+      engine.documentFailure = null;
+      await scope.prep.flush();
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('saves text that is still being typed in a field', (WidgetTester tester) async {
+      final engine = ExitEngine();
+      await pumpStart(tester, engine);
+      await tester.pumpAndSettle();
+      final scope = AppScope.of(tester.element(find.byType(Shell)));
+      await scope.app.createProject('/home/projects', 'Demo');
+      expect(await scope.pipelines.create('Nightly'), isTrue);
+      scope.app.setWorkspace(Workspace.pipelines);
+      scope.pipelines.addActivity('sql');
+      await tester.pumpAndSettle();
+      await tester.enterText(find.descendant(of: key('field-sql_1-sql'), matching: find.byType(TextField)), 'SELECT 42');
+      expect(await requestExit(tester), AppExitResponse.exit);
+      expect(engine.pipelineFiles.values.single, contains('SELECT 42'));
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('keeps an edit made just before the window goes', (WidgetTester tester) async {
+      final engine = ExitEngine();
+      await pumpStart(tester, engine);
+      await tester.pumpAndSettle();
+      final scope = AppScope.of(tester.element(find.byType(Shell)));
+      await scope.app.createProject('/home/projects', 'Demo');
+      expect(await scope.prep.create('Sales', await engine.newRecipeSource('/data/sales.csv')), isTrue);
+      await tester.pumpAndSettle();
+      AppExitResponse? answer;
+      unawaited(tester.binding.handleRequestAppExit().then((AppExitResponse r) => answer = r));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 30));
+      expect(answer, isNull);
+      scope.prep.rename('Last');
+      for (var i = 0; i < 20 && answer == null; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(answer, AppExitResponse.exit);
+      expect(engine.recipeFiles.values.single, contains('"Last"'));
       await tester.pumpAndSettle();
     });
 

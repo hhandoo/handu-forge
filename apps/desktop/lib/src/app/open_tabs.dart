@@ -9,6 +9,7 @@ import '../explorer/explorer_controller.dart';
 import '../explorer/explorer_tabs.dart';
 import '../sql_studio/sql_studio_controller.dart';
 import 'app_controller.dart';
+import 'document_saver.dart';
 
 /// Remembers the documents open in the Data Explorer and SQL Studio and
 /// reopens them on the next launch (IMPLEMENTATION_PLAN Phase 2,
@@ -43,13 +44,24 @@ class OpenTabsKeeper {
   final ConnectionsController connections;
   final Duration debounce;
 
-  Timer? _timer;
+  late final DocumentSaver _saver = DocumentSaver(
+    delay: debounce,
+    current: () => _disposed || _restoring || !_listening ? null : _snapshot(),
+    write: engine.setOpenTabs,
+    onError: (String why) {
+      if (!_disposed) {
+        app.notify('The open tabs and their SQL could not be saved: $why', isError: true);
+      }
+    },
+    changed: () {},
+  );
   bool _listening = false;
   bool _restoring = false;
   bool _disposed = false;
-  bool _reportedSaveError = false;
-  String? _lastSaved;
   final Set<Listenable> _consoles = <Listenable>{};
+
+  /// Why the open tabs are not saved, after a save that failed.
+  String? get saveError => _saver.error;
 
   /// Reopen what was saved, then start saving changes.
   Future<void> restore() async {
@@ -67,7 +79,7 @@ class OpenTabsKeeper {
     if (_disposed) {
       return;
     }
-    _lastSaved = _snapshot();
+    _saver.opened(_snapshot());
     _listen();
   }
 
@@ -250,42 +262,26 @@ class OpenTabsKeeper {
     if (_restoring || _disposed) {
       return;
     }
-    _timer?.cancel();
-    _timer = Timer(debounce, () => unawaited(save()));
+    _saver.schedule();
   }
 
-  /// Save now if anything changed since the last save.
-  Future<void> save() async {
-    _timer?.cancel();
-    if (_disposed || _restoring || !_listening) {
-      return;
-    }
-    final json = _snapshot();
-    if (json == _lastSaved) {
-      return;
-    }
-    try {
-      await engine.setOpenTabs(json);
-      _lastSaved = json;
-      _reportedSaveError = false;
-    } catch (e) {
-      // Say it once, not on every keystroke.
-      if (!_reportedSaveError) {
-        _reportedSaveError = true;
-        app.notify('Open tabs will not be reopened next time: ${describeError(e)}', isError: true);
-      }
-    }
-  }
+  /// Save now what changed since the last save, changes made during a save
+  /// included. False when that failed. Never throws.
+  Future<bool> save() => _saver.flush();
 
   /// Save what is open now and stop watching, before the app closes its
-  /// tabs on exit (closing them must not be saved as "nothing open").
-  Future<void> stop() async {
-    await save();
+  /// tabs on exit (closing them must not be saved as "nothing open"). False
+  /// when saving failed; the tabs are then still watched.
+  Future<bool> stop() async {
+    if (!await save()) {
+      return false;
+    }
     _detach();
+    return true;
   }
 
   void _detach() {
-    _timer?.cancel();
+    _saver.cancel();
     if (_listening) {
       _listening = false;
       explorer.removeListener(_onExplorer);
