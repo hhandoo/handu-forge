@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:design_system/design_system.dart';
 import 'package:material_ui/material_ui.dart';
@@ -19,21 +20,30 @@ String _text(Object? v) => switch (v) {
 /// Rows of a table output shown at once.
 const int _maxTableRows = 200;
 
+/// Where the text of an output starts: under the text of the cell's editor.
+const double outputInset = 14;
+
 /// The outputs of one cell. Following D9, HTML and JavaScript outputs are
 /// never run or shown; tables, images, text, Markdown and errors are.
 class CellOutputs extends StatelessWidget {
-  const CellOutputs({super.key, required this.outputs});
+  const CellOutputs({super.key, required this.outputs, this.stale = false});
 
   final List<Map<String, Object?>> outputs;
+
+  /// They come from an earlier version of the cell: a dashed line above them,
+  /// quieter tables and paler images say so.
+  final bool stale;
 
   @override
   Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
+        if (stale) CustomPaint(size: const Size(double.infinity, 1), painter: _DashedLine(context.hds.borderStrong)),
         for (final o in outputs)
           Padding(
-            padding: const EdgeInsets.only(top: HdsSpace.xs),
+            // An error has its own box, which starts at the edge.
+            padding: EdgeInsets.fromLTRB(o['output_type'] == 'error' ? 0 : outputInset, HdsSpace.xs, 0, 0),
             child: _output(context, o),
           ),
       ],
@@ -51,7 +61,7 @@ class CellOutputs extends StatelessWidget {
         final tb = o['traceback'];
         final lines = tb is List ? tb.whereType<String>().map(stripAnsi).join('\n') : '';
         return Container(
-          padding: const EdgeInsets.all(HdsSpace.sm),
+          padding: const EdgeInsets.symmetric(horizontal: outputInset, vertical: HdsSpace.sm),
           decoration: BoxDecoration(color: c.danger.withValues(alpha: 0.08), borderRadius: BorderRadius.circular(HdsRadius.sm)),
           child: SelectableText(lines.isNotEmpty ? lines : '${o['ename']}: ${o['evalue']}', style: mono.copyWith(color: c.danger)),
         );
@@ -69,7 +79,7 @@ class CellOutputs extends StatelessWidget {
     final c = context.hds;
     final table = data['application/vnd.dataresource+json'];
     if (table is Map) {
-      return ResourceTable(resource: table.cast<String, Object?>());
+      return ResourceTable(resource: table.cast<String, Object?>(), quiet: stale);
     }
     final png = data['image/png'];
     if (png is String) {
@@ -79,7 +89,10 @@ class CellOutputs extends StatelessWidget {
           alignment: Alignment.centerLeft,
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: 480),
-            child: SafeImage.memory(bytes, fit: BoxFit.contain),
+            child: Opacity(
+              opacity: stale ? 0.7 : 1,
+              child: SafeImage.memory(bytes, fit: BoxFit.contain),
+            ),
           ),
         );
       } on FormatException {
@@ -106,12 +119,34 @@ class CellOutputs extends StatelessWidget {
   }
 }
 
+class _DashedLine extends CustomPainter {
+  const _DashedLine(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1;
+    for (var x = 0.0; x < size.width; x += 8) {
+      canvas.drawLine(Offset(x, 0.5), Offset(min(x + 4, size.width), 0.5), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DashedLine old) => old.color != color;
+}
+
 /// A Table Schema data resource (from SQL cells, or pandas with
 /// `display.html.table_schema`), first rows only.
 class ResourceTable extends StatelessWidget {
-  const ResourceTable({super.key, required this.resource});
+  const ResourceTable({super.key, required this.resource, this.quiet = false});
 
   final Map<String, Object?> resource;
+
+  /// Quiet text instead of lower opacity, which would make it hard to read.
+  final bool quiet;
 
   @override
   Widget build(BuildContext context) {
@@ -135,7 +170,11 @@ class ResourceTable extends StatelessWidget {
         overflow: TextOverflow.ellipsis,
         style: mono.copyWith(
           fontWeight: header ? FontWeight.w600 : null,
-          color: isNull ? c.nullValue : null,
+          color: isNull
+              ? c.nullValue
+              : quiet
+              ? c.textMuted
+              : null,
           fontStyle: isNull ? FontStyle.italic : null,
         ),
       ),
@@ -296,7 +335,7 @@ class SimpleMarkdown extends StatelessWidget {
                         ? t.headlineSmall
                         : level == 2
                         ? t.titleLarge
-                        : t.titleMedium)
+                        : t.titleSmall)
                     ?.copyWith(fontWeight: FontWeight.w600),
           ),
         );

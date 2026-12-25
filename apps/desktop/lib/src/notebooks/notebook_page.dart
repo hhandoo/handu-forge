@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:design_system/design_system.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -8,6 +9,7 @@ import '../app/scope.dart';
 import '../connections/connection_dialogs.dart' show confirmAction;
 import '../engine/engine.dart';
 import '../source_control/source_control_dialogs.dart' show askFields;
+import 'notebook_conflict.dart';
 import 'notebook_controller.dart';
 import 'notebook_outputs.dart';
 
@@ -23,12 +25,40 @@ class NotebookPage extends StatefulWidget {
 class _NotebookPageState extends State<NotebookPage> {
   NotebookController? _ctl;
 
+  /// Whether the conflict that keeps the notebook open was asked about.
+  bool _asked = false;
+
+  @override
+  void dispose() {
+    _ctl?.removeListener(_onNotebook);
+    super.dispose();
+  }
+
+  /// Leaving the notebook needs a decision about a file that something else
+  /// changed: ask at once. Otherwise the banner offers it, so a save on its
+  /// own never opens a dialog over what is being typed.
+  void _onNotebook() {
+    final ctl = _ctl;
+    final ask = ctl != null && ctl.conflict && ctl.leaving;
+    if (ask && !_asked) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && ctl.conflict && ctl.leaving) {
+          unawaited(showNotebookConflict(context, ctl));
+        }
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+    _asked = ask;
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final ctl = AppScope.of(context).notebooks;
     if (!identical(ctl, _ctl)) {
-      _ctl = ctl;
+      _ctl?.removeListener(_onNotebook);
+      _ctl = ctl..addListener(_onNotebook);
+      _onNotebook();
       unawaited(ctl.ensureLoaded());
     }
   }
@@ -130,25 +160,26 @@ class _Sidebar extends StatelessWidget {
         ),
         if (ctl.notebooks.isEmpty)
           Padding(
-            padding: const EdgeInsets.all(HdsSpace.md),
+            padding: const EdgeInsets.all(HdsSpace.lg),
             child: Text('No notebooks in this project yet.', style: TextStyle(color: c.textMuted)),
           ),
         for (final n in ctl.notebooks)
-          ListTile(
-            key: ValueKey<String>('nb-item-${n.name}'),
-            dense: true,
+          _SideRow(
+            rowKey: ValueKey<String>('nb-item-${n.name}'),
+            icon: n.error == null ? Icons.description_outlined : Icons.error_outline,
+            iconColor: n.error == null ? null : c.danger,
+            title: n.name,
+            subtitle: n.error ?? (n.cells == 1 ? '1 cell' : '${n.cells} cells'),
             selected: n.path == ctl.path,
-            selectedTileColor: c.selection,
-            leading: Icon(n.error == null ? Icons.description_outlined : Icons.error_outline, size: 18),
-            title: Text(n.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: Text(n.error ?? (n.cells == 1 ? '1 cell' : '${n.cells} cells'), maxLines: 1, overflow: TextOverflow.ellipsis),
-            onTap: idle && n.error == null ? () => unawaited(ctl.open(n.path)) : null,
-            trailing: ToolbarIconButton(
-              key: ValueKey<String>('nb-delete-${n.name}'),
-              icon: Icons.delete_outline,
-              tooltip: 'Remove notebook',
-              onPressed: idle ? () => _delete(context, ctl, n) : null,
-            ),
+            onPressed: idle && n.error == null ? () => unawaited(ctl.open(n.path)) : null,
+            actions: <Widget>[
+              ToolbarIconButton(
+                key: ValueKey<String>('nb-delete-${n.name}'),
+                icon: Icons.delete_outline,
+                tooltip: 'Remove notebook',
+                onPressed: idle ? () => _delete(context, ctl, n) : null,
+              ),
+            ],
           ),
         const SizedBox(height: HdsSpace.md),
         _PythonPanel(controller: ctl),
@@ -169,6 +200,75 @@ class _Sidebar extends StatelessWidget {
   }
 }
 
+/// A row of the side panel: what it is, a quiet second line and its actions.
+class _SideRow extends StatelessWidget {
+  const _SideRow({
+    required this.rowKey,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.actions,
+    this.iconColor,
+    this.selected = false,
+    this.onPressed,
+  });
+
+  final Key rowKey;
+  final IconData icon;
+  final Color? iconColor;
+  final String title;
+  final String subtitle;
+  final bool selected;
+
+  /// Null for a row that only holds actions, or that cannot be used now.
+  final VoidCallback? onPressed;
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.hds;
+    return ColoredBox(
+      color: selected ? c.selection : Colors.transparent,
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: HdsPressable(
+              key: rowKey,
+              selected: selected,
+              marker: true,
+              radius: 0,
+              padding: const EdgeInsets.fromLTRB(HdsSpace.lg, HdsSpace.sm, HdsSpace.xs, HdsSpace.sm),
+              onPressed: onPressed,
+              child: Row(
+                children: <Widget>[
+                  Icon(icon, size: HdsSize.iconMd, color: iconColor ?? c.textMuted),
+                  const SizedBox(width: HdsSpace.md),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        Text(
+                          subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: context.text.bodySmall?.copyWith(color: c.textMuted),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          ...actions,
+          const SizedBox(width: HdsSpace.xs),
+        ],
+      ),
+    );
+  }
+}
+
 class _PythonPanel extends StatelessWidget {
   const _PythonPanel({required this.controller});
 
@@ -186,7 +286,6 @@ class _PythonPanel extends StatelessWidget {
       'development' => 'from HDS_PYTHON',
       _ => 'not set up',
     };
-    String pkg(String name, String? v) => '$name ${v ?? 'not installed'}';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -215,7 +314,7 @@ class _PythonPanel extends StatelessWidget {
         ),
         Padding(
           key: const ValueKey<String>('nb-python-status'),
-          padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md, vertical: HdsSpace.xs),
+          padding: const EdgeInsets.all(HdsSpace.lg),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
@@ -249,11 +348,26 @@ class _PythonPanel extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-              if (py?.executable != null)
-                Text(
-                  '${pkg('ipykernel', py!.ipykernel)} · ${pkg('pyarrow', py.pyarrow)} · ${pkg('pandas', py.pandas)}',
-                  style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
-                ),
+              if (py?.executable != null) ...<Widget>[
+                const SizedBox(height: HdsSpace.xs),
+                for (final (String name, String? version) in <(String, String?)>[
+                  ('ipykernel', py!.ipykernel),
+                  ('pyarrow', py.pyarrow),
+                  ('pandas', py.pandas),
+                ])
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      SizedBox(
+                        width: 80,
+                        child: Text(name, style: context.text.bodySmall?.copyWith(color: c.textMuted)),
+                      ),
+                      Expanded(
+                        child: Text(version ?? 'not installed', style: context.text.bodySmall?.copyWith(color: c.text)),
+                      ),
+                    ],
+                  ),
+              ],
               if (py?.problem != null)
                 Padding(
                   padding: const EdgeInsets.only(top: HdsSpace.xs),
@@ -296,49 +410,42 @@ class _PythonPanel extends StatelessWidget {
         ),
         if (ctl.envs.isEmpty)
           Padding(
-            padding: const EdgeInsets.all(HdsSpace.md),
+            padding: const EdgeInsets.all(HdsSpace.lg),
             child: Text(
               'Notebooks use the Python above. An environment adds packages from wheel files, offline.',
               style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
             ),
           ),
         for (final e in ctl.envs)
-          ListTile(
-            key: ValueKey<String>('nb-env-${e.name}'),
-            dense: true,
-            leading: const Icon(Icons.inventory_2_outlined, size: 18),
-            title: Text(e.name),
-            subtitle: Text(
-              e.problem ?? 'Python ${e.version ?? '?'}${e.ipykernel == null ? ' · no ipykernel' : ''}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                ToolbarIconButton(
-                  key: ValueKey<String>('nb-env-packages-${e.name}'),
-                  icon: Icons.list_alt,
-                  tooltip: 'Packages',
-                  onPressed: idle
-                      ? () => showDialog<void>(
-                          context: context,
-                          builder: (_) => _PackagesDialog(controller: ctl, env: e.name),
-                        )
-                      : null,
-                ),
-                ToolbarIconButton(
-                  key: ValueKey<String>('nb-env-remove-${e.name}'),
-                  icon: Icons.delete_outline,
-                  tooltip: 'Remove environment',
-                  onPressed: idle ? () => _removeEnv(context, e.name) : null,
-                ),
-              ],
-            ),
+          _SideRow(
+            rowKey: ValueKey<String>('nb-env-${e.name}'),
+            icon: Icons.inventory_2_outlined,
+            title: e.name,
+            subtitle: e.problem ?? 'Python ${e.version ?? '?'}${e.ipykernel == null ? ', no ipykernel' : ''}',
+            onPressed: idle ? () => _packages(context, e.name) : null,
+            actions: <Widget>[
+              ToolbarIconButton(
+                key: ValueKey<String>('nb-env-packages-${e.name}'),
+                icon: Icons.list_alt,
+                tooltip: 'Packages',
+                onPressed: idle ? () => _packages(context, e.name) : null,
+              ),
+              ToolbarIconButton(
+                key: ValueKey<String>('nb-env-remove-${e.name}'),
+                icon: Icons.delete_outline,
+                tooltip: 'Remove environment',
+                onPressed: idle ? () => _removeEnv(context, e.name) : null,
+              ),
+            ],
           ),
       ],
     );
   }
+
+  Future<void> _packages(BuildContext context, String env) => showDialog<void>(
+    context: context,
+    builder: (_) => _PackagesDialog(controller: controller, env: env),
+  );
 
   Future<void> _limits(BuildContext context, PythonStatusDto py) async {
     final v = await showDialog<List<String>>(
@@ -363,23 +470,21 @@ class _PythonPanel extends StatelessWidget {
     final ctl = controller;
     final choice = await showDialog<String>(
       context: context,
-      builder: (BuildContext context) => AlertDialog(
-        title: const Text('Python for notebooks'),
-        content: const SizedBox(
-          width: 460,
-          child: Text(
-            'Choose a Python 3.11+ interpreter (python3, or python.exe on Windows) that has ipykernel installed; '
-            'pyarrow and pandas are needed for hds.table and hds.write. The app does not search your computer '
-            'for Python and does not download packages.',
-          ),
+      builder: (BuildContext context) => HdsDialog(
+        title: 'Python for notebooks',
+        width: HdsSize.dialogLg,
+        content: const Text(
+          'Choose a Python 3.11+ interpreter (python3, or python.exe on Windows) that has ipykernel installed; '
+          'pyarrow and pandas are needed for hds.table and hds.write. The app does not search your computer '
+          'for Python and does not download packages.',
         ),
+        leadingActions: <Widget>[TextButton(onPressed: () => Navigator.pop(context, 'clear'), child: const Text('Clear choice'))],
         actions: <Widget>[
-          TextButton(onPressed: () => Navigator.pop(context, 'clear'), child: const Text('Clear Choice')),
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
           FilledButton(
             key: const ValueKey<String>('nb-python-pick'),
             onPressed: () => Navigator.pop(context, 'pick'),
-            child: const Text('Choose File…'),
+            child: const Text('Choose file…'),
           ),
         ],
       ),
@@ -463,7 +568,7 @@ class _PackagesDialogState extends State<_PackagesDialog> {
     if (req == null || !mounted) {
       return;
     }
-    final folder = await dialogs.folder(confirm: 'Use This Folder of Wheels');
+    final folder = await dialogs.folder(confirm: 'Use this folder of wheels');
     if (folder != null && await widget.controller.install(widget.env, requirements: req, findLinks: <String>[folder])) {
       await _reload();
     }
@@ -493,17 +598,18 @@ class _PackagesDialogState extends State<_PackagesDialog> {
   Widget build(BuildContext context) {
     final c = context.hds;
     final pkgs = _packages;
-    return AlertDialog(
-      title: Text('Packages in "${widget.env}"'),
+    return HdsDialog(
+      title: 'Packages in "${widget.env}"',
+      width: HdsSize.dialogLg,
+      scrollable: false,
       content: SizedBox(
-        width: 520,
         height: 420,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             Text(
               'Packages are installed offline, from wheel files or a requirements file with a folder of wheels. Nothing is downloaded.',
-              style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
+              style: context.text.bodySmall?.copyWith(color: c.textMuted),
             ),
             const SizedBox(height: HdsSpace.md),
             Expanded(
@@ -512,19 +618,33 @@ class _PackagesDialogState extends State<_PackagesDialog> {
                   : ListView(
                       children: <Widget>[
                         for (final p in pkgs)
-                          ListTile(
+                          Container(
                             key: ValueKey<String>('nb-pkg-${p.name}'),
-                            dense: true,
-                            title: Text(p.name),
-                            subtitle: Text(p.local ? p.version : '${p.version} · from the base Python'),
-                            trailing: p.local && p.name != 'pip'
-                                ? ToolbarIconButton(
+                            constraints: const BoxConstraints(minHeight: HdsSize.toolbarHeight),
+                            decoration: BoxDecoration(
+                              border: Border(bottom: BorderSide(color: c.border)),
+                            ),
+                            child: Row(
+                              children: <Widget>[
+                                Expanded(child: Text(p.name)),
+                                const SizedBox(width: HdsSpace.md),
+                                Flexible(
+                                  child: Text(
+                                    p.local ? p.version : '${p.version}, from the base Python',
+                                    style: context.text.bodySmall?.copyWith(color: c.textMuted),
+                                  ),
+                                ),
+                                if (p.local && p.name != 'pip')
+                                  ToolbarIconButton(
                                     key: ValueKey<String>('nb-pkg-remove-${p.name}'),
                                     icon: Icons.delete_outline,
                                     tooltip: 'Uninstall',
                                     onPressed: () => _uninstall(p),
                                   )
-                                : null,
+                                else
+                                  const SizedBox(width: HdsSize.iconButton),
+                              ],
+                            ),
                           ),
                       ],
                     ),
@@ -532,15 +652,17 @@ class _PackagesDialogState extends State<_PackagesDialog> {
           ],
         ),
       ),
+      leadingActions: <Widget>[
+        TextButton(key: const ValueKey<String>('nb-pkg-export'), onPressed: _export, child: const Text('Export requirements…')),
+      ],
       actions: <Widget>[
-        TextButton(key: const ValueKey<String>('nb-pkg-export'), onPressed: _export, child: const Text('Export Requirements…')),
-        TextButton(
+        OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
+        OutlinedButton(
           key: const ValueKey<String>('nb-pkg-requirements'),
           onPressed: _installRequirements,
-          child: const Text('Install Requirements…'),
+          child: const Text('Install requirements…'),
         ),
-        TextButton(key: const ValueKey<String>('nb-pkg-wheel'), onPressed: _installWheel, child: const Text('Install Wheel…')),
-        FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
+        FilledButton(key: const ValueKey<String>('nb-pkg-wheel'), onPressed: _installWheel, child: const Text('Install wheel…')),
       ],
     );
   }
@@ -566,7 +688,7 @@ class _NoNotebook extends StatelessWidget {
         FilledButton(
           key: const ValueKey<String>('nb-new-empty'),
           onPressed: ctl.canNavigate ? () => _newNotebook(context, ctl) : null,
-          child: const Text('New Notebook'),
+          child: const Text('New notebook'),
         ),
         OutlinedButton(onPressed: ctl.canNavigate ? () => _import(context, ctl) : null, child: const Text('Import…')),
       ],
@@ -592,163 +714,195 @@ class _Editor extends StatelessWidget {
       KernelState.busy => ('Busy', HdsTone.accent),
       KernelState.dead => ('Stopped', HdsTone.danger),
     };
+    final (String saveLabel, Color saveColor) = switch (ctl.saveState) {
+      SaveState.saved => ('Saved', c.textMuted),
+      SaveState.dirty => ('Unsaved changes', c.textMuted),
+      SaveState.saving => ('Saving…', c.textMuted),
+      SaveState.failed => ('Not saved', c.danger),
+      SaveState.conflict => ('Changed on disk', c.danger),
+    };
     final name = ctl.path!.split('/').last.replaceAll(RegExp(r'\.ipynb$'), '');
-    final state = <Widget>[
-      StatusBadge(key: const ValueKey<String>('nb-kernel-state'), label: kLabel, tone: kTone, dot: true),
+    final title = <Widget>[
+      const SizedBox(width: HdsSpace.sm),
+      Icon(Icons.menu_book_outlined, size: HdsSize.iconMd, color: c.textMuted),
       const SizedBox(width: HdsSpace.md),
-      Text(
-        ctl.saving
-            ? 'Saving…'
-            : ctl.saveError != null
-            ? 'Not saved'
-            : ctl.dirty
-            ? 'Unsaved'
-            : 'Saved',
-        key: const ValueKey<String>('nb-save-state'),
-        style: TextStyle(color: ctl.saveError != null ? c.danger : c.textMuted, fontSize: HdsType.small),
+      Expanded(
+        child: Text(
+          name,
+          key: const ValueKey<String>('nb-title'),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: context.text.titleSmall,
+        ),
+      ),
+      const SizedBox(width: HdsSpace.md),
+    ];
+    // Gives way before the toolbar runs out of room, for example with large text.
+    Widget state(double width) => ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: width * 0.65),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Flexible(
+            child: StatusBadge(key: const ValueKey<String>('nb-kernel-state'), label: kLabel, tone: kTone, dot: true),
+          ),
+          const SizedBox(width: HdsSpace.md),
+          Flexible(
+            child: Text(
+              saveLabel,
+              key: const ValueKey<String>('nb-save-state'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: context.text.bodySmall?.copyWith(color: saveColor),
+            ),
+          ),
+          const SizedBox(width: HdsSpace.sm),
+        ],
+      ),
+    );
+    final actions = <Widget>[
+      ToolbarIconButton(
+        key: const ValueKey<String>('nb-run'),
+        icon: Icons.play_arrow,
+        tooltip: 'Run cell and go to the next (Shift+Enter)',
+        onPressed: canRun && ctl.selectedId != null ? () => unawaited(ctl.runSelectedAndAdvance()) : null,
+      ),
+      ToolbarIconButton(
+        key: const ValueKey<String>('nb-run-all'),
+        icon: Icons.fast_forward,
+        tooltip: 'Run all cells',
+        onPressed: canRun ? () => unawaited(ctl.runAll()) : null,
+      ),
+      ToolbarIconButton(
+        key: const ValueKey<String>('nb-interrupt'),
+        icon: Icons.stop,
+        tooltip: ctl.interruptUnsupported
+            ? 'A Python cell cannot be stopped on Windows. Restart the kernel instead.'
+            : ctl.runningSql
+            ? 'Stop the SQL cell'
+            : 'Stop the running cell',
+        onPressed: ctl.canInterrupt ? () => unawaited(ctl.interrupt()) : null,
+      ),
+      ToolbarIconButton(
+        key: const ValueKey<String>('nb-restart'),
+        icon: Icons.restart_alt,
+        tooltip: 'Restart kernel',
+        onPressed: kernelLive && ctl.kernelState != KernelState.starting ? () => _restart(context) : null,
+      ),
+      ToolbarIconButton(
+        key: const ValueKey<String>('nb-stop'),
+        icon: Icons.power_settings_new,
+        tooltip: 'Shut down kernel',
+        onPressed: kernelLive && !ctl.running ? () => unawaited(ctl.stopKernel()) : null,
       ),
     ];
-    Widget editor(bool narrow) => Column(
+    List<Widget> choices(bool narrow) => <Widget>[
+      _BarChoice(
+        key: const ValueKey<String>('nb-environment'),
+        narrow: narrow,
+        tooltip: 'Python environment',
+        none: 'Base Python',
+        value: ctl.environment,
+        values: <String>[for (final e in ctl.envs) e.name],
+        onChanged: ctl.running ? null : (String? v) => unawaited(ctl.setEnvironment(v)),
+      ),
+      const SizedBox(width: HdsSpace.md),
+      _BarChoice(
+        key: const ValueKey<String>('nb-warehouse'),
+        narrow: narrow,
+        tooltip: 'Warehouse for SQL cells and hds calls',
+        none: 'No warehouse',
+        value: ctl.warehouse,
+        values: ctl.warehouses,
+        onChanged: ctl.setWarehouse,
+      ),
+    ];
+    const kinds = <(String, String, String)>[
+      ('nb-add-code', 'code', 'Python'),
+      ('nb-add-sql', 'sql', 'SQL'),
+      ('nb-add-markdown', 'markdown', 'Text'),
+    ];
+    final tools = <Widget>[
+      ToolbarIconButton(
+        key: const ValueKey<String>('nb-clear'),
+        icon: Icons.clear_all,
+        tooltip: 'Clear all outputs',
+        onPressed: ctl.running ? null : ctl.clearOutputs,
+      ),
+      ToolbarIconButton(
+        key: const ValueKey<String>('nb-params'),
+        icon: Icons.data_object,
+        tooltip: 'Parameters (hds.params())',
+        onPressed: () => _params(context),
+      ),
+    ];
+    Widget editor(double width) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        _EditorBar(
-          narrow: narrow,
-          trailing: narrow ? const <Widget>[] : state,
-          children: <Widget>[
-            const Icon(Icons.menu_book_outlined, size: 16),
-            const SizedBox(width: HdsSpace.sm),
-            _BarItem(
-              narrow: narrow,
-              maxWidth: 220,
-              child: Text(name, key: const ValueKey<String>('nb-title'), maxLines: 1, overflow: TextOverflow.ellipsis),
-            ),
-            const ToolbarSeparator(),
-            ToolbarIconButton(
-              key: const ValueKey<String>('nb-run'),
-              icon: Icons.play_arrow,
-              tooltip: 'Run cell and select the next (Shift+Enter)',
-              onPressed: canRun && ctl.selectedId != null ? () => unawaited(ctl.runSelectedAndAdvance()) : null,
-            ),
-            ToolbarIconButton(
-              key: const ValueKey<String>('nb-run-all'),
-              icon: Icons.fast_forward,
-              tooltip: 'Run all cells',
-              onPressed: canRun ? () => unawaited(ctl.runAll()) : null,
-            ),
-            ToolbarIconButton(
-              key: const ValueKey<String>('nb-interrupt'),
-              icon: Icons.stop,
-              tooltip: 'Interrupt',
-              onPressed: ctl.running && kernelLive ? () => unawaited(ctl.interrupt()) : null,
-            ),
-            ToolbarIconButton(
-              key: const ValueKey<String>('nb-restart'),
-              icon: Icons.restart_alt,
-              tooltip: 'Restart kernel',
-              onPressed: kernelLive && ctl.kernelState != KernelState.starting ? () => _restart(context) : null,
-            ),
-            ToolbarIconButton(
-              key: const ValueKey<String>('nb-stop'),
-              icon: Icons.power_settings_new,
-              tooltip: 'Shut down kernel',
-              onPressed: kernelLive && !ctl.running ? () => unawaited(ctl.stopKernel()) : null,
-            ),
-            const ToolbarSeparator(),
-            _BarItem(
-              narrow: narrow,
-              maxWidth: 180,
-              child: Tooltip(
-                message: 'Python environment',
-                child: DropdownButton<String?>(
-                  key: const ValueKey<String>('nb-environment'),
-                  value: ctl.environment,
-                  isDense: true,
-                  isExpanded: true,
-                  underline: const SizedBox.shrink(),
-                  items: <DropdownMenuItem<String?>>[
-                    const DropdownMenuItem<String?>(child: Text('Base Python', overflow: TextOverflow.ellipsis)),
-                    for (final e in ctl.envs)
-                      DropdownMenuItem<String?>(
-                        value: e.name,
-                        child: Text(e.name, overflow: TextOverflow.ellipsis),
-                      ),
-                  ],
-                  onChanged: ctl.running ? null : (String? v) => unawaited(ctl.setEnvironment(v)),
+        if (width >= 900) ...<Widget>[
+          HdsToolbar(
+            children: <Widget>[...title, ...choices(false), const ToolbarSeparator(), state(width), const ToolbarSeparator(), ...actions],
+          ),
+          HdsToolbar(
+            children: <Widget>[
+              for (final (String key, String type, String label) in kinds)
+                Tooltip(
+                  message: 'Add a $label cell',
+                  child: TextButton.icon(
+                    key: ValueKey<String>(key),
+                    onPressed: () => ctl.addCell(type),
+                    icon: const Icon(Icons.add, size: HdsSize.iconMd),
+                    label: Text(label),
+                  ),
                 ),
-              ),
+              const ToolbarSeparator(),
+              ...tools,
+            ],
+          ),
+        ] else ...<Widget>[
+          HdsToolbar(children: <Widget>[...title, state(width)]),
+          // Wraps, so that everything stays visible.
+          Container(
+            constraints: const BoxConstraints(minHeight: HdsSize.toolbarHeight),
+            padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm, vertical: HdsSpace.xs),
+            alignment: Alignment.centerLeft,
+            decoration: BoxDecoration(
+              color: c.panel,
+              border: Border(bottom: BorderSide(color: c.border)),
             ),
-            const SizedBox(width: HdsSpace.md),
-            _BarItem(
-              narrow: narrow,
-              maxWidth: 180,
-              child: Tooltip(
-                message: 'Warehouse for SQL cells and hds calls',
-                child: DropdownButton<String?>(
-                  key: const ValueKey<String>('nb-warehouse'),
-                  value: ctl.warehouses.contains(ctl.warehouse) ? ctl.warehouse : null,
-                  isDense: true,
-                  isExpanded: true,
-                  underline: const SizedBox.shrink(),
-                  items: <DropdownMenuItem<String?>>[
-                    const DropdownMenuItem<String?>(child: Text('No warehouse', overflow: TextOverflow.ellipsis)),
-                    for (final w in ctl.warehouses)
-                      DropdownMenuItem<String?>(
-                        value: w,
-                        child: Text(w, overflow: TextOverflow.ellipsis),
+            child: Wrap(
+              spacing: HdsSpace.lg,
+              runSpacing: HdsSpace.xs,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                Row(mainAxisSize: MainAxisSize.min, children: actions),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    MenuAnchor(
+                      menuChildren: <Widget>[
+                        for (final (String key, String type, String label) in kinds)
+                          MenuItemButton(key: ValueKey<String>(key), onPressed: () => ctl.addCell(type), child: Text('$label cell')),
+                      ],
+                      builder: (BuildContext context, MenuController menu, _) => TextButton.icon(
+                        key: const ValueKey<String>('nb-add'),
+                        onPressed: () => menu.isOpen ? menu.close() : menu.open(),
+                        icon: const Icon(Icons.add, size: HdsSize.iconMd),
+                        label: const Text('Add'),
                       ),
+                    ),
+                    ...tools,
                   ],
-                  onChanged: ctl.setWarehouse,
                 ),
-              ),
+                Row(mainAxisSize: MainAxisSize.min, children: choices(true)),
+              ],
             ),
-          ],
-        ),
-        _EditorBar(
-          narrow: narrow,
-          // In a narrow window the first row has no room for the state.
-          trailing: narrow ? state : const <Widget>[],
-          children: <Widget>[
-            Text(
-              'Add',
-              style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
-            ),
-            const SizedBox(width: HdsSpace.xs),
-            TextButton.icon(
-              key: const ValueKey<String>('nb-add-code'),
-              onPressed: () => ctl.addCell('code'),
-              icon: const Icon(Icons.add, size: 16),
-              label: const Text('Python'),
-            ),
-            TextButton.icon(
-              key: const ValueKey<String>('nb-add-sql'),
-              onPressed: () => ctl.addCell('sql'),
-              icon: const Icon(Icons.add, size: 16),
-              label: const Text('SQL'),
-            ),
-            TextButton.icon(
-              key: const ValueKey<String>('nb-add-markdown'),
-              onPressed: () => ctl.addCell('markdown'),
-              icon: const Icon(Icons.add, size: 16),
-              label: const Text('Text'),
-            ),
-            const ToolbarSeparator(),
-            ToolbarIconButton(
-              key: const ValueKey<String>('nb-clear'),
-              icon: Icons.clear_all,
-              tooltip: 'Clear all outputs',
-              onPressed: ctl.running ? null : ctl.clearOutputs,
-            ),
-            ToolbarIconButton(
-              key: const ValueKey<String>('nb-params'),
-              icon: Icons.data_object,
-              tooltip: 'Parameters (hds.params())',
-              onPressed: () => _params(context),
-            ),
-          ],
-        ),
+          ),
+        ],
         if (ctl.busy != null || ctl.kernelState == KernelState.starting) const HdsActivityBar() else const SizedBox(height: 2),
-        if (ctl.saveProblem != null) _SaveProblemBanner(controller: ctl),
-        if (!ctl.trusted) _TrustBanner(controller: ctl),
+        if (ctl.conflict)
+          _ConflictBanner(controller: ctl)
+        else ...<Widget>[if (ctl.saveProblem != null) _SaveProblemBanner(controller: ctl), if (!ctl.trusted) _TrustBanner(controller: ctl)],
         if (ctl.runOutputs.isNotEmpty)
           Container(
             key: const ValueKey<String>('nb-run-outputs'),
@@ -761,29 +915,14 @@ class _Editor extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
             ),
           ),
-        Expanded(
-          child: ListView.builder(
-            key: const ValueKey<String>('nb-cells'),
-            padding: const EdgeInsets.all(HdsSpace.lg),
-            itemCount: ctl.cells.length,
-            // A moved cell keeps its editor, with its undo history.
-            findChildIndexCallback: (Key k) {
-              final i = ctl.cells.indexWhere((NbCell c) => k == ValueKey<String>('nb-cell-${c.id}'));
-              return i < 0 ? null : i;
-            },
-            itemBuilder: (BuildContext context, int i) {
-              final cell = ctl.cells[i];
-              return _CellView(key: ValueKey<String>('nb-cell-${cell.id}'), controller: ctl, cell: cell, index: i);
-            },
-          ),
-        ),
+        Expanded(child: _CellList(controller: ctl)),
       ],
     );
     return AbsorbPointer(
       absorbing: ctl.locked,
       child: ExcludeFocus(
         excluding: ctl.locked,
-        child: LayoutBuilder(builder: (BuildContext context, BoxConstraints box) => editor(box.maxWidth < 900)),
+        child: LayoutBuilder(builder: (BuildContext context, BoxConstraints box) => editor(box.maxWidth)),
       ),
     );
   }
@@ -806,48 +945,137 @@ class _Editor extends StatelessWidget {
   );
 }
 
-/// A row of the notebook's toolbar. In a narrow window the tools scroll
-/// sideways, so every one can still be reached; [trailing] always shows.
-class _EditorBar extends StatelessWidget {
-  const _EditorBar({required this.narrow, required this.children, required this.trailing});
+/// A choice in the notebook's toolbar, with names of any length.
+class _BarChoice extends StatelessWidget {
+  const _BarChoice({
+    super.key,
+    required this.narrow,
+    required this.tooltip,
+    required this.none,
+    required this.value,
+    required this.values,
+    required this.onChanged,
+  });
 
   final bool narrow;
-  final List<Widget> children;
-  final List<Widget> trailing;
+  final String tooltip;
+
+  /// What no choice is called.
+  final String none;
+  final String? value;
+  final List<String> values;
+  final ValueChanged<String?>? onChanged;
 
   @override
-  Widget build(BuildContext context) => HdsToolbar(
-    children: narrow
-        ? <Widget>[
-            Expanded(
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(children: children),
-              ),
+  Widget build(BuildContext context) => SizedBox(
+    width: narrow ? 140 : 180,
+    child: Tooltip(
+      message: tooltip,
+      child: DropdownButton<String?>(
+        value: values.contains(value) ? value : null,
+        isDense: true,
+        isExpanded: true,
+        underline: const SizedBox.shrink(),
+        items: <DropdownMenuItem<String?>>[
+          DropdownMenuItem<String?>(child: Text(none, overflow: TextOverflow.ellipsis)),
+          for (final v in values)
+            DropdownMenuItem<String?>(
+              value: v,
+              child: Text(v, overflow: TextOverflow.ellipsis),
             ),
-            if (trailing.isNotEmpty) const SizedBox(width: HdsSpace.md),
-            ...trailing,
-          ]
-        : <Widget>[...children, const Spacer(), ...trailing],
+        ],
+        onChanged: onChanged,
+      ),
+    ),
   );
 }
 
-/// A toolbar item with a text of any length: it gives way in a wide bar and
-/// has a fixed limit where the bar scrolls.
-class _BarItem extends StatelessWidget {
-  const _BarItem({required this.narrow, required this.maxWidth, required this.child});
+/// The cells. Moves the keyboard focus to the cell the controller asks for,
+/// scrolling to it first when it is not built.
+class _CellList extends StatefulWidget {
+  const _CellList({required this.controller});
 
-  final bool narrow;
-  final double maxWidth;
-  final Widget child;
+  final NotebookController controller;
+
+  @override
+  State<_CellList> createState() => _CellListState();
+}
+
+class _CellListState extends State<_CellList> {
+  final ScrollController _scroll = ScrollController();
+  final Map<String, _CellViewState> _views = <String, _CellViewState>{};
+  bool _scheduled = false;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _scheduleFocus() {
+    if (widget.controller.focusRequest != null && !_scheduled) {
+      _scheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _scheduled = false;
+        if (mounted) {
+          _giveFocus();
+        }
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+  }
+
+  void _giveFocus() {
+    final ctl = widget.controller;
+    final id = ctl.focusRequest;
+    if (id == null) {
+      return;
+    }
+    final at = ctl.cells.indexWhere((NbCell c) => c.id == id);
+    // Any cell that is built knows the list; one that is kept alive outside
+    // the view is not among its children.
+    final list = _views.values.firstOrNull?.context.findAncestorRenderObjectOfType<RenderSliverMultiBoxAdaptor>();
+    final first = list?.firstChild;
+    final last = list?.lastChild;
+    if (at < 0 || ctl.locked || list == null || first == null || last == null || !_scroll.hasClients) {
+      ctl.focusDone();
+      return;
+    }
+    if (at >= list.indexOf(first) && at <= list.indexOf(last)) {
+      ctl.focusDone();
+      _views[id]?._focus.requestFocus();
+      return;
+    }
+    final p = _scroll.position;
+    final step = p.viewportDimension * (at < list.indexOf(first) ? -1 : 1);
+    final to = (p.pixels + step).clamp(p.minScrollExtent, p.maxScrollExtent);
+    if (to == p.pixels) {
+      ctl.focusDone();
+      return;
+    }
+    p.jumpTo(to);
+    _scheduleFocus();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final box = ConstrainedBox(
-      constraints: BoxConstraints(maxWidth: narrow ? 140 : maxWidth),
-      child: child,
+    final ctl = widget.controller;
+    _scheduleFocus();
+    return ListView.builder(
+      key: const ValueKey<String>('nb-cells'),
+      controller: _scroll,
+      padding: const EdgeInsets.all(HdsSpace.lg),
+      itemCount: ctl.cells.length,
+      // A moved cell keeps its editor, with its undo history.
+      findChildIndexCallback: (Key k) {
+        final i = ctl.cells.indexWhere((NbCell c) => k == ValueKey<String>('nb-cell-${c.id}'));
+        return i < 0 ? null : i;
+      },
+      itemBuilder: (BuildContext context, int i) {
+        final cell = ctl.cells[i];
+        return _CellView(key: ValueKey<String>('nb-cell-${cell.id}'), list: this, controller: ctl, cell: cell, index: i);
+      },
     );
-    return narrow ? box : Flexible(child: box);
   }
 }
 
@@ -871,28 +1099,17 @@ class _ParamsDialogState extends State<_ParamsDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Notebook parameters'),
-    content: SizedBox(
-      width: 460,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          const Text('A JSON object that hds.params() returns. Pipelines will be able to pass their own values.'),
-          const SizedBox(height: HdsSpace.md),
-          TextField(
-            key: const ValueKey<String>('nb-params-json'),
-            controller: _text,
-            maxLines: 8,
-            style: context.mono,
-            decoration: InputDecoration(errorText: _error, border: const OutlineInputBorder()),
-          ),
-        ],
-      ),
+  Widget build(BuildContext context) => HdsDialog(
+    title: 'Notebook parameters',
+    width: HdsSize.dialogLg,
+    content: HdsField(
+      label: 'Values',
+      helper: 'A JSON object that hds.params() returns.',
+      error: _error,
+      child: TextField(key: const ValueKey<String>('nb-params-json'), controller: _text, maxLines: 8, style: context.mono),
     ),
     actions: <Widget>[
-      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+      OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
       FilledButton(
         key: const ValueKey<String>('nb-params-save'),
         onPressed: () {
@@ -935,7 +1152,7 @@ class _SaveProblemBanner extends StatelessWidget {
         children: <Widget>[
           Row(
             children: <Widget>[
-              Icon(Icons.error_outline, color: c.danger, size: 18),
+              Icon(Icons.error_outline, color: c.danger, size: HdsSize.iconLg),
               const SizedBox(width: HdsSpace.md),
               Expanded(child: Text('This notebook is not saved: ${ctl.saveProblem}\n$next', maxLines: 5, overflow: TextOverflow.ellipsis)),
             ],
@@ -947,16 +1164,16 @@ class _SaveProblemBanner extends StatelessWidget {
             runSpacing: HdsSpace.xs,
             children: <Widget>[
               if (ctl.canStay)
-                TextButton(key: const ValueKey<String>('nb-save-stay'), onPressed: ctl.stay, child: const Text('Keep Editing')),
+                TextButton(key: const ValueKey<String>('nb-save-stay'), onPressed: ctl.stay, child: const Text('Keep editing')),
               TextButton(
                 key: const ValueKey<String>('nb-save-discard'),
                 onPressed: can ? () => unawaited(ctl.discardChanges()) : null,
-                child: const Text('Discard Changes'),
+                child: const Text('Discard changes'),
               ),
               OutlinedButton(
                 key: const ValueKey<String>('nb-save-copy'),
                 onPressed: can ? () => unawaited(ctl.saveCopy()) : null,
-                child: const Text('Save a Copy'),
+                child: const Text('Save a copy'),
               ),
               FilledButton(
                 key: const ValueKey<String>('nb-save-retry'),
@@ -964,6 +1181,43 @@ class _SaveProblemBanner extends StatelessWidget {
                 child: const Text('Retry'),
               ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Something else changed the notebook's file. The choices, and what each of
+/// them keeps, are in the dialog.
+class _ConflictBanner extends StatelessWidget {
+  const _ConflictBanner({required this.controller});
+
+  final NotebookController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final ctl = controller;
+    final c = context.hds;
+    return Container(
+      key: const ValueKey<String>('nb-conflict-banner'),
+      color: c.danger.withValues(alpha: 0.12),
+      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.sm),
+      child: Row(
+        children: <Widget>[
+          Icon(Icons.error_outline, color: c.danger, size: HdsSize.iconLg),
+          const SizedBox(width: HdsSpace.md),
+          Expanded(
+            child: Text(
+              'Something else changed this notebook on disk. '
+              '${ctl.dirty ? 'Your changes are still here, but are not saved until you choose which version to keep.' : 'What you see here is the earlier version.'}',
+            ),
+          ),
+          const SizedBox(width: HdsSpace.md),
+          FilledButton(
+            key: const ValueKey<String>('nb-conflict-choose'),
+            onPressed: () => unawaited(showNotebookConflict(context, ctl)),
+            child: const Text('Choose…'),
           ),
         ],
       ),
@@ -985,7 +1239,7 @@ class _TrustBanner extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.sm),
       child: Row(
         children: <Widget>[
-          Icon(Icons.shield_outlined, color: c.warning, size: 18),
+          Icon(Icons.shield_outlined, color: c.warning, size: HdsSize.iconLg),
           const SizedBox(width: HdsSpace.md),
           const Expanded(
             child: Text(
@@ -1022,6 +1276,9 @@ class _TrustBanner extends StatelessWidget {
     );
     if (ok) {
       await controller.trust();
+      if (context.mounted && controller.conflict) {
+        await showNotebookConflict(context, controller);
+      }
     }
   }
 }
@@ -1029,8 +1286,9 @@ class _TrustBanner extends StatelessWidget {
 const Map<String, String> _typeLabels = <String, String>{'code': 'Python', 'sql': 'SQL', 'markdown': 'Text', 'raw': 'Raw'};
 
 class _CellView extends StatefulWidget {
-  const _CellView({super.key, required this.controller, required this.cell, required this.index});
+  const _CellView({super.key, required this.list, required this.controller, required this.cell, required this.index});
 
+  final _CellListState list;
   final NotebookController controller;
   final NbCell cell;
   final int index;
@@ -1053,14 +1311,22 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
   @override
   void initState() {
     super.initState();
+    widget.list._views[widget.cell.id] = this;
     widget.cell.addListener(_onCell);
     _focus.addListener(_onFocus);
   }
 
   void _onFocus() {
-    if (_focus.hasFocus && !_keep) {
+    if (!_focus.hasFocus) {
+      return;
+    }
+    if (!_keep) {
       _keep = true;
       updateKeepAlive();
+    }
+    // Reached with Tab: what is typed goes here, so this is the selected cell.
+    if (widget.controller.selectedId != widget.cell.id && widget.controller.cell(widget.cell.id) != null) {
+      widget.controller.select(widget.cell.id);
     }
   }
 
@@ -1082,6 +1348,10 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
     if (!identical(old.cell, widget.cell)) {
       old.cell.removeListener(_onCell);
       widget.cell.addListener(_onCell);
+      if (identical(old.list._views[old.cell.id], this)) {
+        old.list._views.remove(old.cell.id);
+      }
+      widget.list._views[widget.cell.id] = this;
     }
     _syncText();
   }
@@ -1089,6 +1359,9 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
   @override
   void dispose() {
     widget.cell.removeListener(_onCell);
+    if (identical(widget.list._views[widget.cell.id], this)) {
+      widget.list._views.remove(widget.cell.id);
+    }
     _text.dispose();
     _focus.dispose();
     _input.dispose();
@@ -1110,6 +1383,16 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
         : cell.queued
         ? '…'
         : cell.executionCount?.toString() ?? ' ';
+    final edited = cell.editedSinceRun;
+    final oldKernel = cell.type == 'code' && cell.executionCount != null && !cell.running && !cell.queued && !ctl.ranInThisKernel(cell);
+    Widget number = Text(
+      cell.runs ? '[$count]' : '',
+      key: ValueKey<String>('nb-count-$id'),
+      style: context.mono.copyWith(color: oldKernel || cell.executionCount == null ? c.textMuted : c.text),
+    );
+    if (oldKernel) {
+      number = Tooltip(message: 'Ran in a previous kernel; its variables are gone', child: number);
+    }
     final showEditor = cell.type != 'markdown' || selected || cell.source.isEmpty;
     final borderColor = cell.status == 'error'
         ? c.danger
@@ -1120,7 +1403,7 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
       padding: const EdgeInsets.only(bottom: HdsSpace.md),
       child: GestureDetector(
         behavior: HitTestBehavior.translucent,
-        onTap: () => ctl.select(id),
+        onTap: () => ctl.focusCell(id),
         child: Container(
           decoration: BoxDecoration(
             color: c.panel,
@@ -1135,11 +1418,7 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
                 children: <Widget>[
                   SizedBox(
                     width: 44,
-                    child: Text(
-                      cell.runs ? '[$count]' : '',
-                      key: ValueKey<String>('nb-count-$id'),
-                      style: context.mono.copyWith(color: c.textMuted),
-                    ),
+                    child: Align(alignment: Alignment.centerLeft, child: number),
                   ),
                   if (cell.runs)
                     ToolbarIconButton(
@@ -1159,13 +1438,23 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
                     ],
                     onChanged: cell.running ? null : (String? v) => ctl.setCellType(id, v!),
                   ),
-                  const Spacer(),
-                  if (cell.elapsedMs != null)
-                    Text(
-                      '${cell.elapsedMs} ms',
-                      key: ValueKey<String>('nb-elapsed-$id'),
-                      style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
+                  const SizedBox(width: HdsSpace.md),
+                  Expanded(
+                    // How the run went gives way in a narrow cell.
+                    child: LayoutBuilder(
+                      builder: (BuildContext context, BoxConstraints box) => Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: edited ? _EditedMarker(id: id, hasOutput: cell.outputs.isNotEmpty) : const SizedBox.shrink(),
+                          ),
+                          ConstrainedBox(
+                            constraints: BoxConstraints(maxWidth: box.maxWidth / 2),
+                            child: _RunFacts(cell: cell),
+                          ),
+                        ],
+                      ),
                     ),
+                  ),
                   ToolbarIconButton(
                     key: ValueKey<String>('nb-up-$id'),
                     icon: Icons.arrow_upward,
@@ -1207,7 +1496,8 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
                       isDense: true,
                       filled: true,
                       fillColor: c.canvas,
-                      border: InputBorder.none,
+                      // The cell is the frame; the field shows only its focus.
+                      enabledBorder: const OutlineInputBorder(borderSide: BorderSide.none),
                       hintText: switch (cell.type) {
                         'sql' => 'SELECT … (runs in the notebook\'s warehouse)',
                         'markdown' => 'Notes in Markdown',
@@ -1221,18 +1511,18 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
                 )
               else
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm),
+                  padding: const EdgeInsets.symmetric(horizontal: outputInset),
                   child: SimpleMarkdown(text: cell.source),
                 ),
               if (cell.outputs.isNotEmpty)
                 Padding(
                   key: ValueKey<String>('nb-output-$id'),
-                  padding: const EdgeInsets.only(left: 44, top: HdsSpace.xs),
-                  child: CellOutputs(outputs: cell.outputs),
+                  padding: const EdgeInsets.only(top: HdsSpace.xs),
+                  child: CellOutputs(outputs: cell.outputs, stale: edited),
                 ),
               if (waiting != null)
                 Padding(
-                  padding: const EdgeInsets.only(left: 44, top: HdsSpace.sm),
+                  padding: const EdgeInsets.only(left: outputInset, top: HdsSpace.sm),
                   child: Row(
                     children: <Widget>[
                       Text(waiting.prompt.isEmpty ? 'Input:' : waiting.prompt, style: context.mono),
@@ -1244,7 +1534,6 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
                           autofocus: true,
                           obscureText: waiting.password,
                           style: context.mono,
-                          decoration: const InputDecoration(isDense: true, border: OutlineInputBorder()),
                           onSubmitted: (_) => _send(),
                         ),
                       ),
@@ -1267,6 +1556,75 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
   }
 }
 
+/// How the last run went: that it was stopped, and how long it took.
+class _RunFacts extends StatelessWidget {
+  const _RunFacts({required this.cell});
+
+  final NbCell cell;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.hds;
+    Widget fact(String key, String text, Color color) => Flexible(
+      child: Padding(
+        padding: const EdgeInsets.only(left: HdsSpace.sm, right: HdsSpace.xxs),
+        child: Text(
+          text,
+          key: ValueKey<String>('$key-${cell.id}'),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: context.text.bodySmall?.copyWith(color: color),
+        ),
+      ),
+    );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        if (cell.status == 'aborted') fact('nb-aborted', 'Stopped', c.warning),
+        if (cell.elapsedMs != null && !cell.running) fact('nb-elapsed', '${cell.elapsedMs} ms', c.textMuted),
+      ],
+    );
+  }
+}
+
+/// Says that a cell is not what ran last.
+class _EditedMarker extends StatelessWidget {
+  const _EditedMarker({required this.id, required this.hasOutput});
+
+  final String id;
+  final bool hasOutput;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.hds;
+    Widget marker(String label) => Align(
+      alignment: Alignment.centerLeft,
+      child: Tooltip(
+        message: hasOutput
+            ? 'The output below is from an earlier version of this cell.'
+            : 'The last run was of an earlier version of this cell.',
+        child: Row(
+          key: ValueKey<String>('nb-edited-$id'),
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            HdsDot(color: c.warning, size: 6),
+            const SizedBox(width: HdsSpace.sm),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: context.text.bodySmall?.copyWith(color: c.warning),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    return LayoutBuilder(builder: (_, BoxConstraints box) => marker(box.maxWidth < 160 ? 'Edited' : 'Edited since last run'));
+  }
+}
+
 /// How the kernel limits read under the Python status.
 String limitsLabel(PythonStatusDto py) {
   final parts = <String>[
@@ -1276,7 +1634,7 @@ String limitsLabel(PythonStatusDto py) {
   if (parts.isEmpty) {
     return 'Kernels have no memory or processor time limit';
   }
-  return 'Kernel limits: ${parts.join(' · ')}${py.limitsEnforced ? '' : ' (not enforced on this operating system)'}';
+  return 'Kernel limits: ${parts.join(', ')}${py.limitsEnforced ? '' : ' (not enforced on this operating system)'}';
 }
 
 /// Whether kernels may reach the network, and why not (D14, ADR-0047).
@@ -1314,41 +1672,40 @@ class _LimitsDialogState extends State<_LimitsDialog> {
   void _save() => Navigator.pop(context, <String>[_memory.text, _cpu.text]);
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Kernel limits'),
-    content: SizedBox(
-      width: 460,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            'The operating system holds a kernel to these limits: memory beyond the limit cannot be allocated, and a kernel '
-            'that has used up its processor time is stopped. They apply to notebooks and to Notebook and Python script '
-            'activities, for kernels started from now on. Leave a field empty for no limit.'
-            '${widget.python.limitsEnforced ? '' : ' This operating system does not enforce them yet.'}',
-            style: TextStyle(color: context.hds.textMuted),
-          ),
-          const SizedBox(height: HdsSpace.lg),
-          TextField(
+  Widget build(BuildContext context) => HdsDialog(
+    title: 'Kernel limits',
+    width: HdsSize.dialogLg,
+    content: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Text(
+          'The operating system holds a kernel to these limits: memory beyond the limit cannot be allocated, and a kernel '
+          'that has used up its processor time is stopped. They apply to notebooks and to Notebook and Python script '
+          'activities, for kernels started from now on. Leave a field empty for no limit.'
+          '${widget.python.limitsEnforced ? '' : ' This operating system does not enforce them yet.'}',
+          style: TextStyle(color: context.hds.textMuted),
+        ),
+        const SizedBox(height: HdsSpace.xl),
+        HdsField(
+          label: 'Memory (MiB)',
+          helper: 'At least 512',
+          child: TextField(
             key: const ValueKey<String>('nb-limit-memory'),
             controller: _memory,
             autofocus: true,
-            decoration: const InputDecoration(labelText: 'Memory (MiB)', hintText: 'At least 512'),
             onSubmitted: (_) => _save(),
           ),
-          const SizedBox(height: HdsSpace.md),
-          TextField(
-            key: const ValueKey<String>('nb-limit-cpu'),
-            controller: _cpu,
-            decoration: const InputDecoration(labelText: 'Processor time (seconds)', hintText: 'At least 10'),
-            onSubmitted: (_) => _save(),
-          ),
-        ],
-      ),
+        ),
+        const SizedBox(height: HdsSpace.lg),
+        HdsField(
+          label: 'Processor time (seconds)',
+          helper: 'At least 10',
+          child: TextField(key: const ValueKey<String>('nb-limit-cpu'), controller: _cpu, onSubmitted: (_) => _save()),
+        ),
+      ],
     ),
     actions: <Widget>[
-      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+      OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
       FilledButton(key: const ValueKey<String>('nb-limit-save'), onPressed: _save, child: const Text('Save')),
     ],
   );

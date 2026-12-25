@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 
 import '../app/app_controller.dart';
@@ -10,15 +11,31 @@ import '../engine/engine.dart';
 /// The kernel of the open notebook.
 enum KernelState { none, starting, idle, busy, dead }
 
+/// How the open notebook stands against its file.
+enum SaveState {
+  saved,
+  dirty,
+  saving,
+  failed,
+
+  /// Something else changed the file: the person decides which version stays.
+  conflict,
+}
+
 /// One cell of the open notebook, as the editor holds it. It notifies when
 /// only this cell changed (typing, output of a run), so the rest of the
 /// workspace is not rebuilt for it.
 class NbCell extends ChangeNotifier {
   NbCell({required this.id, required this.type, required this.source, required this.metadataJson, this.executionCount});
 
-  factory NbCell.fromDto(NotebookCellDto d) =>
-      NbCell(id: d.id, type: d.cellType, source: d.source, metadataJson: d.metadataJson, executionCount: d.executionCount)
-        ..readOutputs(d.outputsJson);
+  factory NbCell.fromDto(NotebookCellDto d) {
+    final c = NbCell(id: d.id, type: d.cellType, source: d.source, metadataJson: d.metadataJson, executionCount: d.executionCount)
+      ..readOutputs(d.outputsJson);
+    if (c.runs) {
+      c._readRun(d.editedSinceRun);
+    }
+    return c;
+  }
 
   final String id;
 
@@ -33,13 +50,101 @@ class NbCell extends ChangeNotifier {
   bool queued = false;
   bool running = false;
 
-  /// `ok` or `error` after a run in this session.
+  /// How the last run ended: `ok`, `error` or `aborted`.
   String? status;
   int? elapsedMs;
+
+  /// The source and type that the outputs and the number come from, where
+  /// they are known.
+  String? _runSource;
+  String? _runType;
+
+  /// Whether the cell was edited after a run of an earlier session, whose
+  /// source is not known.
+  bool _editedBefore = false;
+
+  /// The kernel start the cell ran in ([NotebookController.ranInThisKernel]).
+  int? kernelRun;
 
   bool _retired = false;
 
   bool get runs => type == 'code' || type == 'sql';
+
+  /// The outputs and the number come from another version of this cell.
+  /// False when nothing tells, as after a run in Jupyter.
+  bool get editedSinceRun => runs && !running && (_runSource == null ? _editedBefore : source != _runSource || type != _runType);
+
+  /// Take over what the file says about the last run. A record that another
+  /// program's run has overtaken says nothing: Jupyter keeps the record but
+  /// gives the cell a new number.
+  void _readRun(bool? edited) {
+    final run = switch (_decodeObject(metadataJson)) {
+      {'hds': {'run': final Map<String, Object?> r}} => r,
+      _ => null,
+    };
+    final overtaken = run != null && run.containsKey('execution_count') && run['execution_count'] != executionCount;
+    if (!overtaken) {
+      if (run?['status'] case final String v) {
+        status = v;
+      }
+      if (run?['elapsed_ms'] case final int v) {
+        elapsedMs = v;
+      }
+      if (edited == false) {
+        _runSource = source;
+        _runType = type;
+      }
+      _editedBefore = edited ?? false;
+    }
+    if (status == null && _outputs.any((Map<String, Object?> o) => o['output_type'] == 'error')) {
+      status = 'error';
+    }
+  }
+
+  /// A run of [ran] ended; [status], [elapsedMs] and [executionCount] are
+  /// its. [hash] is the engine's of [ran]: kept in the metadata, it tells
+  /// after reopening whether the cell was edited since.
+  void recordRun(String ran, {String? hash}) {
+    _runSource = ran;
+    _runType = type;
+    _writeRun(<String, Object?>{'source_sha256': ?hash, 'status': ?status, 'elapsed_ms': ?elapsedMs, 'execution_count': ?executionCount});
+  }
+
+  /// Forget the last run, together with its outputs.
+  void clearRun() {
+    outputs = <Map<String, Object?>>[];
+    executionCount = null;
+    status = null;
+    elapsedMs = null;
+    kernelRun = null;
+    _runSource = null;
+    _runType = null;
+    _editedBefore = false;
+    _writeRun(null);
+  }
+
+  void _writeRun(Map<String, Object?>? run) {
+    final meta = _decodeObject(metadataJson);
+    if (meta == null) {
+      return;
+    }
+    final old = meta['hds'];
+    final hds = <String, Object?>{if (old is Map<String, Object?>) ...old};
+    if (run == null && !hds.containsKey('run')) {
+      return;
+    }
+    if (run == null) {
+      hds.remove('run');
+    } else {
+      hds['run'] = run;
+    }
+    if (hds.isEmpty) {
+      meta.remove('hds');
+    } else {
+      meta['hds'] = hds;
+    }
+    metadataJson = jsonEncode(meta);
+  }
 
   /// The outputs. Replace the list to change them; never change it in place.
   List<Map<String, Object?>> get outputs => _outputs;
@@ -106,6 +211,16 @@ List<Map<String, Object?>> decodeOutputs(String? json) => _decodeOutputs(json).$
     }
   }
   return (<Map<String, Object?>>[], false);
+}
+
+/// The JSON object in [json], or null when it holds none.
+Map<String, Object?>? _decodeObject(String json) {
+  try {
+    final v = jsonDecode(json);
+    return v is Map<String, Object?> ? v : null;
+  } on FormatException {
+    return null;
+  }
 }
 
 String _newCellId() {
@@ -180,6 +295,10 @@ class NotebookController extends ChangeNotifier {
   /// Why the last save failed; null once a save succeeded.
   String? saveError;
 
+  /// Something else changed the file. Nothing is saved until the person
+  /// chose: open it again, overwrite it, or save a copy.
+  bool conflict = false;
+
   /// The `input()` the running cell waits for.
   ({String cellId, String prompt, bool password})? pendingInput;
 
@@ -211,6 +330,22 @@ class NotebookController extends ChangeNotifier {
   bool _navigating = false;
   bool _resolving = false;
 
+  /// Set while the saved notebook is read to replace given-up edits: the
+  /// engine then takes the file as seen, so those edits must not be saved.
+  bool _discarding = false;
+
+  /// What was read for that, held back while the project may change.
+  NotebookDocDto? _reread;
+
+  /// The cell whose editor is to get the keyboard focus.
+  String? _focusId;
+
+  /// Counts the kernel starts, to tell in which one a cell ran.
+  int _kernelRun = 0;
+
+  /// The warehouse of the SQL cell that runs now.
+  String? _sqlWarehouse;
+
   /// Everything is saved and the project is about to change: paths would
   /// soon mean files of another project, so nothing is edited or saved.
   bool _locked = false;
@@ -232,6 +367,16 @@ class NotebookController extends ChangeNotifier {
   /// Whether editing is held because the project is being changed.
   bool get locked => _locked;
 
+  SaveState get saveState => saving
+      ? SaveState.saving
+      : conflict
+      ? SaveState.conflict
+      : saveError != null
+      ? SaveState.failed
+      : dirty
+      ? SaveState.dirty
+      : SaveState.saved;
+
   /// Why the open notebook is not saved, when that needs the person.
   String? get saveProblem => path == null ? null : saveError ?? (_ask == null ? null : 'the save has not finished yet');
 
@@ -244,6 +389,26 @@ class NotebookController extends ChangeNotifier {
 
   /// Whether the choices after a failed save can be used now.
   bool get canResolve => !_resolving && !(saving && _ask == null);
+
+  /// The cell whose editor waits for the focus, for the view of the cells.
+  String? get focusRequest => _focusId;
+
+  /// The view gave the focus, or cannot.
+  void focusDone() => _focusId = null;
+
+  /// Whether the variables of [c]'s last run are still in the kernel.
+  bool ranInThisKernel(NbCell c) =>
+      c.kernelRun == _kernelRun && kernel != null && kernelState != KernelState.dead && kernelState != KernelState.starting;
+
+  NbCell? get _runningCell => cells.where((NbCell c) => c.running).firstOrNull;
+
+  /// The running cell is SQL, which the warehouse stops, not the kernel.
+  bool get runningSql => _runningCell?.type == 'sql';
+
+  /// Python cells cannot be interrupted on Windows (HDS-041).
+  bool get interruptUnsupported => !runningSql && defaultTargetPlatform == TargetPlatform.windows;
+
+  bool get canInterrupt => _draining && (runningSql ? _sqlWarehouse != null : kernel != null && !interruptUnsupported);
 
   NbCell? cell(String id) => cells.where((NbCell c) => c.id == id).firstOrNull;
 
@@ -269,6 +434,10 @@ class NotebookController extends ChangeNotifier {
     } else if (_locked && !app.busy) {
       // The project was not changed after all.
       _locked = false;
+      if (_reread case final d?) {
+        // The edits were given up, and the engine takes the file as seen.
+        _replaceWith(d);
+      }
       if (_setAside) {
         _setAside = false;
         dirty = true;
@@ -480,6 +649,10 @@ class NotebookController extends ChangeNotifier {
     saving = false;
     _save = null;
     saveError = null;
+    conflict = false;
+    _reread = null;
+    _focusId = null;
+    _sqlWarehouse = null;
     pendingInput = null;
     runOutputs = <String, Object?>{};
     _locked = false;
@@ -491,6 +664,23 @@ class NotebookController extends ChangeNotifier {
   void _clear() {
     _reset();
     _notify();
+  }
+
+  /// Show [d] in place of the open notebook, whose edits were given up. The
+  /// kernel goes on, unless a cell was running.
+  void _replaceWith(NotebookDocDto d) {
+    final before = <String, NbCell>{for (final c in cells) c.id: c};
+    final wasRunning = _draining;
+    _load(d);
+    for (final c in cells) {
+      final old = before[c.id];
+      if (old != null && old.executionCount == c.executionCount) {
+        c.kernelRun = old.kernelRun;
+      }
+    }
+    if (wasRunning) {
+      unawaited(_stopKernel());
+    }
   }
 
   /// Save the open notebook, close it, then do [next]. When it cannot be
@@ -620,7 +810,7 @@ class NotebookController extends ChangeNotifier {
       if (!dirty) {
         return true;
       }
-      if (_locked) {
+      if (_locked || _discarding) {
         return false;
       }
       if (!await _startSave()) {
@@ -630,9 +820,9 @@ class NotebookController extends ChangeNotifier {
     return true;
   }
 
-  Future<bool> _startSave() {
+  Future<bool> _startSave({bool overwrite = false}) {
     late final Future<bool> f;
-    f = _write().whenComplete(() {
+    f = _write(overwrite: overwrite).whenComplete(() {
       if (identical(_save, f)) {
         _save = null;
       }
@@ -640,7 +830,7 @@ class NotebookController extends ChangeNotifier {
     return _save = f;
   }
 
-  Future<bool> _write() async {
+  Future<bool> _write({required bool overwrite}) async {
     _saveTimer?.cancel();
     final s = _session;
     final project = _projectPath;
@@ -649,9 +839,11 @@ class NotebookController extends ChangeNotifier {
     saving = true;
     _notify();
     var ok = false;
+    var clash = false;
     try {
-      final saved = await engine.notebookSave(doc);
+      final saved = await engine.notebookSave(doc, overwrite: overwrite);
       if (saved.conflict) {
+        clash = true;
         throw Exception(_changedOnDisk);
       }
       ok = true;
@@ -659,6 +851,7 @@ class NotebookController extends ChangeNotifier {
         trusted = saved.trusted;
         fingerprint = saved.fingerprint;
         saveError = null;
+        conflict = false;
       }
       if (project == _projectPath) {
         // Keep the list's cell count current without rereading every file.
@@ -678,11 +871,13 @@ class NotebookController extends ChangeNotifier {
           app.notify('The notebook could not be saved: $why', isError: true);
         }
         saveError = why;
+        // An overwrite that failed leaves the same question open.
+        conflict = clash || overwrite;
       }
     }
     if (s == _session) {
       saving = false;
-      if (dirty && !(_saveTimer?.isActive ?? false)) {
+      if (dirty && !conflict && !(_saveTimer?.isActive ?? false)) {
         _scheduleSave(ok ? autosaveDelay : retryDelay);
       }
       if (ok && !dirty) {
@@ -702,10 +897,10 @@ class NotebookController extends ChangeNotifier {
   }
 
   void _autosave() {
-    if (path == null || !dirty || _locked) {
+    if (path == null || !dirty || _locked || conflict) {
       return;
     }
-    if (_save != null) {
+    if (_save != null || _resolving) {
       _scheduleSave();
       return;
     }
@@ -825,20 +1020,43 @@ class NotebookController extends ChangeNotifier {
       return;
     }
     _resolving = true;
+    _discarding = true;
     final s = _session;
     try {
       final d = await _run<NotebookDocDto>('Reading the saved notebook…', () => engine.notebookOpen(p));
-      if (_disposed || _locked || s != _session) {
+      if (_disposed || s != _session) {
         return;
       }
       if (d == null) {
         _scheduleSave(retryDelay);
+      } else if (_locked) {
+        _reread = d;
+      } else {
+        _replaceWith(d);
+      }
+    } finally {
+      _resolving = false;
+      _discarding = false;
+      _notify();
+    }
+  }
+
+  /// Save over what something else wrote; the engine first copies that
+  /// version to `notebooks/.history`. Whatever waited to leave then goes on.
+  Future<void> overwriteFile() async {
+    if (path == null || !conflict || !canResolve || _locked) {
+      return;
+    }
+    _resolving = true;
+    _notify();
+    final s = _session;
+    try {
+      await _save;
+      if (_disposed || s != _session || _locked || !conflict) {
         return;
       }
-      final wasRunning = _draining;
-      _load(d);
-      if (wasRunning) {
-        await _stopKernel();
+      if (await _startSave(overwrite: true) && s == _session && _ask != null) {
+        _answer(_Leave.retry);
       }
     } finally {
       _resolving = false;
@@ -849,6 +1067,11 @@ class NotebookController extends ChangeNotifier {
   void _leaveWithoutSaving() {
     _setAside = true;
     dirty = false;
+    if (conflict) {
+      // Found again by the next save, if the project stays open after all.
+      conflict = false;
+      saveError = null;
+    }
     _answer(_Leave.resolved);
   }
 
@@ -870,6 +1093,7 @@ class NotebookController extends ChangeNotifier {
       int written;
       do {
         if (_disposed || s != _session) {
+          _copyLeft(made.path);
           return;
         }
         written = _revision;
@@ -890,6 +1114,7 @@ class NotebookController extends ChangeNotifier {
         from = saved.fingerprint;
       } while (written != _revision);
       if (_disposed || s != _session) {
+        _copyLeft(made.path);
         return;
       }
       // The engine keeps attached images in the file only; the editor has none to copy.
@@ -910,6 +1135,7 @@ class NotebookController extends ChangeNotifier {
         fingerprint = saved.fingerprint;
         dirty = false;
         saveError = null;
+        conflict = false;
         await _stopKernel();
       }
       await _refreshList();
@@ -926,6 +1152,16 @@ class NotebookController extends ChangeNotifier {
     } finally {
       _resolving = false;
       _notify();
+    }
+  }
+
+  /// The notebook was saved after all, and left, while its copy was written.
+  void _copyLeft(String copy) {
+    if (!_disposed) {
+      app.notify('The notebook itself could be saved after all. A copy, "$copy", may also be in the project.');
+      if (hasProject) {
+        unawaited(_refreshList());
+      }
     }
   }
 
@@ -954,7 +1190,21 @@ class NotebookController extends ChangeNotifier {
       return;
     }
     final s = _session;
-    final ok = await _runOk('Trusting…', () => engine.notebookTrust(_doc()), done: 'This notebook may now run');
+    var changed = false;
+    final ok = await _runOk('Trusting…', () async {
+      try {
+        await engine.notebookTrust(_doc());
+      } catch (e) {
+        // The engine's words; it has no other sign for this.
+        changed = describeError(e).contains('changed on disk');
+        rethrow;
+      }
+    }, done: 'This notebook may now run');
+    if (changed && s == _session) {
+      // Offers to open it again, which is what has to happen.
+      conflict = true;
+      _notify();
+    }
     // The engine trusted the file because its code is the one shown, so the
     // fingerprint stays. The file is not read again: outputs or text that
     // something else wrote would then count as seen, and a save would
@@ -970,6 +1220,14 @@ class NotebookController extends ChangeNotifier {
   void select(String id) {
     selectedId = id;
     _notify();
+  }
+
+  /// Select a cell and put the keyboard focus in its editor.
+  void focusCell(String id) {
+    if (!_locked && cell(id) != null) {
+      _focusId = id;
+      select(id);
+    }
   }
 
   void setSource(String id, String text) {
@@ -1027,18 +1285,14 @@ class NotebookController extends ChangeNotifier {
     }
     c.type = type;
     if (!c.runs) {
-      c.outputs = <Map<String, Object?>>[];
-      c.executionCount = null;
+      c.clearRun();
     }
     _edited();
   }
 
   void clearOutputs() {
     for (final c in cells) {
-      c.outputs = <Map<String, Object?>>[];
-      c.executionCount = null;
-      c.status = null;
-      c.elapsedMs = null;
+      c.clearRun();
     }
     _edited();
   }
@@ -1140,6 +1394,7 @@ class NotebookController extends ChangeNotifier {
         return false;
       }
       kernel = k;
+      _kernelRun++;
       kernelState = KernelState.idle;
       _notify();
       return true;
@@ -1163,17 +1418,21 @@ class NotebookController extends ChangeNotifier {
       if (c.runs) c.id,
   ]);
 
-  /// Run the selected cell and select the next one.
+  /// Run the selected cell, if it runs, and go on writing in the next one;
+  /// after the last cell that is a new Python cell, as in Jupyter.
   Future<void> runSelectedAndAdvance() async {
     final id = selectedId;
-    if (id == null) {
+    final c = id == null ? null : cell(id);
+    if (c == null || _locked) {
       return;
     }
-    final i = cells.indexWhere((NbCell c) => c.id == id);
-    if (i + 1 < cells.length) {
-      selectedId = cells[i + 1].id;
+    if (!c.runs || trusted) {
+      final next = cells.indexOf(c) + 1;
+      focusCell(next < cells.length ? cells[next].id : addCell('code', after: c.id));
     }
-    await runCell(id);
+    if (c.runs) {
+      await runCell(c.id);
+    }
   }
 
   Future<void> _enqueue(List<String> ids) async {
@@ -1235,29 +1494,40 @@ class NotebookController extends ChangeNotifier {
     if (gone() || _locked || !trusted) {
       return false;
     }
+    final before = c.status;
     c.running = true;
     c.status = null;
     _notify();
     try {
       if (c.type == 'sql') {
-        final r = await engine.notebookRunSql(path!, warehouse, c.source);
+        final ran = c.source;
+        _sqlWarehouse = warehouse;
+        final r = await engine.notebookRunSql(path!, warehouse, ran);
         if (gone()) {
           return false;
         }
         c.readOutputs(r.outputsJson);
+        c.executionCount = null;
+        c.kernelRun = null;
         c.status = r.ok ? 'ok' : 'error';
         c.elapsedMs = r.elapsedMs;
+        c.recordRun(ran, hash: _sqlHash(c.outputs));
         return r.ok;
       }
       if (!await _ensureKernel() || gone()) {
+        if (!gone()) {
+          c.status = before;
+        }
         return false;
       }
       final k = kernel!;
+      final kernelRun = _kernelRun;
+      final ran = c.source;
       kernelState = KernelState.busy;
-      c.outputs = <Map<String, Object?>>[];
+      c.clearRun();
       _notify();
       var ok = false;
-      await for (final ev in engine.kernelExecute(k.id, c.source, warehouse: warehouse, paramsJson: parametersJson)) {
+      await for (final ev in engine.kernelExecute(k.id, ran, warehouse: warehouse, paramsJson: parametersJson)) {
         if (gone()) {
           return false;
         }
@@ -1271,9 +1541,11 @@ class NotebookController extends ChangeNotifier {
           case 'done':
             pendingInput = null;
             c.readOutputs(ev.outputsJson);
-            c.executionCount = ev.executionCount ?? c.executionCount;
+            c.executionCount = ev.executionCount;
             c.elapsedMs = ev.elapsedMs;
             c.status = ev.status;
+            c.kernelRun = kernelRun;
+            c.recordRun(ran, hash: ev.sourceHash);
             ok = ev.status == 'ok';
             try {
               final o = jsonDecode(ev.runOutputsJson ?? '{}');
@@ -1301,7 +1573,8 @@ class NotebookController extends ChangeNotifier {
       if (gone()) {
         return false;
       }
-      c.status = 'error';
+      // A SQL cell that was refused did not run: its last result stands.
+      c.status = c.type == 'sql' ? before : 'error';
       app.notify(describeError(e), isError: true);
       return false;
     } finally {
@@ -1312,6 +1585,12 @@ class NotebookController extends ChangeNotifier {
       _notify();
     }
   }
+
+  /// The hash the engine leaves in a SQL result; an error has none.
+  static String? _sqlHash(List<Map<String, Object?>> outputs) => switch (outputs.firstOrNull) {
+    {'metadata': {'hds': {'source_sha256': final String h}}} => h,
+    _ => null,
+  };
 
   Future<void> replyInput(String value) async {
     final k = kernel;
@@ -1327,10 +1606,23 @@ class NotebookController extends ChangeNotifier {
     }
   }
 
+  /// Stop the running cell and drop the queued ones.
   Future<void> interrupt() async {
     final k = kernel;
     _clearQueue();
-    if (k == null) {
+    if (runningSql) {
+      final w = _sqlWarehouse;
+      _notify();
+      if (w != null) {
+        try {
+          await engine.notebookCancelSql(w);
+        } catch (e) {
+          app.notify(describeError(e), isError: true);
+        }
+      }
+      return;
+    }
+    if (k == null || interruptUnsupported) {
       _notify();
       return;
     }
@@ -1355,6 +1647,7 @@ class NotebookController extends ChangeNotifier {
     _notify();
     try {
       kernel = await engine.kernelRestart(k.id);
+      _kernelRun++;
       kernelState = KernelState.idle;
       app.notify('Kernel restarted');
     } catch (e) {

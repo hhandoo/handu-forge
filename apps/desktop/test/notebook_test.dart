@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:design_system/design_system.dart';
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/app.dart';
@@ -121,6 +122,83 @@ ValueKey<String> key(String k) => ValueKey<String>(k);
 
 bool noticed(AppScope scope, String part) => scope.app.notifications.records.any((r) => r.notice.message.contains(part));
 
+/// Something outside the app writes notebook "analysis": other code when
+/// [source] is given, else only another output.
+void writeOutside(FakeEngine engine, {String? source}) {
+  final d = engine.notebookFiles['notebooks/analysis.ipynb']!;
+  final first = d.cells.first;
+  final cells = <NotebookCellDto>[
+    NotebookCellDto(
+      id: first.id,
+      cellType: first.cellType,
+      source: source ?? first.source,
+      outputsJson: '[{"output_type":"stream","name":"stdout","text":"from Jupyter"}]',
+      metadataJson: first.metadataJson,
+    ),
+  ];
+  engine.notebookFiles[d.path] = NotebookDocDto(
+    path: d.path,
+    cells: cells,
+    metadataJson: d.metadataJson,
+    trusted: source == null && d.trusted,
+    fingerprint: FakeEngine.notebookFingerprint(cells, d.warehouse, d.environment),
+  );
+}
+
+/// An engine whose SQL cells wait for [cellGate]; stopping them ends the wait.
+class SqlEngine extends FakeEngine {
+  Completer<void>? cellGate;
+  bool _stopped = false;
+
+  /// Why SQL cells are refused before they run, as without a warehouse.
+  String? refusal;
+
+  @override
+  Future<SqlCellResultDto> notebookRunSql(String notebook, String? warehouse, String sql) async {
+    if (refusal != null) {
+      throw Exception(refusal);
+    }
+    final r = await super.notebookRunSql(notebook, warehouse, sql);
+    await cellGate?.future;
+    if (_stopped) {
+      return const SqlCellResultDto(
+        outputsJson: '[{"output_type":"error","ename":"SQL error","evalue":"the query was canceled","traceback":[]}]',
+        ok: false,
+        elapsedMs: 7,
+      );
+    }
+    // The real engine leaves the hash of the statement in its result.
+    final outputs = jsonDecode(r.outputsJson) as List<Object?>;
+    (outputs.first! as Map<String, Object?>)['metadata'] = <String, Object?>{
+      'hds': <String, Object?>{'source_sha256': FakeEngine.sourceHash(sql)},
+    };
+    return SqlCellResultDto(outputsJson: jsonEncode(outputs), ok: r.ok, elapsedMs: r.elapsedMs);
+  }
+
+  @override
+  Future<void> notebookCancelSql(String warehouse) async {
+    await super.notebookCancelSql(warehouse);
+    _stopped = true;
+    cellGate?.complete();
+  }
+}
+
+Future<void> press(WidgetTester tester, LogicalKeyboardKey k, {LogicalKeyboardKey? hold}) async {
+  if (hold != null) {
+    await tester.sendKeyDownEvent(hold);
+  }
+  await tester.sendKeyEvent(k);
+  if (hold != null) {
+    await tester.sendKeyUpEvent(hold);
+  }
+  await settle(tester);
+}
+
+bool editing(WidgetTester tester, String id) =>
+    tester.widget<TextField>(find.byKey(key('nb-editor-$id'), skipOffstage: false)).focusNode!.hasPrimaryFocus;
+
+String saveWord(WidgetTester tester) => tester.widget<Text>(find.byKey(key('nb-save-state'))).data!;
+
 NotebookCellDto code(String id, String source, {String type = 'code'}) => NotebookCellDto(
   id: id,
   cellType: type,
@@ -187,7 +265,7 @@ void main() {
 
     await tester.enterText(find.byKey(key('nb-editor-first-cell')), 'print("hello")');
     await tester.pump();
-    expect(tester.widget<Text>(find.byKey(key('nb-save-state'))).data, 'Unsaved');
+    expect(tester.widget<Text>(find.byKey(key('nb-save-state'))).data, 'Unsaved changes');
     await tester.tap(find.byKey(key('nb-run-first-cell')));
     await settle(tester);
     expect(find.text('hello'), findsOneWidget);
@@ -195,7 +273,7 @@ void main() {
     expect(badge(tester, 'nb-kernel-state'), 'Idle');
     expect(engine.calls.where((String c) => c.startsWith('kernelStart')), hasLength(1));
 
-    // Shift+Enter in the editor runs the cell and adds focus to the next one.
+    // Shift+Enter in the editor of the last cell runs it and adds the next one.
     scope.notebooks.addCell('code');
     await settle(tester);
     final second = scope.notebooks.cells[1].id;
@@ -210,7 +288,7 @@ void main() {
 
     // The run was saved with its outputs; one kernel served both cells.
     final saved = engine.notebookFiles['notebooks/first.ipynb']!;
-    expect(saved.cells.map((NotebookCellDto c) => c.executionCount), <int?>[1, 2]);
+    expect(saved.cells.map((NotebookCellDto c) => c.executionCount), <int?>[1, 2, null]);
     expect(jsonDecode(saved.cells.first.outputsJson), isNotEmpty);
     expect(tester.widget<Text>(find.byKey(key('nb-save-state'))).data, 'Saved');
     expect(engine.calls.where((String c) => c.startsWith('kernelStart')), hasLength(1));
@@ -492,7 +570,7 @@ void main() {
 
     await tester.tap(find.byKey(key('nb-python-choose')));
     await settle(tester);
-    await tester.tap(find.text('Clear Choice'));
+    await tester.tap(find.text('Clear choice'));
     await settle(tester);
     expect(find.text('Not ready'), findsOneWidget);
     expect(find.textContaining('No Python is set up'), findsOneWidget);
@@ -548,13 +626,13 @@ void main() {
 
     await setLimits('2048', '600');
     expect(engine.calls, contains('pythonSetLimits:2048:600'));
-    expect(find.text('Kernel limits: memory 2048 MiB · processor time 600 s'), findsOneWidget);
+    expect(find.text('Kernel limits: memory 2048 MiB, processor time 600 s'), findsOneWidget);
 
     await setLimits('lots', '');
     expect(noticed(scope, 'Limits need whole numbers'), isTrue);
     await setLimits('100', '');
     expect(noticed(scope, 'between 512 MiB and 4 TiB'), isTrue);
-    expect(find.text('Kernel limits: memory 2048 MiB · processor time 600 s'), findsOneWidget);
+    expect(find.text('Kernel limits: memory 2048 MiB, processor time 600 s'), findsOneWidget);
 
     await setLimits('', '');
     expect(engine.calls, contains('pythonSetLimits:null:null'));
@@ -577,7 +655,7 @@ void main() {
     // Packages: a wheel, then a requirements file with a folder of wheels.
     await tester.tap(find.byKey(key('nb-env-packages-etl')));
     await settle(tester);
-    expect(find.text('7.4.0 · from the base Python'), findsOneWidget);
+    expect(find.text('7.4.0, from the base Python'), findsOneWidget);
     expect(find.byKey(key('nb-pkg-remove-pip')), findsNothing);
     dialogs.opens.add('/wheels/polars-1.20.0-py3-none-any.whl');
     await tester.tap(find.byKey(key('nb-pkg-wheel')));
@@ -1308,5 +1386,456 @@ void main() {
     expect(tester.widget<TextField>(find.byKey(key('nb-input-field'))).controller!.text, 'Ad');
     await tapKey(tester, 'nb-input-send');
     expect(find.text('got Ad'), findsOneWidget);
+  });
+
+  // ---- a file that something else changed (HDS-153) -------------------------------------
+
+  testWidgets('an outside change is asked about: overwriting keeps their version in the history', (WidgetTester tester) async {
+    final engine = twoNotebooks();
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    writeOutside(engine, source: 'theirs');
+    await tester.enterText(find.byKey(key('nb-editor-a')), 'mine');
+    await settle(tester);
+    expect(nb.saveState, SaveState.conflict);
+    expect(saveWord(tester), 'Changed on disk');
+    expect(find.byKey(key('nb-conflict')), findsNothing, reason: 'no dialog over what is being typed');
+    final tries = engine.savedIn.length;
+    await tester.enterText(find.byKey(key('nb-editor-a')), 'mine too');
+    await tester.pump(NotebookController.retryDelay * 2);
+    expect(engine.savedIn, hasLength(tries), reason: 'saving waits for the decision');
+    expect(engine.sourceOf('analysis'), 'theirs');
+
+    // Closing the dialog decides nothing.
+    await tapKey(tester, 'nb-conflict-choose');
+    expect(find.byKey(key('nb-conflict')), findsOneWidget);
+    await tapKey(tester, 'nb-conflict-later');
+    expect(find.byKey(key('nb-conflict')), findsNothing);
+    expect(nb.conflict, isTrue);
+    expect(nb.cells.single.source, 'mine too');
+
+    await tapKey(tester, 'nb-conflict-choose');
+    await tapKey(tester, 'nb-conflict-overwrite');
+    expect(find.byKey(key('nb-conflict')), findsNothing);
+    expect(find.byKey(key('nb-conflict-banner')), findsNothing);
+    expect(engine.sourceOf('analysis'), 'mine too');
+    expect(engine.notebookHistory.single.cells.single.source, 'theirs');
+    expect(saveWord(tester), 'Saved');
+    expect(nb.trusted, isFalse, reason: 'their code replaced the trusted file');
+
+    // Saving goes on as usual.
+    await tester.enterText(find.byKey(key('nb-editor-a')), 'mine again');
+    await settle(tester);
+    expect(engine.sourceOf('analysis'), 'mine again');
+    expect(engine.notebookHistory, hasLength(1));
+  });
+
+  testWidgets('an outside change is opened again, giving up the edits', (WidgetTester tester) async {
+    final engine = twoNotebooks();
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    writeOutside(engine);
+    await tester.enterText(find.byKey(key('nb-editor-a')), 'mine');
+    await settle(tester);
+    await tapKey(tester, 'nb-conflict-choose');
+    await tapKey(tester, 'nb-conflict-reopen');
+    expect(find.byKey(key('nb-conflict')), findsNothing);
+    expect(scope.notebooks.conflict, isFalse);
+    expect(scope.notebooks.dirty, isFalse);
+    expect(scope.notebooks.cells.single.source, 'saved');
+    expect(find.text('from Jupyter'), findsOneWidget);
+    expect(engine.notebookHistory, isEmpty);
+  });
+
+  testWidgets('leaving a notebook that changed on disk asks at once, and a copy keeps both', (WidgetTester tester) async {
+    final engine = twoNotebooks();
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    writeOutside(engine, source: 'theirs');
+    nb.setSource('a', 'mine');
+    await tapKey(tester, 'nb-item-other');
+    expect(find.byKey(key('nb-conflict')), findsOneWidget);
+    await press(tester, LogicalKeyboardKey.escape);
+    expect(nb.leaving, isFalse, reason: 'closing the dialog stays in the notebook');
+    expect(nb.path, 'notebooks/analysis.ipynb');
+    expect(nb.dirty, isTrue);
+
+    await tapKey(tester, 'nb-item-other');
+    await tapKey(tester, 'nb-conflict-copy');
+    expect(find.byKey(key('nb-conflict')), findsNothing);
+    expect(engine.sourceOf('analysis'), 'theirs');
+    expect(engine.sourceOf('analysis copy'), 'mine');
+    expect(nb.path, 'notebooks/other.ipynb');
+  });
+
+  testWidgets('a project change waits for the decision, and overwriting lets it go on', (WidgetTester tester) async {
+    final engine = twoNotebooks();
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    writeOutside(engine, source: 'theirs');
+    scope.notebooks.setSource('a', 'mine');
+    scope.app.setWorkspace(Workspace.settings);
+    var closed = false;
+    // A progress bar turns while the project waits, so nothing settles.
+    Future<void> frames() async {
+      for (var i = 0; i < 3; i++) {
+        await tester.pump(const Duration(seconds: 1));
+      }
+    }
+
+    unawaited(scope.app.closeProject().then((_) => closed = true));
+    await frames();
+    expect(find.byKey(key('nb-conflict')), findsOneWidget);
+    await tester.tap(find.byKey(key('nb-conflict-later')));
+    await frames();
+    expect(find.byKey(key('nb-conflict')), findsNothing);
+    expect(closed, isFalse);
+    expect(scope.notebooks.leaving, isTrue);
+    await tester.tap(find.byKey(key('nb-conflict-choose')));
+    await frames();
+    await tester.tap(find.byKey(key('nb-conflict-overwrite')));
+    await settle(tester);
+    expect(closed, isTrue);
+    expect(engine.sourceOf('analysis'), 'mine');
+    expect(engine.notebookHistory.single.cells.single.source, 'theirs');
+  });
+
+  testWidgets('an overwrite that fails keeps the question open', (WidgetTester tester) async {
+    final engine = twoNotebooks();
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    writeOutside(engine, source: 'theirs');
+    scope.notebooks.setSource('a', 'mine');
+    await settle(tester);
+    engine.saveFailure = 'the disk is full';
+    await tapKey(tester, 'nb-conflict-choose');
+    await tapKey(tester, 'nb-conflict-overwrite');
+    expect(find.byKey(key('nb-conflict')), findsOneWidget);
+    expect(noticed(scope, 'the disk is full'), isTrue);
+    engine.saveFailure = null;
+    await tapKey(tester, 'nb-conflict-overwrite');
+    expect(find.byKey(key('nb-conflict')), findsNothing);
+    expect(engine.sourceOf('analysis'), 'mine');
+  });
+
+  testWidgets('Trust on code that changed on disk offers to open it again', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('a', 'print("seen")')], trusted: false);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    writeOutside(engine, source: 'print("not seen")');
+    await tapKey(tester, 'nb-trust');
+    await tester.tap(find.widgetWithText(FilledButton, 'Trust'));
+    await settle(tester);
+    expect(scope.notebooks.trusted, isFalse);
+    expect(find.byKey(key('nb-conflict')), findsOneWidget);
+    expect(find.byKey(key('nb-conflict-overwrite')), findsNothing, reason: 'there is nothing of ours to save');
+    await tapKey(tester, 'nb-conflict-reopen');
+    expect(scope.notebooks.cells.single.source, 'print("not seen")');
+    expect(find.byKey(key('nb-trust-banner')), findsOneWidget);
+  });
+
+  testWidgets('giving up edits stays final when a project change is called off meanwhile', (WidgetTester tester) async {
+    final engine = twoNotebooks();
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    writeOutside(engine);
+    nb.setSource('a', 'mine');
+    await settle(tester);
+    final read = engine.openGate = Completer<void>();
+    unawaited(nb.discardChanges());
+    await tester.pump();
+    final gate = Completer<void>();
+    scope.app.addBeforeProjectChange(() => gate.future);
+    final opening = scope.app.openProject('/nowhere/missing.hdw');
+    await tester.pump(const Duration(seconds: 1));
+    read.complete();
+    await tester.pump();
+    gate.complete();
+    expect(await opening, isFalse);
+    await settle(tester);
+    expect(nb.locked, isFalse);
+    expect(nb.cells.single.source, 'saved');
+    expect(engine.notebookFiles['notebooks/analysis.ipynb']!.cells.single.outputsJson, contains('from Jupyter'));
+  });
+
+  // ---- edited since the last run --------------------------------------------------------
+
+  testWidgets('a cell edited after its run says so, until the edit is undone or it runs again', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('a', "print('test')")]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final marker = find.byKey(key('nb-edited-a'));
+    final editor = find.byKey(key('nb-editor-a'));
+    await tester.enterText(editor, "print('test');");
+    await settle(tester);
+    expect(marker, findsNothing, reason: 'it never ran');
+    await tester.enterText(editor, "print('test')");
+    await tapKey(tester, 'nb-run-a');
+    expect(marker, findsNothing);
+
+    await tester.enterText(editor, "print('test')\nsadfasDf");
+    await tester.pump();
+    expect(marker, findsOneWidget);
+    expect(find.text('Edited since last run'), findsOneWidget);
+    expect(tester.widget<CellOutputs>(find.byType(CellOutputs)).stale, isTrue);
+    await tester.enterText(editor, "print('test')");
+    await tester.pump();
+    expect(marker, findsNothing);
+    expect(tester.widget<CellOutputs>(find.byType(CellOutputs)).stale, isFalse);
+
+    // Restarting the kernel changes nothing about it, but the count is of an old kernel.
+    await tester.enterText(editor, 'changed');
+    await scope.notebooks.restart();
+    await settle(tester);
+    expect(marker, findsOneWidget);
+    expect(find.byTooltip('Ran in a previous kernel; its variables are gone'), findsOneWidget);
+    await tapKey(tester, 'nb-run-a');
+    expect(marker, findsNothing);
+    expect(find.byTooltip('Ran in a previous kernel; its variables are gone'), findsNothing);
+
+    // Clearing the outputs leaves nothing to be out of date.
+    await tester.enterText(editor, 'changed again');
+    await tapKey(tester, 'nb-clear');
+    expect(marker, findsNothing);
+    expect(engine.notebookFiles['notebooks/analysis.ipynb']!.cells.single.metadataJson, '{}');
+  });
+
+  testWidgets('an edit made while the cell runs counts, and the state survives reopening', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('a', 'print("one")'), code('b', 'raise ValueError("bad value")')]);
+    engine.addNotebook('other', <NotebookCellDto>[code('o', '1')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    engine.kernelGate = Completer<void>();
+    await tapKey(tester, 'nb-run-a');
+    await tester.enterText(find.byKey(key('nb-editor-a')), 'print("two")');
+    await tester.pump();
+    expect(find.byKey(key('nb-edited-a')), findsNothing, reason: 'not while it runs');
+    engine.kernelGate!.complete();
+    await settle(tester);
+    expect(find.byKey(key('nb-edited-a')), findsOneWidget);
+    await tapKey(tester, 'nb-run-b');
+
+    await nb.open('notebooks/other.ipynb');
+    await nb.open('notebooks/analysis.ipynb');
+    await settle(tester);
+    expect(nb.cell('a')!.editedSinceRun, isTrue);
+    expect(find.byKey(key('nb-edited-a')), findsOneWidget);
+    expect(find.byKey(key('nb-edited-b')), findsNothing);
+    expect(nb.cell('b')!.status, 'error', reason: 'a failed cell looks failed after reopening');
+    expect(find.byKey(key('nb-elapsed-b')), findsOneWidget);
+    expect(nb.dirty, isFalse);
+    // The source that ran is not known any more, only that this is another.
+    await tapKey(tester, 'nb-run-a');
+    expect(find.byKey(key('nb-edited-a')), findsNothing);
+  });
+
+  test('a run in another program leaves nothing to say about an older run', () {
+    NbCell read(int count) => NbCell.fromDto(
+      NotebookCellDto(
+        id: 'a',
+        cellType: 'code',
+        source: 'x',
+        executionCount: count,
+        outputsJson: '[]',
+        metadataJson: '{"hds":{"run":{"source_sha256":"h","status":"error","elapsed_ms":3,"execution_count":2}}}',
+        editedSinceRun: true,
+      ),
+    );
+    expect(read(2).editedSinceRun, isTrue);
+    expect(read(2).status, 'error');
+    expect(read(7).editedSinceRun, isFalse);
+    expect(read(7).status, isNull);
+    expect(read(7).elapsedMs, isNull);
+  });
+
+  // ---- running --------------------------------------------------------------------------
+
+  testWidgets('Shift+Enter goes on writing in the next cell, and Tab selects the cell it reaches', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('a', '1'), code('m', '# Title', type: 'markdown'), code('b', '2')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    await tester.tap(find.byKey(key('nb-editor-a')));
+    await settle(tester);
+    await press(tester, LogicalKeyboardKey.enter, hold: LogicalKeyboardKey.shift);
+    expect(countOf(tester, 'a'), '[1]');
+    expect(nb.selectedId, 'm');
+    expect(editing(tester, 'm'), isTrue);
+    await press(tester, LogicalKeyboardKey.enter, hold: LogicalKeyboardKey.shift);
+    expect(find.byKey(key('nb-editor-m')), findsNothing, reason: 'the note is shown again');
+    expect(editing(tester, 'b'), isTrue);
+    expect(nb.cells, hasLength(3));
+    await press(tester, LogicalKeyboardKey.enter, hold: LogicalKeyboardKey.shift);
+    expect(nb.cells, hasLength(4));
+    expect(nb.cells.last.type, 'code');
+    expect(editing(tester, nb.cells.last.id), isTrue);
+
+    // The focus arrives by keyboard: the cell looks selected.
+    tester.widget<TextField>(find.byKey(key('nb-editor-a'))).focusNode!.requestFocus();
+    await settle(tester);
+    expect(nb.selectedId, 'a');
+    // Ctrl+Enter runs and stays.
+    await press(tester, LogicalKeyboardKey.enter, hold: LogicalKeyboardKey.control);
+    expect(editing(tester, 'a'), isTrue);
+    expect(countOf(tester, 'a'), '[3]');
+  });
+
+  testWidgets('the next cell gets the focus also when a long output pushed it out of sight', (WidgetTester tester) async {
+    final long = List<String>.generate(300, (int i) => 'line $i').join('\n');
+    final engine = withNotebook(<NotebookCellDto>[
+      NotebookCellDto(
+        id: 'a',
+        cellType: 'code',
+        source: 'x = 1',
+        outputsJson: jsonEncode(<Object?>[
+          <String, Object?>{'output_type': 'stream', 'name': 'stdout', 'text': long},
+        ]),
+        metadataJson: '{}',
+      ),
+      code('b', '2'),
+    ], trusted: true);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    expect(find.byKey(key('nb-editor-b'), skipOffstage: false), findsNothing);
+    scope.notebooks.focusCell('b');
+    await settle(tester);
+    expect(find.byKey(key('nb-editor-b')).hitTestable(), findsOneWidget);
+    expect(editing(tester, 'b'), isTrue);
+    expect(scope.notebooks.focusRequest, isNull);
+  });
+
+  testWidgets('a running SQL cell is stopped through its warehouse, without a kernel', (WidgetTester tester) async {
+    final engine = SqlEngine();
+    engine.addNotebook('analysis', <NotebookCellDto>[code('q', 'SELECT 1', type: 'sql'), code('after', '1')]);
+    engine.warehouses['sales'] = FakeWarehouse();
+    engine.warehouses['other'] = FakeWarehouse();
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks..setWarehouse('sales');
+    await settle(tester);
+    expect(enabled(tester, 'nb-interrupt'), isFalse);
+    engine.cellGate = Completer<void>();
+    await tapKey(tester, 'nb-run-all');
+    expect(nb.kernel, isNull);
+    expect(enabled(tester, 'nb-interrupt'), isTrue);
+    // The choice changed meanwhile: the query still runs in the first one.
+    nb.setWarehouse('other');
+    await tester.pump();
+    await tapKey(tester, 'nb-interrupt');
+    expect(engine.calls.where((String c) => c.startsWith('notebookCancelSql')), <String>['notebookCancelSql:sales']);
+    expect(nb.cell('q')!.status, 'error');
+    expect(find.textContaining('the query was canceled'), findsOneWidget);
+    expect(countOf(tester, 'after'), '[ ]', reason: 'the queue is dropped');
+    expect(nb.running, isFalse);
+  });
+
+  testWidgets('a SQL cell knows after reopening that it was edited; a refused one keeps its result', (WidgetTester tester) async {
+    final engine = SqlEngine();
+    engine.addNotebook('analysis', <NotebookCellDto>[code('q', 'SELECT 1', type: 'sql')]);
+    engine.addNotebook('other', <NotebookCellDto>[code('o', '1')]);
+    engine.warehouses['sales'] = FakeWarehouse();
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks..setWarehouse('sales');
+    await tapKey(tester, 'nb-run-q');
+    engine.refusal = 'the warehouse is in use';
+    await tapKey(tester, 'nb-run-q');
+    expect(noticed(scope, 'the warehouse is in use'), isTrue);
+    expect(find.text('ada'), findsOneWidget);
+    expect(nb.cell('q')!.status, 'ok');
+    nb.setSource('q', 'SELECT 2');
+    await settle(tester);
+    expect(find.byKey(key('nb-edited-q')), findsOneWidget);
+    await nb.open('notebooks/other.ipynb');
+    await nb.open('notebooks/analysis.ipynb');
+    await settle(tester);
+    expect(find.byKey(key('nb-edited-q')), findsOneWidget);
+  });
+
+  testWidgets('on Windows a Python cell cannot be stopped, and the button says what to do', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('a', 'time.sleep(60)')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    engine.kernelGate = Completer<void>();
+    await tapKey(tester, 'nb-run-a');
+    expect(enabled(tester, 'nb-interrupt'), isTrue);
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    scope.notebooks.select('a');
+    await tester.pump();
+    final can = enabled(tester, 'nb-interrupt');
+    final tip = tester.widget<ToolbarIconButton>(find.byKey(key('nb-interrupt'))).tooltip;
+    final restart = enabled(tester, 'nb-restart');
+    debugDefaultTargetPlatformOverride = null;
+    expect(can, isFalse);
+    expect(tip, contains('Restart the kernel'));
+    expect(restart, isTrue);
+    engine.kernelGate!.complete();
+    await settle(tester);
+  });
+
+  testWidgets('a cell ended by a restart is shown as stopped, not failed', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[
+      const NotebookCellDto(
+        id: 'a',
+        cellType: 'code',
+        source: 'x',
+        outputsJson: '[]',
+        metadataJson: '{"hds":{"run":{"source_sha256":"hash of x","status":"aborted"}}}',
+      ),
+    ]);
+    await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    expect(find.byKey(key('nb-aborted-a')), findsOneWidget);
+    expect(find.byKey(key('nb-edited-a')), findsNothing);
+  });
+
+  // ---- layout ---------------------------------------------------------------------------
+
+  for (final size in const <Size>[Size(800, 560), Size(1100, 700), Size(1280, 720), Size(1600, 1000)]) {
+    testWidgets('the toolbar fits a ${size.width.toInt()} px window; the state is at its right side', (WidgetTester tester) async {
+      final engine = withNotebook(<NotebookCellDto>[code('a', '1')]);
+      engine.warehouses['a-warehouse-with-a-long-name'] = FakeWarehouse();
+      await engine.pythonEnvCreate('an-environment-with-a-long-name', inherit: true);
+      final scope = await pumpNotebooks(tester, engine, size: size);
+      final nb = scope.notebooks;
+      await nb.open('notebooks/analysis.ipynb');
+      await nb.runCell('a');
+      await nb.setEnvironment('an-environment-with-a-long-name');
+      nb.setWarehouse('a-warehouse-with-a-long-name');
+      nb.setSource('a', 'edited');
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(saveWord(tester), 'Unsaved changes');
+      for (final k in <String>['nb-title', 'nb-kernel-state', 'nb-save-state', 'nb-run', 'nb-interrupt', 'nb-restart']) {
+        expect(find.byKey(key(k)).hitTestable(), findsOneWidget, reason: k);
+      }
+      final right = tester.getRect(find.byKey(key('nb-cells'))).right;
+      final last = tester.getRect(find.byKey(key('nb-save-state'))).right;
+      final buttons = tester.getRect(find.byKey(key('nb-stop'))).right;
+      expect(right - (last > buttons ? last : buttons), lessThan(24), reason: 'no gap at the right end');
+      for (final k in <String>['nb-stop', 'nb-clear', 'nb-params', 'nb-environment', 'nb-warehouse']) {
+        expect(find.byKey(key(k)).hitTestable(), findsOneWidget, reason: '$k is in sight without scrolling');
+      }
+      await settle(tester);
+      if (find.byKey(key('nb-add')).evaluate().isNotEmpty) {
+        await tapKey(tester, 'nb-add');
+      }
+      await tapKey(tester, 'nb-add-sql');
+      expect(nb.cells.where((NbCell c) => c.type == 'sql'), hasLength(1));
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('an output starts under the text of its editor', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('a', 'print("out")')]);
+    await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    await tapKey(tester, 'nb-run-a');
+    final typed = find.descendant(of: find.byKey(key('nb-editor-a')), matching: find.byType(EditableText));
+    expect(tester.getTopLeft(find.text('out')).dx, tester.getTopLeft(typed).dx);
   });
 }
