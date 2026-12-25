@@ -982,6 +982,8 @@ fn delete_connection_unaudited(id: String) -> Result<()> {
     disconnect(id.clone())?;
     let p = st.store.lock().get_connection(&id)?;
     st.store.lock().delete_connection(&id)?;
+    // A connect that was still running may have opened it again.
+    disconnect(id.clone())?;
     forget_password(st, &p);
     // A removed connection is no longer allowed for runs without the app.
     if let Err(e) = hds_service::set_connection_allowed(&st.store.lock(), &id, false) {
@@ -1184,6 +1186,49 @@ fn failed(status: ConnectStatus, kind: &str, message: String) -> ConnectResultDt
     }
 }
 
+fn settings_changed() -> ConnectResultDto {
+    failed(
+        ConnectStatus::Failed,
+        "config",
+        "the connection's settings changed while it was being opened: connect again to use them"
+            .into(),
+    )
+}
+
+/// Saves the password a connect with `cfg` succeeded with. Only the password
+/// changes in the profile; nothing does, and the answer is false, when the
+/// profile has other settings by now.
+fn keep_typed_password(
+    st: &AppState,
+    id: &str,
+    cfg: &ConnectionConfig,
+    secret: &Secret,
+    store_kind: &str,
+) -> Result<bool> {
+    // The vault first: it can be slow, and the store is locked below.
+    let mut typed = StoredConnection::new("", "", serde_json::Value::Null);
+    put_password(st, &mut typed, secret, store_kind)?;
+    let point_profile_at_it = || -> Result<Option<StoredConnection>> {
+        let store = st.store.lock();
+        let old = store.get_connection(id)?;
+        if profile_config(&old)? != *cfg {
+            return Ok(None);
+        }
+        let mut p = old.clone();
+        p.credential_ref = typed.credential_ref.clone();
+        p.credential_store = typed.credential_store.clone();
+        store.save_connection(&p)?;
+        Ok(Some(old))
+    };
+    let result = point_profile_at_it();
+    match &result {
+        Ok(Some(old)) => forget_password(st, old),
+        // Do not leave an unreferenced secret behind.
+        _ => forget_password(st, &typed),
+    }
+    Ok(result?.is_some())
+}
+
 /// Open a session for a saved profile. Connecting an open profile returns
 /// the existing session.
 ///
@@ -1241,13 +1286,13 @@ pub fn connect(
         Err(e) => return Ok(failed(ConnectStatus::Failed, error_kind(&e), e.to_string())),
     };
 
-    if supplied && save_password {
-        let mut p = profile.clone();
-        put_password(st, &mut p, &Secret::new(pw.expose()), &password_store)?;
-        st.store.lock().save_connection(&p)?;
-        if profile.credential_ref.is_some() {
-            forget_password(st, &profile);
-        }
+    // The server took its time: the profile may have other settings by now,
+    // or be gone. Its own changes win, also over the password typed here.
+    if supplied
+        && save_password
+        && !keep_typed_password(st, &id, &cfg, &Secret::new(pw.expose()), &password_store)?
+    {
+        return Ok(settings_changed());
     }
     if let Err(e) = st.store.lock().mark_connection_used(&id) {
         tracing::warn!(error = %e, "could not record the connection time");
@@ -1272,7 +1317,16 @@ pub fn connect(
             last_error: None,
         }),
     });
-    st.sessions.lock().insert(id, s.clone());
+    {
+        // Under the lock: settings saved after this check find the session
+        // and close it (`close_if_changed`), and so does a deletion.
+        let mut sessions = st.sessions.lock();
+        let saved = st.store.lock().get_connection(&id)?;
+        if profile_config(&saved)? != s.config {
+            return Ok(settings_changed());
+        }
+        sessions.insert(id, s.clone());
+    }
     Ok(ConnectResultDto {
         status: ConnectStatus::Connected,
         session: Some(session_info(&s)),

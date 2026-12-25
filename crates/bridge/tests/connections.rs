@@ -271,6 +271,75 @@ fn changed_settings_are_never_left_unapplied_and_saved_passwords_stay_with_their
     assert!(!conns::same_credential_endpoint(unknown(), unknown()));
 
     a_saved_password_is_kept_only_for_its_server();
+    for id in open_ids() {
+        conns::disconnect(id).expect("disconnect");
+    }
+    settings_saved_while_connecting_win(&file);
+}
+
+/// The settings are saved again, or the profile is deleted, while a connect
+/// with the old ones still waits for the database: nothing stays open with
+/// the old settings, and they are not written back.
+fn settings_saved_while_connecting_win(file: &str) {
+    // Connecting reads the file, which waits up to five seconds for the lock.
+    let while_connecting = |id: &str, password: Option<&str>, act: &dyn Fn()| {
+        let lock = rusqlite::Connection::open(file).expect("sqlite");
+        lock.execute_batch("BEGIN EXCLUSIVE").expect("lock");
+        let (id, password) = (id.to_string(), password.map(String::from));
+        let save = password.is_some();
+        let run = std::thread::spawn(move || conns::connect(id, password, save, "file".into()));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        act();
+        assert!(!run.is_finished(), "the connect did not wait for the file");
+        lock.execute_batch("COMMIT").expect("unlock");
+        run.join().expect("no panic")
+    };
+    let stored = |id: &str| {
+        let tree = conns::connection_tree().expect("tree");
+        tree.connections.into_iter().find(|c| c.id == id)
+    };
+    for password in [None, Some("typed")] {
+        let id = save(None, settings(file, false));
+        let r = while_connecting(&id, password, &|| {
+            save(Some(id.clone()), settings(file, true));
+        });
+        assert!(open_ids().is_empty(), "a session with the old settings");
+        let r = r.expect("an answer");
+        assert!(r.session.is_none());
+        let why = r.message.expect("a reason");
+        assert!(why.contains("settings changed"), "{why}");
+        let now = stored(&id).expect("profile");
+        assert!(now.settings.expect("settings").read_only, "written back");
+        assert_eq!(now.password_storage, "none", "{password:?}");
+        conns::delete_connection(id).expect("delete");
+
+        let id = save(None, settings(file, false));
+        let r = while_connecting(&id, password, &|| {
+            conns::delete_connection(id.clone()).expect("delete");
+        });
+        assert!(open_ids().is_empty(), "a session of a deleted connection");
+        assert!(r.is_err() || r.is_ok_and(|r| r.session.is_none()));
+        assert!(stored(&id).is_none(), "the profile came back");
+    }
+
+    // Another name is no other setting; it is kept with the new password.
+    let id = save(None, settings(file, false));
+    let r = while_connecting(&id, Some("typed"), &|| {
+        save_as(
+            Some(&id),
+            "Renamed",
+            settings(file, false),
+            PasswordAction::Keep,
+        )
+        .expect("name");
+    });
+    assert!(r.expect("connect").session.is_some());
+    let now = stored(&id).expect("profile");
+    assert_eq!(
+        (now.name.as_str(), now.password_storage.as_str()),
+        ("Renamed", "file")
+    );
+    conns::delete_connection(id).expect("delete");
 }
 
 /// The app shows what the registry says; it has no list of its own.
