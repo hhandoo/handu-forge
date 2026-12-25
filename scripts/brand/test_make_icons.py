@@ -9,6 +9,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import math
 import shutil
 import struct
 import sys
@@ -85,6 +86,15 @@ def tolerance(size: int) -> float:
     return max(0.01, 1.5 / size)
 
 
+def radius(data: bytes) -> float:
+    """The distance from the centre to the farthest visible pixel, as a share
+    of the width. The shield's corners reach farther than its sides."""
+    size, _, _, rows = read_png(data)
+    middle = (size - 1) / 2
+    visible = ((x, y) for y, row in enumerate(rows) for x in range(size) if row[4 * x + 3] >= 128)
+    return max(math.hypot(x - middle, y - middle) for x, y in visible) / size
+
+
 class Icons(unittest.TestCase):
     def logo(self, data: bytes, size: int) -> tuple[float, float]:
         """Checks that the visible logo (alpha of at least half) is centred
@@ -147,10 +157,11 @@ class Icons(unittest.TestCase):
                 _, height = self.logo((RES / f"mipmap-{name}" / "ic_launcher.png").read_bytes(), size)
                 self.assertAlmostEqual(height, 0.915, delta=tolerance(size))
                 size = round(108 * factor)
-                width, height = self.logo((RES / f"mipmap-{name}" / "ic_launcher_foreground.png").read_bytes(), size)
+                foreground = (RES / f"mipmap-{name}" / "ic_launcher_foreground.png").read_bytes()
+                _, height = self.logo(foreground, size)
                 self.assertAlmostEqual(height, 0.561, delta=tolerance(size))
                 # A launcher may cut the icon to a circle of 66 of its 108 dp.
-                self.assertLess(max(width, height), 66 / 108)
+                self.assertLess(radius(foreground) * 108, 33)
         colour = (RES / "values" / "ic_launcher_background.xml").read_text()
         self.assertIn('"ic_launcher_background">#%02X%02X%02X<' % BACKGROUND, colour)
 

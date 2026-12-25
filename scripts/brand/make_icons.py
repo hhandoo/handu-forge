@@ -6,8 +6,9 @@ unchanged in branding/handuforge/. Every icon is made from that one image:
 
 - The shield fills the master's height, while handuLINK's logo has a margin,
   so at the same nominal size it looked larger. OPTICAL_SCALE draws it at the
-  same visible size (16 px icons have no pixels to spare and stay full); MAC_SCALE and ANDROID_ART_DP do the same on the
-  platforms with their own icon grids.
+  same visible size (16 px icons have no pixels to spare and stay full);
+  MAC_SCALE and ANDROID_ART_DP do the same on the platforms with their own
+  icon grids.
 - The package's own 16, 32, 48, 180 and 192 images have no margin either.
   They are not used: mixed with the scaled sizes, the logo would jump in
   size from one icon to the next.
