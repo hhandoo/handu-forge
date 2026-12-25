@@ -168,11 +168,13 @@ class ModelerController extends ChangeNotifier {
     await refresh();
   });
 
+  /// Copy the model file at [path] into the project and open it. The engine
+  /// checks the file before it writes, so a refused one leaves nothing behind.
   Future<bool> importFile(String path) => _run(() async {
     await flush();
-    final id = await engine.importModelFile(path);
+    // The stored model itself, not its id; its id may differ from the file's.
+    _open(ModelDoc.fromJson(await engine.importModelFile(path)));
     await refresh();
-    _open(ModelDoc.fromJson(await engine.loadModel(id)));
   });
 
   Future<bool> exportFile(String path) => _run(() async {
@@ -556,19 +558,22 @@ class ModelerController extends ChangeNotifier {
     return id;
   }
 
-  /// Singular form used for foreign key names (`customers` → `customer`).
+  /// Singular, lower-case form of a table name for its foreign keys
+  /// (`customers` → `customer`). The same rules as `singular` in
+  /// `crates/modeler/src/suggest.rs`, so a key made here has the name the
+  /// engine gives it and looks for.
   static String singular(String name) {
     final n = name.toLowerCase();
-    if (n.endsWith('ies') && n.length > 3) {
-      return '${name.substring(0, name.length - 3)}y';
+    if (n.endsWith('ies')) {
+      return '${n.substring(0, n.length - 3)}y';
     }
-    if (n.endsWith('ses') || n.endsWith('xes')) {
-      return name.substring(0, name.length - 2);
+    if (const <String>['sses', 'xes', 'ches', 'shes'].any(n.endsWith)) {
+      return n.substring(0, n.length - 2);
     }
-    if (n.endsWith('s') && !n.endsWith('ss') && !n.endsWith('us') && n.length > 1) {
-      return name.substring(0, name.length - 1);
+    if (n.endsWith('s') && !n.endsWith('ss') && !n.endsWith('us')) {
+      return n.substring(0, n.length - 1);
     }
-    return name;
+    return n;
   }
 
   Future<bool> autoLayout() => _run(() async {

@@ -627,7 +627,7 @@ Future<void> showVersions(BuildContext context, ModelerController ctl) async {
                     ListTile(
                       dense: true,
                       title: Text(v.label.isEmpty ? '(no label)' : v.label),
-                      subtitle: Text(v.savedAt),
+                      subtitle: Text(describeTime(v.savedAt)),
                       trailing: TextButton(
                         onPressed: () async {
                           final ok = await ctl.restoreVersion(v.path);

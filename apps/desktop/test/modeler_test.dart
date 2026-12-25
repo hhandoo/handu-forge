@@ -18,6 +18,23 @@ import 'package:material_ui/material_ui.dart';
 import 'connections_test.dart' show request;
 import 'fake_engine.dart';
 
+class _RefusingImports extends FakeEngine {
+  @override
+  Future<String> importModelFile(String path) async => throw Exception('not a data model');
+}
+
+/// Lists one version saved at [stamp], as the engine writes it (RFC 3339, UTC).
+class _StampedVersions extends FakeEngine {
+  _StampedVersions(this.stamp);
+
+  final String stamp;
+
+  @override
+  Future<List<ModelVersionDto>> listModelVersions(String id) async => <ModelVersionDto>[
+    ModelVersionDto(path: '$id#0', label: 'before cleanup', savedAt: stamp),
+  ];
+}
+
 Future<AppScope> pumpModeler(WidgetTester tester, FakeEngine engine, {bool project = true, Size size = const Size(1600, 1000)}) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -262,6 +279,21 @@ void main() {
       expect(ModelerController.singular('status'), 'status');
       expect(ModelerController.singular('person'), 'person');
     });
+
+    test('foreign key names match those the engine makes (suggest.rs singular)', () {
+      const same = <String, String>{
+        'boxes': 'box',
+        'matches': 'match',
+        'dishes': 'dish',
+        'classes': 'class',
+        'cases': 'case',
+        'purchases': 'purchase',
+        'class': 'class',
+        'Customers': 'customer',
+        'OrderLines': 'orderline',
+      };
+      same.forEach((String table, String key) => expect(ModelerController.singular(table), key, reason: table));
+    });
   });
 
   testWidgets('without a project the modeler asks for one', (WidgetTester tester) async {
@@ -313,7 +345,7 @@ void main() {
     final fk = orders.columns.singleWhere((ColumnDoc c) => c.name == 'customer_id');
     expect(fk.dataType, 'integer');
     expect(ctl.model!.relationship(rel)!.columns.single.child, fk.id);
-    expect(find.text('RELATIONSHIP'), findsOneWidget, reason: 'the new relationship is shown in the inspector');
+    expect(find.text('Relationship'), findsOneWidget, reason: 'the new relationship is shown in the inspector');
 
     ctl.undo();
     await tester.pumpAndSettle();
@@ -409,7 +441,7 @@ void main() {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
     await tester.pumpAndSettle();
     expect(ctl.selectedEntities, <String>{'e1', 'e2'});
-    expect(find.text('2 TABLES'), findsOneWidget);
+    expect(find.text('2 tables'), findsOneWidget);
 
     await tester.sendKeyEvent(LogicalKeyboardKey.delete);
     await tester.pumpAndSettle();
@@ -696,6 +728,48 @@ void main() {
     await tester.pumpAndSettle();
     expect(engine.calls, contains('reverseEngineerModel:${profile.id}:app:public'));
     expect(scope.modeler.model?.entities.single.name, 'customers');
+  });
+
+  testWidgets('importing a model file opens the imported model', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    final scope = await pumpModeler(tester, engine);
+    scope.app.notifications.clear();
+    expect(await scope.modeler.importFile('/shared/sales.hdm.json'), isTrue);
+    await tester.pumpAndSettle();
+    expect(engine.calls, contains('importModelFile:/shared/sales.hdm.json'));
+    expect(scope.modeler.model?.name, 'Imported');
+    expect(scope.modeler.models.map((ModelSummaryDto m) => m.name), <String>['Imported']);
+    expect(scope.app.notifications.records, isEmpty);
+    // It is the stored model: an edit is saved under its id, not as another one.
+    scope.modeler.edit((ModelDoc m) => m.name = 'Sales');
+    await settleTimers(tester);
+    expect(ModelDoc.fromJson(engine.modelFiles.values.single).name, 'Sales');
+  });
+
+  testWidgets('a model file that cannot be imported is reported and changes nothing', (WidgetTester tester) async {
+    final engine = _RefusingImports();
+    final scope = await pumpModeler(tester, engine);
+    scope.app.notifications.clear();
+    expect(await scope.modeler.importFile('/shared/broken.json'), isFalse);
+    await tester.pumpAndSettle();
+    expect(scope.modeler.model, isNull);
+    expect(engine.modelFiles, isEmpty);
+    expect(scope.app.notifications.records.single.notice.message, 'not a data model');
+    expect(find.text('No data models yet'), findsOneWidget);
+  });
+
+  testWidgets('versions show local time, not the stored timestamp', (WidgetTester tester) async {
+    const stamp = '2026-12-18T10:07:31.123456+00:00';
+    final engine = _StampedVersions(stamp);
+    final scope = await pumpModeler(tester, engine);
+    engine.modelFiles['m1'] = shopJson();
+    await scope.modeler.open('m1');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Versions'));
+    await tester.pumpAndSettle();
+    expect(find.text('before cleanup'), findsOneWidget);
+    expect(find.text(describeTime(stamp)), findsOneWidget);
+    expect(find.text(stamp), findsNothing);
   });
 
   for (final size in const <Size>[Size(1280, 720), Size(3840, 2160)]) {
