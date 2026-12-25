@@ -61,10 +61,8 @@ python3 "$root/scripts/release/third_party.py" sbom "$out/handu-forge-$version-s
 # Plasma and GNOME match the window to its entry and show its icon (ADR-0057).
 app_id=com.handu.handuforge
 assets="$root/scripts/package/assets"
-# The app opens no files named on its command line, so the entry must not offer
-# it for files (%F).
-entry="$work/$app_id.desktop"
-sed -E '/^Exec=/s/ +%[fFuU]$//' "$assets/$app_id.desktop" > "$entry"
+# The app opens no files named on its command line, so the entry has no %F.
+entry="$assets/$app_id.desktop"
 install_desktop_files() {
   local usr="$1" size
   install -D -m 0644 "$entry" "$usr/share/applications/$app_id.desktop"

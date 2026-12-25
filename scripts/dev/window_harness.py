@@ -24,7 +24,7 @@ from dbus.mainloop.glib import DBusGMainLoop
 from gi.repository import GLib
 
 ROOT = Path(os.environ["HF_HARNESS_ROOT"])
-TITLE_BAR = 40  # HdsSize.titleBarHeight
+TITLE_BAR = 44  # HdsSize.titleBarHeight
 BUTTON = 46  # width of one window button
 OUTPUT = (1600, 1000)
 
@@ -348,12 +348,12 @@ class App:
     def button(self, which):
         f = self.window()["client"]
         from_right = {"close": 0.5, "maximize": 1.5, "minimize": 2.5}[which]
-        return self.at(f[0] + f[2] - from_right * BUTTON, f[1] + TITLE_BAR / 2 + 2)
+        return self.at(f[0] + f[2] - from_right * BUTTON, f[1] + TITLE_BAR / 2)
 
     def bar(self):
         """A part of the title bar without controls: the product's name."""
         f = self.window()["client"]
-        return self.at(f[0] + 60, f[1] + TITLE_BAR / 2 + 2)
+        return self.at(f[0] + 60, f[1] + TITLE_BAR / 2)
 
     def click(self, which):
         self.s.pointer.click(*self.button(which))
@@ -403,9 +403,9 @@ def near(a, b, slack=2):
 # ---- scenarios ---------------------------------------------------------------
 
 
-def one_frame(s, bundle):
+def one_frame(s, bundle, name="frame"):
     """1 One title bar: KWin draws none, the app draws its three buttons."""
-    with App(s, bundle, "frame") as a:
+    with App(s, bundle, name) as a:
         w = a.window()
         s.picture("1-one-frame")
         check(not w["decorated"], f"KWin decorates the window: {w['frame']} around {w['client']}")
@@ -470,6 +470,10 @@ def buttons(s, bundle):
         a = App(s, bundle, "close", settle=False)
         if not early:
             a.settle()
+        # The window is there before Flutter draws its buttons.
+        deadline = time.time() + 15
+        while a.buttons_drawn() != 3 and time.time() < deadline:
+            time.sleep(0.01)
         a.click("close")
         status = a.exit_status()
         check(status == 0, f"close {i + 1}{' during start-up' if early else ''}: exit status {status}")
@@ -619,7 +623,8 @@ def second_launch(s, bundle):
 
 def scaled(s, bundle):
     """11 The scaled screen: one frame, filled when maximized, buttons in place."""
-    one_frame(s, bundle)
+    # Its own data folder: scenario 1 leaves the window maximized in the other.
+    one_frame(s, bundle, "scaled")
 
 
 def timing(s, bundle):
