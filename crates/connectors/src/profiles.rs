@@ -14,6 +14,12 @@
 //! of two, at their own server, and the password would be sent there on the
 //! next connect (F6). Version 1 files did not bind their passwords: they are
 //! still read, but their passwords are imported only when the user confirms.
+//!
+//! Version 3 is the same file with something version 2 readers do not know: a
+//! newer engine, another way to sign in, or engine-specific options. It is
+//! written only then, so other exports can still be read by older versions.
+//! A connection whose engine this version does not know is left out of an
+//! import and named; the others are imported.
 
 use std::collections::{HashMap, HashSet};
 
@@ -25,7 +31,8 @@ use serde::{Deserialize, Serialize};
 use crate::{ConnectionConfig, ConnectorError, ConnectorResult, Driver};
 
 pub const EXPORT_FORMAT: &str = "handu-connections";
-pub const EXPORT_VERSION: u32 = 2;
+/// The newest format version that is read.
+pub const EXPORT_VERSION: u32 = 3;
 /// Associated data of the sealed passwords of a version 1 file.
 const SECRETS_AAD_V1: &[u8] = b"handu-connections/v1/secrets";
 /// Associated data of the sealed passwords from version 2.
@@ -93,7 +100,37 @@ pub struct ExportedConnection {
     pub description: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+impl ExportedConnection {
+    /// The format version a file with this connection needs.
+    fn needs_version(&self) -> u32 {
+        let c = &self.config;
+        let known = c.driver.in_export_version_2()
+            && c.auth == crate::registry::AUTH_PASSWORD
+            && c.options.is_empty();
+        if known { 2 } else { 3 }
+    }
+}
+
+/// A connection of an export file that this version cannot import.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedConnection {
+    pub id: String,
+    pub name: String,
+    /// The engine as the file names it.
+    pub driver: String,
+}
+
+impl SkippedConnection {
+    pub fn reason(&self) -> String {
+        format!(
+            "skipped: the database type `{}` needs a newer version of handuFORGE",
+            self.driver
+        )
+    }
+}
+
+/// An export file. [`parse_bundle`] reads one.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ConnectionBundle {
     pub format: String,
     pub version: u32,
@@ -102,8 +139,22 @@ pub struct ConnectionBundle {
     pub connections: Vec<ExportedConnection>,
     /// Sealed JSON object `{connection id: password}`; absent when the
     /// export was made without a passphrase.
-    #[serde(default)]
     pub secrets: Option<SealedBox>,
+    /// Connections of the file that are not in `connections`.
+    #[serde(skip)]
+    pub skipped: Vec<SkippedConnection>,
+}
+
+/// The file as it is, before its connections are understood.
+#[derive(Deserialize)]
+struct RawBundle {
+    format: String,
+    version: u32,
+    exported_at: String,
+    folders: Vec<ExportedFolder>,
+    connections: Vec<serde_json::Value>,
+    #[serde(default)]
+    secrets: Option<SealedBox>,
 }
 
 /// What an export file contains, shown before importing it.
@@ -118,6 +169,9 @@ pub struct BundleSummary {
     pub secrets_bound: bool,
     /// Where each connection would go, to show before importing.
     pub entries: Vec<BundleEntry>,
+    /// Connections that would not be imported, to show with the entries.
+    /// They do not count in `connections`.
+    pub skipped: Vec<SkippedConnection>,
 }
 
 /// One connection of an export file as it would be imported.
@@ -139,6 +193,8 @@ pub struct ImportReport {
     pub secrets: usize,
     /// Ids of the newly created profiles.
     pub connection_ids: Vec<String>,
+    /// Connections of the file that were left out.
+    pub skipped: Vec<SkippedConnection>,
 }
 
 fn cfg_err(msg: impl Into<String>) -> ConnectorError {
@@ -233,7 +289,13 @@ pub fn export_connections(
 
     let bundle = ConnectionBundle {
         format: EXPORT_FORMAT.into(),
-        version: EXPORT_VERSION,
+        // The oldest version that says everything, so older versions of the
+        // application can read what they understand.
+        version: connections
+            .iter()
+            .map(ExportedConnection::needs_version)
+            .max()
+            .unwrap_or(2),
         exported_at: chrono::Utc::now().to_rfc3339(),
         folders: folders
             .iter()
@@ -246,24 +308,51 @@ pub fn export_connections(
             .collect(),
         connections,
         secrets: sealed_secrets,
+        skipped: Vec::new(),
     };
     serde_json::to_string_pretty(&bundle).map_err(|e| cfg_err(e.to_string()))
 }
 
-/// Parse and sanity-check an export file.
+/// Parse and sanity-check an export file. A connection to an engine that
+/// this version does not know goes to `skipped`; anything else that cannot
+/// be read makes the whole file invalid.
 pub fn parse_bundle(json: &str) -> ConnectorResult<ConnectionBundle> {
-    let b: ConnectionBundle = serde_json::from_str(json)
-        .map_err(|e| cfg_err(format!("this is not a valid connection export: {e}")))?;
-    if b.format != EXPORT_FORMAT {
+    let invalid =
+        |e: serde_json::Error| cfg_err(format!("this is not a valid connection export: {e}"));
+    let raw: RawBundle = serde_json::from_str(json).map_err(invalid)?;
+    if raw.format != EXPORT_FORMAT {
         return Err(cfg_err("this file is not a handuFORGE connection export"));
     }
-    if b.version > EXPORT_VERSION {
+    if raw.version > EXPORT_VERSION {
         return Err(cfg_err(format!(
             "this export uses format version {}, which is newer than this application supports",
-            b.version
+            raw.version
         )));
     }
-    Ok(b)
+    let mut connections = Vec::with_capacity(raw.connections.len());
+    let mut skipped = Vec::new();
+    for entry in raw.connections {
+        let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+        match entry["config"]["driver"].as_str() {
+            Some(driver) if Driver::from_token(driver).is_none() => {
+                skipped.push(SkippedConnection {
+                    id: text(&entry["id"]),
+                    name: text(&entry["name"]),
+                    driver: driver.to_string(),
+                });
+            }
+            _ => connections.push(serde_json::from_value(entry).map_err(invalid)?),
+        }
+    }
+    Ok(ConnectionBundle {
+        format: raw.format,
+        version: raw.version,
+        exported_at: raw.exported_at,
+        folders: raw.folders,
+        connections,
+        secrets: raw.secrets,
+        skipped,
+    })
 }
 
 pub fn summarize(b: &ConnectionBundle) -> BundleSummary {
@@ -285,17 +374,26 @@ pub fn summarize(b: &ConnectionBundle) -> BundleSummary {
                 read_only: c.config.read_only,
             })
             .collect(),
+        skipped: b.skipped.clone(),
     }
 }
 
-/// The passwords of `bundle`, each with the settings it was sealed with
-/// (`None` for a version 1 file, whose passwords carry none).
+/// The settings a password was sealed with.
+enum SealedWith {
+    /// A version 1 file, whose passwords carry none.
+    Nothing,
+    Settings(Box<ConnectionConfig>),
+    /// Settings this version cannot read: those of a skipped connection.
+    Unreadable,
+}
+
+/// The passwords of `bundle`, each with the settings it was sealed with.
 fn open_secrets(
     bundle: &ConnectionBundle,
     sealed_box: &SealedBox,
     passphrase: &str,
     accept_unbound: bool,
-) -> ConnectorResult<HashMap<String, (Secret, Option<ConnectionConfig>)>> {
+) -> ConnectorResult<HashMap<String, (Secret, SealedWith)>> {
     let damaged = || cfg_err("the sealed passwords are damaged");
     if bundle.version < 2 {
         if !accept_unbound {
@@ -312,7 +410,7 @@ fn open_secrets(
             .map(|(id, pw)| {
                 let secret = Secret::new(pw.clone());
                 zeroize::Zeroize::zeroize(pw);
-                (id.clone(), (secret, None))
+                (id.clone(), (secret, SealedWith::Nothing))
             })
             .collect());
     }
@@ -321,13 +419,16 @@ fn open_secrets(
     );
     let map: HashMap<String, SealedSecret> =
         serde_json::from_slice(&plain).map_err(|_| damaged())?;
-    map.into_iter()
+    Ok(map
+        .into_iter()
         .map(|(id, s)| {
-            let config: ConnectionConfig =
-                serde_json::from_value(s.config.clone()).map_err(|_| damaged())?;
-            Ok((id, (Secret::new(s.password.clone()), Some(config))))
+            let sealed_with = serde_json::from_value(s.config.clone())
+                .map_or(SealedWith::Unreadable, |c| {
+                    SealedWith::Settings(Box::new(c))
+                });
+            (id, (Secret::new(s.password.clone()), sealed_with))
         })
-        .collect()
+        .collect())
 }
 
 /// The start of the error returned when a version 1 file's passwords are
@@ -365,7 +466,16 @@ pub fn import_connections(
     };
 
     // Validate everything before writing anything.
-    let mut ids = HashSet::new();
+    if bundle.connections.is_empty()
+        && let Some(first) = bundle.skipped.first()
+    {
+        return Err(cfg_err(format!(
+            "there is nothing to import: every connection in this file needs a newer version of \
+             handuFORGE (`{}` is one to `{}`)",
+            first.name, first.driver
+        )));
+    }
+    let mut ids: HashSet<&str> = HashSet::new();
     for c in &bundle.connections {
         if c.name.trim().is_empty() {
             return Err(cfg_err("the export contains a connection without a name"));
@@ -379,20 +489,26 @@ pub fn import_connections(
         c.config
             .validate()
             .map_err(|e| cfg_err(format!("connection `{}`: {e}", c.name)))?;
-        if let Some((_, Some(sealed_with))) = secrets.get(&c.id)
-            && *sealed_with != c.config
-        {
-            return Err(cfg_err(format!(
-                "the settings of connection `{}` changed after the file was exported (its \
-                 password was sealed for {}), so nothing was imported; ask for a new export",
-                c.name,
-                endpoint(sealed_with)
-            )));
-        }
+        let sealed_for = match secrets.get(&c.id) {
+            None | Some((_, SealedWith::Nothing)) => continue,
+            Some((_, SealedWith::Settings(config))) if **config == c.config => continue,
+            Some((_, SealedWith::Settings(config))) => endpoint(config),
+            // The entry names an engine this version knows, its password
+            // was sealed for something else.
+            Some((_, SealedWith::Unreadable)) => "settings this version cannot read".into(),
+        };
+        return Err(cfg_err(format!(
+            "the settings of connection `{}` changed after the file was exported (its password \
+             was sealed for {sealed_for}), so nothing was imported; ask for a new export",
+            c.name
+        )));
     }
 
     // Folders: create parents before children.
-    let mut report = ImportReport::default();
+    let mut report = ImportReport {
+        skipped: bundle.skipped.clone(),
+        ..Default::default()
+    };
     let mut folder_map: HashMap<String, String> = HashMap::new();
     let mut pending: Vec<&ExportedFolder> = bundle.folders.iter().collect();
     while !pending.is_empty() {
@@ -756,6 +872,115 @@ mod tests {
         assert_eq!(r.secrets, 0);
     }
 
+    /// An unknown engine costs only its own connection, and its sealed
+    /// password; the others import with theirs.
+    #[test]
+    fn a_connection_of_an_unknown_engine_is_skipped_and_named() {
+        let (_d, s) = store();
+        let json = sealed_export(&s);
+        // Test becomes a connection of a later version, sealed as such.
+        let mut v: serde_json::Value = serde_json::from_str(&json).expect("json");
+        let secrets: SealedBox = serde_json::from_value(v["secrets"].clone()).expect("box");
+        let plain = sealed::open("export-pass", &secrets, SECRETS_AAD).expect("open");
+        let mut map: serde_json::Value = serde_json::from_slice(&plain).expect("map");
+        let test = v["connections"]
+            .as_array_mut()
+            .expect("list")
+            .iter_mut()
+            .find(|c| c["name"] == "Test")
+            .expect("test");
+        test["config"]["driver"] = "warehouse_of_2030".into();
+        test["config"]["options"] = serde_json::json!({"account": "x"});
+        let id = test["id"].as_str().expect("id").to_string();
+        map[&id]["config"] = test["config"].clone();
+        let sealed_again = sealed::seal_with(
+            "export-pass",
+            &serde_json::to_vec(&map).expect("json"),
+            SECRETS_AAD,
+            sealed::KdfParams::EXPORT,
+        )
+        .expect("seal");
+        v["secrets"] = serde_json::to_value(sealed_again).expect("json");
+        v["version"] = 3.into();
+
+        let b = parse_bundle(&v.to_string()).expect("the file is readable");
+        let sum = summarize(&b);
+        assert_eq!((sum.connections, sum.entries.len()), (1, 1));
+        assert_eq!(sum.skipped.len(), 1);
+        assert_eq!(sum.skipped[0].name, "Test");
+        assert!(
+            sum.skipped[0].reason().contains("warehouse_of_2030"),
+            "{}",
+            sum.skipped[0].reason()
+        );
+        assert_eq!(
+            import_pairs(&v.to_string()).expect("the other one imports"),
+            [("db.prod".to_string(), "prod-pw".to_string())]
+        );
+        let (_d2, s2) = store();
+        let r = import_connections(&s2, &b, None, false, &mut |_, _| Ok(())).expect("import");
+        assert_eq!((r.connections, r.skipped.len()), (1, 1));
+
+        // Its password cannot be pointed somewhere else by giving the entry
+        // an engine this version knows.
+        let mut forged = v.clone();
+        for c in forged["connections"].as_array_mut().expect("list") {
+            if c["name"] == "Test" {
+                c["config"] = serde_json::to_value({
+                    let mut cfg = ConnectionConfig::new(Driver::Postgres);
+                    cfg.host = "db.attacker.example".into();
+                    cfg.username = "app".into();
+                    cfg
+                })
+                .expect("json");
+            }
+        }
+        let e = import_pairs(&forged.to_string()).expect_err("refused");
+        assert!(e.to_string().contains("changed"), "{e}");
+
+        // Nothing but unknown engines: an error, and no empty folders.
+        v["connections"]
+            .as_array_mut()
+            .expect("list")
+            .retain(|c| c["name"] == "Test");
+        let e = import_pairs(&v.to_string()).expect_err("nothing to import");
+        assert!(e.to_string().contains("newer version"), "{e}");
+        // A damaged entry of a known engine still makes the file invalid.
+        let mut v: serde_json::Value = serde_json::from_str(&json).expect("json");
+        v["connections"][0]["config"]["port"] = "many".into();
+        assert!(parse_bundle(&v.to_string()).is_err());
+    }
+
+    #[test]
+    fn version_3_is_written_only_when_version_2_cannot_say_it() {
+        let (_d, s) = store();
+        s.save_connection(&pg("Plain")).expect("save");
+        let version = |s: &AppStore| {
+            let json = export_connections(s, &[], None).expect("export");
+            // What is written can be read.
+            parse_bundle(&json).expect("parse").version
+        };
+        assert_eq!(version(&s), 2);
+        for change in [
+            |c: &mut ConnectionConfig| c.auth = "token".into(),
+            |c: &mut ConnectionConfig| {
+                c.options.insert("account".into(), "x".into());
+            },
+        ] {
+            let (_d, s) = store();
+            s.save_connection(&pg("Plain")).expect("save");
+            let mut c = pg("New");
+            let mut cfg = profile_config(&c).expect("cfg");
+            change(&mut cfg);
+            set_profile_config(&mut c, &cfg).expect("cfg");
+            s.save_connection(&c).expect("save");
+            assert_eq!(version(&s), 3);
+        }
+        // Every engine of today is one version 2 knows. A new engine does
+        // not belong on that list.
+        assert_eq!(Driver::all().filter(|d| d.in_export_version_2()).count(), 5);
+    }
+
     #[test]
     fn rejects_foreign_and_invalid_files() {
         assert!(parse_bundle("{}").is_err());
@@ -767,6 +992,7 @@ mod tests {
             folders: vec![],
             connections: vec![],
             secrets: None,
+            skipped: vec![],
         };
         let json = serde_json::to_string(&b).expect("json");
         assert!(parse_bundle(&json).is_err());
@@ -774,7 +1000,7 @@ mod tests {
         // A server profile without a host is refused before anything is written.
         let (_d, s) = store();
         let mut bad = b.clone();
-        bad.version = EXPORT_VERSION;
+        bad.version = 2;
         bad.connections.push(ExportedConnection {
             id: "x".into(),
             name: "Bad".into(),

@@ -354,6 +354,19 @@ impl Driver {
             .find(|d| d.0.token == name || d.0.config_name == name || d.0.aliases.contains(&name))
     }
 
+    /// Whether the versions that read export files up to format 2 know this
+    /// engine ([`crate::profiles::EXPORT_VERSION`]).
+    pub(crate) fn in_export_version_2(self) -> bool {
+        [
+            Driver::Postgres,
+            Driver::MySql,
+            Driver::MariaDb,
+            Driver::Sqlite,
+            Driver::DuckDb,
+        ]
+        .contains(&self)
+    }
+
     pub fn label(self) -> &'static str {
         self.0.label
     }
