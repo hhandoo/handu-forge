@@ -10,7 +10,9 @@
 # pyarrow and their dependencies) from PyPI with --require-hashes.
 # HDS_DOWNLOAD_CACHE keeps the verified runtime between runs (fetch_pinned.sh). The result
 # is <bundle-dir>/python, where the app looks for it (python::bundled_candidate),
-# with THIRD_PARTY_PYTHON.txt listing the runtime and package licences.
+# with THIRD_PARTY_PYTHON.txt listing the runtime and package licences. It is
+# sealed at the end (python_manifest.py): marked as not to be changed by pip,
+# listed in hds-manifest.json, and without write permission on its files.
 set -euo pipefail
 bundle="$(realpath -m "$1")"
 platform="${2:-linux-x64}"
@@ -38,7 +40,9 @@ rm -f "$bundle"/python/lib/python3.*/lib-dynload/_dbm.*.so
   --require-hashes --only-binary :all: --no-deps -r "$reqs"
 # Bytecode is compiled now, checked by hash, not timestamp: the AppImage is
 # read-only and copying changes timestamps, so nothing is compiled at start.
-"$py" -I -m compileall -q -j 0 --invalidation-mode unchecked-hash "$bundle/python/lib" >/dev/null
+# -f: pip has compiled the packages already, by timestamp, and without it
+# compileall leaves those files as they are.
+"$py" -I -m compileall -q -f -j 0 --invalidation-mode unchecked-hash "$bundle/python/lib" >/dev/null
 "$py" -I -c 'import ipykernel, pandas, pyarrow' \
   || { echo "the bundled Python cannot import its packages" >&2; exit 1; }
 
@@ -68,4 +72,7 @@ for d in sorted(metadata.distributions(), key=lambda d: d.metadata["Name"].lower
     lines.append(f"{m['Name']} {m['Version']}: {lic}")
 open(out, "w", encoding="utf-8").write("\n".join(lines) + "\n")
 PY
-echo "bundled Python $("$py" -I -c 'import sys; print(sys.version.split()[0])') in $bundle/python"
+# Last: nothing may change below python/ from here on (ADR-0065). -B, so that
+# this run itself writes no bytecode.
+"$py" -I -B "$here/python_manifest.py" "$bundle/python" "$platform"
+echo "bundled Python $("$py" -I -B -c 'import sys; print(sys.version.split()[0])') in $bundle/python"
