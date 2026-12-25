@@ -21,6 +21,23 @@ import 'package:window_manager/legacy.dart';
 
 import 'window_launch.dart';
 
+/// The colors of the window buttons. They are the platforms' own, which
+/// people know them by, so they are not part of the theme. White on
+/// [closeHover] is 5.66:1.
+abstract final class _ButtonColors {
+  static const Color closeHover = Color(0xFFC42B1C);
+  static const Color onClose = Colors.white;
+
+  static const Color macClose = Color(0xFFFF5F57);
+  static const Color macMinimize = Color(0xFFFEBC2E);
+  static const Color macZoom = Color(0xFF28C840);
+
+  /// All three while the window is in the background.
+  static const Color macInactive = Color(0xFFD1D1D6);
+  static const Color macEdge = Color(0x1F000000);
+  static const Color macGlyph = Color(0x8C000000);
+}
+
 /// Where the app draws the window's buttons (ADR-0033).
 enum WindowButtons {
   /// The operating system's frame is shown, or there is no window (tests, mobile).
@@ -652,19 +669,17 @@ class _CaptionButtonState extends State<_CaptionButton> {
   bool _hover = false;
   bool _down = false;
 
-  static const Color _closeRed = Color(0xFFC42B1C);
-
   @override
   Widget build(BuildContext context) {
     final c = context.hds;
     final background = widget.danger && (_hover || _down)
-        ? (_down ? _closeRed.withValues(alpha: 0.85) : _closeRed)
+        ? (_down ? _ButtonColors.closeHover.withValues(alpha: 0.85) : _ButtonColors.closeHover)
         : _down
         ? c.chromeHover.withValues(alpha: 0.9)
         : _hover
         ? c.chromeHover
         : Colors.transparent;
-    final ink = widget.danger && (_hover || _down) ? Colors.white : c.chromeText;
+    final ink = widget.danger && (_hover || _down) ? _ButtonColors.onClose : c.chromeText;
     return Semantics(
       button: true,
       label: widget.label,
@@ -683,7 +698,7 @@ class _CaptionButtonState extends State<_CaptionButton> {
             unawaited(widget.onPressed());
           },
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 90),
+            duration: HdsMotion.of(context, HdsMotion.fast),
             width: _CaptionButton.width,
             height: widget.height,
             color: background,
@@ -747,6 +762,7 @@ class _TrafficLights extends StatefulWidget {
 
   static const double _light = 12;
   static const double _gap = 8;
+  static const double _glyph = 8;
   static const double width = 3 * _light + 2 * _gap + 2 * HdsSpace.md;
 
   @override
@@ -772,11 +788,11 @@ class _TrafficLightsState extends State<_TrafficLights> {
           height: _TrafficLights._light,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            color: active ? color : const Color(0xFFD1D1D6),
-            border: Border.all(color: Colors.black.withValues(alpha: 0.12), width: 0.5),
+            color: active ? color : _ButtonColors.macInactive,
+            border: Border.all(color: _ButtonColors.macEdge, width: 0.5),
           ),
           alignment: Alignment.center,
-          child: _hover ? Icon(glyph, size: 8, color: Colors.black.withValues(alpha: 0.55)) : null,
+          child: _hover ? Icon(glyph, size: _TrafficLights._glyph, color: _ButtonColors.macGlyph) : null,
         ),
       ),
     );
@@ -788,14 +804,14 @@ class _TrafficLightsState extends State<_TrafficLights> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            light('window-close', 'Close', const Color(0xFFFF5F57), Icons.close, w.close),
+            light('window-close', 'Close', _ButtonColors.macClose, Icons.close, w.close),
             const SizedBox(width: _TrafficLights._gap),
-            light('window-minimize', 'Minimize', const Color(0xFFFEBC2E), Icons.remove, w.minimize),
+            light('window-minimize', 'Minimize', _ButtonColors.macMinimize, Icons.remove, w.minimize),
             const SizedBox(width: _TrafficLights._gap),
             light(
               'window-maximize',
               w.maximized ? 'Restore' : 'Zoom',
-              const Color(0xFF28C840),
+              _ButtonColors.macZoom,
               w.maximized ? Icons.close_fullscreen : Icons.open_in_full,
               w.toggleMaximize,
             ),
@@ -839,7 +855,7 @@ class PlainTitleBar extends StatelessWidget {
               IgnorePointer(
                 child: Text(
                   title,
-                  style: TextStyle(color: c.chromeText, fontSize: HdsType.body),
+                  style: HdsFonts.sansStyle(size: HdsType.body, weight: FontWeight.w600, color: c.chromeText),
                 ),
               ),
               const Spacer(),
