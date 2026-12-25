@@ -116,6 +116,7 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
   bool _workbenchStarted = false;
 
   void _onApp() {
+    _followSplash();
     if (_app.ready && !_workbenchStarted) {
       _workbenchStarted = true;
       unawaited(_openTabs.restore());
@@ -193,6 +194,7 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
   void dispose() {
     _lifecycle?.dispose();
     _app.removeListener(_onApp);
+    _splashLeaves?.cancel();
     _openTabs.dispose();
     _prep.dispose();
     _pipelines.dispose();
@@ -250,7 +252,7 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
               child ?? const SizedBox.shrink(),
               modalDepth: _modals.depth,
               // The splash is dark in both themes, and so are the buttons on it.
-              chromeOverride: _starting ? Brightness.dark : null,
+              chromeOverride: _splashInView ? Brightness.dark : null,
             ),
           ),
           home: Builder(
@@ -280,6 +282,24 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
   static const Duration _handOver = Duration(milliseconds: 160);
 
   bool get _starting => _app.phase == StartPhase.loading || _app.phase == StartPhase.starting;
+
+  /// Whether the window's buttons are still seen on the splash: also for the
+  /// first half of the hand-over, or they would vanish for a moment.
+  bool _splashInView = true;
+  Timer? _splashLeaves;
+
+  void _followSplash() {
+    if (_starting) {
+      _splashLeaves?.cancel();
+      _splashLeaves = null;
+      _splashInView = true;
+    } else if (_splashInView) {
+      _splashLeaves ??= Timer(_handOver ~/ 2, () {
+        _splashLeaves = null;
+        setState(() => _splashInView = false);
+      });
+    }
+  }
 }
 
 /// The splash in its window: the top of it moves the window, and the window's

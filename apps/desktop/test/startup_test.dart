@@ -7,7 +7,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/app.dart';
 import 'package:handu_forge/src/app/app_controller.dart';
-import 'package:handu_forge/src/app/scope.dart';
 import 'package:handu_forge/src/app/shutdown.dart';
 import 'package:handu_forge/src/app/startup_failure.dart';
 import 'package:handu_forge/src/app/startup_trace.dart';
@@ -18,7 +17,7 @@ import 'package:handu_forge/src/shell/window_frame.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fake_engine.dart';
-import 'notebook_test.dart' show SaveEngine, openAnalysis, pumpNotebooks, twoNotebooks;
+import 'notebook_test.dart' show openAnalysis, pumpNotebooks, twoNotebooks;
 
 /// An engine whose start waits for the test, or fails where the test says.
 class StartEngine extends FakeEngine {
@@ -184,6 +183,20 @@ void main() {
       await tester.pumpAndSettle();
     });
 
+    testWidgets('keeps the window buttons readable until it is mostly covered', (WidgetTester tester) async {
+      Brightness buttons() => Theme.of(tester.element(find.byType(WindowControls))).brightness;
+      await pumpStart(tester, FakeEngine()..theme = 'light', window: _Window());
+      expect(buttons(), Brightness.dark);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(Shell), findsOneWidget);
+      expect(buttons(), Brightness.dark);
+      await tester.pump(const Duration(milliseconds: 90));
+      await tester.pump();
+      expect(buttons(), Brightness.light);
+      await tester.pumpAndSettle();
+    });
+
     testWidgets('gives way at once with reduced motion', (WidgetTester tester) async {
       tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
       addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
@@ -213,6 +226,17 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(key('panel'), findsOneWidget);
       expect(key('splash-bar'), findsNothing);
+    });
+
+    test('the Linux runner draws the same picture before Flutter does', () {
+      final native = File('linux/runner/native_splash.cc').readAsStringSync();
+      expect(HdsColors.dark.splash, const Color(0xFF0C0C0E));
+      expect(HdsColors.light.splash, HdsColors.dark.splash);
+      expect(native, contains('kBackground[] = {0x0C / 255.0, 0x0C / 255.0, 0x0E / 255.0}'));
+      expect(native, contains('CLAMP(window_height * 0.45, 120.0, 340.0)'));
+      final runner = File('linux/runner/my_application.cc').readAsStringSync();
+      expect(runner, contains('kBackgroundColor[] = "#0C0C0E"'));
+      expect(runner, contains('"${splashLogoAsset.split('/').last}"'));
     });
 
     test('the logo grows with the window, between two limits', () {

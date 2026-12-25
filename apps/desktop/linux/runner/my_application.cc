@@ -3,6 +3,7 @@
 #include <flutter_linux/flutter_linux.h>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "native_splash.h"
 #include "window_config.h"
 
 struct _MyApplication {
@@ -15,11 +16,6 @@ struct _MyApplication {
 static constexpr char kBackgroundColor[] = "#0C0C0E";
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
-
-// Called when first Flutter frame received.
-static void first_frame_cb(MyApplication* self, FlView* view) {
-  gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
-}
 
 // Tells Dart what was decided here. Dart reads the last value of each, so an
 // argument the user typed cannot win.
@@ -40,6 +36,12 @@ static void append_launch_arguments(MyApplication* self,
   g_strv_builder_add(builder, start);
   g_strfreev(self->dart_entrypoint_arguments);
   self->dart_entrypoint_arguments = g_strv_builder_end(builder);
+}
+
+// The view's engine runs: what needs it.
+static void view_started(FlView* view) {
+  fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+  gtk_widget_grab_focus(GTK_WIDGET(view));
 }
 
 // Implements GApplication::activate.
@@ -82,15 +84,18 @@ static void my_application_activate(GApplication* application) {
   // After the title bar, whose own (empty) title would replace this one.
   gtk_window_set_title(window, "handuFORGE");
 
-  // The window's icon (task bar, Alt+Tab) comes from the logo bundled with
-  // the app, so it shows even when no desktop entry names one.
+  // The pictures bundled with the app: the window's icon (task bar, Alt+Tab),
+  // which so shows even when no desktop entry names one, and the splash.
+  g_autofree gchar* logo = nullptr;
   g_autofree gchar* exe = g_file_read_link("/proc/self/exe", nullptr);
   if (exe != nullptr) {
     g_autofree gchar* dir = g_path_get_dirname(exe);
+    g_autofree gchar* brand = g_build_filename(
+        dir, "data", "flutter_assets", "assets", "brand", nullptr);
     g_autofree gchar* icon =
-        g_build_filename(dir, "data", "flutter_assets", "assets", "brand",
-                         "handuforge-128.png", nullptr);
+        g_build_filename(brand, "handuforge-128.png", nullptr);
     gtk_window_set_icon_from_file(window, icon, nullptr);
+    logo = g_build_filename(brand, "handuforge-512.png", nullptr);
   }
 
   g_autoptr(GtkCssProvider) css = gtk_css_provider_new();
@@ -106,26 +111,30 @@ static void my_application_activate(GApplication* application) {
   }
   window_config_clear(&config);
 
+  // Before the view, whose making takes longer than the desktop needs to
+  // answer.
+  const gboolean headless = launch_is_headless(self->dart_entrypoint_arguments);
+  if (!headless) {
+    native_splash_show(window, logo, self->start_us);
+  }
+
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(
       project, self->dart_entrypoint_arguments);
-
   FlView* view = fl_view_new(project);
   GdkRGBA background_color;
   gdk_rgba_parse(&background_color, kBackgroundColor);
   fl_view_set_background_color(view, &background_color);
-  gtk_widget_show(GTK_WIDGET(view));
-  gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(view));
 
-  // Show the window when Flutter renders.
-  // Requires the view to be realized so we can start rendering.
-  g_signal_connect_swapped(view, "first-frame", G_CALLBACK(first_frame_cb),
-                           self);
-  gtk_widget_realize(GTK_WIDGET(view));
-
-  fl_register_plugins(FL_PLUGIN_REGISTRY(view));
-
-  gtk_widget_grab_focus(GTK_WIDGET(view));
+  if (headless) {
+    // It only prints: the engine starts in a window that is never shown.
+    gtk_widget_show(GTK_WIDGET(view));
+    gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(view));
+    gtk_widget_realize(GTK_WIDGET(view));
+    view_started(view);
+  } else {
+    native_splash_start(window, view, view_started);
+  }
 }
 
 // Implements GApplication::local_command_line.
