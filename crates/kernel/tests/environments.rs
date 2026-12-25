@@ -16,9 +16,11 @@ use std::time::Duration;
 
 use hds_kernel::env::EnvStore;
 use hds_kernel::integrity::{self, Integrity};
+use hds_kernel::relocate::{Repair, repair_copy, verify_moved};
 use hds_kernel::target::PROTECTED_MESSAGE;
 use hds_kernel::{
-    ExecuteHandler, Kernel, KernelError, KernelSpec, Output, OutputCollector, Protected,
+    BaseKind, EnvState, ExecuteHandler, Kernel, KernelError, KernelSpec, NewEnv, OpCtx, Output,
+    OutputCollector, Protected,
 };
 use sha2::{Digest, Sha256};
 
@@ -340,8 +342,13 @@ fn package_operations_refuse_the_bundle() {
             .expect("export")
             .contains("pip==")
     );
-    // An inherited package is not the environment's: pip leaves it alone.
-    store.uninstall("work", "pygments").expect("pip answers");
+    // An inherited package is not the environment's: nothing is removed, and
+    // nobody is told that it was.
+    let e = store.uninstall("work", "pygments").expect_err("inherited");
+    assert!(
+        matches!(&e, KernelError::Invalid(m) if m.contains("Pygments comes from the Python")),
+        "{e:?}"
+    );
     unchanged(&before, &snapshot(&runtime));
 
     // The environment loses its marker: its interpreter is the bundle's.
@@ -379,6 +386,209 @@ fn kernel_on(python: &Path, protected: &Protected, dir: &Path) -> KernelSpec {
         protected_base: protected.is_base(python),
         runtime: protected.runtime_of(python),
     }
+}
+
+/// Seal `runtime` as `scripts/package/bundle_python.sh` does.
+fn seal(runtime: &Path) {
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/package/python_manifest.py");
+    let out = std::process::Command::new(runtime.join("bin/python3"))
+        .args(["-I", "-B"])
+        .arg(&script)
+        .arg(runtime)
+        .arg("test")
+        .output()
+        .expect("run");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// What `code` shows in a kernel on `python`.
+fn say(python: &Path, protected: &Protected, dir: &Path, code: &str) -> String {
+    let k = Kernel::start(kernel_on(python, protected, dir)).expect("start");
+    let mut h = Shown(OutputCollector::new());
+    k.execute(code, &mut h).expect("run");
+    k.shutdown(Duration::from_secs(10));
+    format!("{:?}", h.0.outputs())
+}
+
+/// The Python of an AppImage is gone when the app closes. Environments are
+/// made from a private copy, after the person agreed, and go on working.
+#[test]
+fn runtime_copy_survives_the_mount() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mount = dir.path().join(".mount_handuAb12Cd");
+    let Some(made) = runtime_copy(&mount) else {
+        return;
+    };
+    seal(&made);
+    let data = dir.path().join("data");
+    let protected = Protected::new(Some(&mount.join("app/handu_forge")), &data);
+    let store = EnvStore::new(data.join("python-envs"), protected.clone());
+    let mut new = NewEnv {
+        name: "work".into(),
+        base: made.join("bin/python3"),
+        inherit: true,
+        ..Default::default()
+    };
+    let e = store
+        .create_with(&new, &mut OpCtx::default())
+        .expect_err("asks first");
+    assert!(
+        matches!(e, KernelError::RuntimeCopyNeeded { bytes } if bytes > 10_000_000),
+        "{e:?}"
+    );
+    assert!(store.list().expect("list").is_empty());
+    assert!(!data.join("runtimes").exists());
+
+    new.copy_runtime = true;
+    let info = store
+        .create_with(&new, &mut OpCtx::default())
+        .expect("create");
+    assert_eq!(info.state, EnvState::Ready, "{info:?}");
+    assert_eq!(info.record.base.kind, BaseKind::Bundled);
+    // The second one needs no question.
+    new.name = "second".into();
+    new.copy_runtime = false;
+    store
+        .create_with(&new, &mut OpCtx::default())
+        .expect("a copy is there");
+
+    fs::remove_dir_all(&mount).expect("the app closes");
+    let store = EnvStore::new(data.join("python-envs"), protected.clone());
+    let list = store.list().expect("list");
+    assert!(
+        list.len() == 2 && list.iter().all(|e| e.state == EnvState::Ready),
+        "{list:#?}"
+    );
+    let python = store.interpreter("work").expect("interpreter");
+    let shown = say(
+        &python,
+        &protected,
+        dir.path(),
+        "import sys; print(sys.base_prefix)",
+    );
+    let copies = store.runtime_copies().expect("copies");
+    assert_eq!(copies.len(), 1);
+    assert!(shown.contains(&copies[0].id), "{shown}");
+    assert_eq!(Some(&copies[0].id), info.record.base.runtime.as_ref());
+    assert_eq!(copies[0].used_by.len(), 2);
+
+    // It stays while any environment needs it, a deleted one too.
+    let id = &copies[0].id;
+    store.retire("second").expect("retire");
+    store.retire("work").expect("retire");
+    let e = store.remove_runtime_copy(id).expect_err("still needed");
+    assert!(matches!(e, KernelError::Busy(_)), "{e:?}");
+    for d in store.deleted().expect("deleted") {
+        store.erase(&d.id, &d.name).expect("erase");
+    }
+    let freed = store.remove_runtime_copy(id).expect("remove");
+    assert!(freed > 10_000_000);
+    assert!(store.runtime_copies().expect("copies").is_empty());
+}
+
+/// An environment copied to a new data folder works there without the old
+/// one, and the original is byte for byte what it was.
+#[test]
+fn relocated_environments_work() {
+    let Some(py) = std::env::var_os("HDS_TEST_PYTHON").filter(|p| !p.is_empty()) else {
+        eprintln!("skipped: set HDS_TEST_PYTHON to a Python with ipykernel");
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (old, new) = (dir.path().join("old"), dir.path().join("a new place"));
+    let store = EnvStore::new(old.join("python-envs"), Protected::default());
+    store.create("etl", Path::new(&py), true).expect("create");
+    let wheel = make_wheel(Path::new(&py), dir.path());
+    store
+        .install_offline("etl", &[wheel], None, &[])
+        .expect("install");
+    let expected = store.packages("etl").expect("packages");
+    let old_env = old.join("python-envs/etl");
+    let original = snapshot(&old_env);
+
+    // A copy that is looked at before it is at its place.
+    let staged = dir.path().join("staged");
+    let new_env = new.join("python-envs/etl");
+    copy_tree(&old_env, &staged);
+    let map = |p: &str| {
+        let rest = Path::new(p).strip_prefix(&old).ok()?;
+        Some(new.join(rest).display().to_string())
+    };
+    // `activate` had no quotes around the path, and the new one needs them.
+    let expect = Repair::ScriptsStale("activate, activate.csh, activate.fish".into());
+    for _ in 0..2 {
+        let found = repair_copy(&staged, &old_env, &new_env, &map).expect("repair");
+        assert_eq!(found, expect);
+    }
+    fs::create_dir_all(new.join("python-envs")).expect("new");
+    fs::rename(&staged, &new_env).expect("switch");
+    unchanged(&original, &snapshot(&old_env));
+    fs::rename(&old, dir.path().join("gone")).expect("the old folder goes");
+
+    assert_eq!(
+        verify_moved(&new_env, &expected).expect("verify"),
+        Repair::Repaired
+    );
+    for program in ["pip", "hds-test-tool"] {
+        let out = std::process::Command::new(new_env.join("bin").join(program))
+            .arg("--version")
+            .output()
+            .expect("run");
+        let text = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
+        assert!(out.status.success(), "{program}: {text}");
+        assert!(text.contains("a new place"), "{program}: {text}");
+    }
+    let moved = EnvStore::new(new.join("python-envs"), Protected::default());
+    let list = moved.list().expect("list");
+    assert_eq!(list[0].state, EnvState::Ready, "{list:#?}");
+    let python = moved.interpreter("etl").expect("interpreter");
+    let shown = say(
+        &python,
+        &Protected::default(),
+        dir.path(),
+        "import hds_test_tool; print(hds_test_tool.__file__)",
+    );
+    assert!(shown.contains("a new place"), "{shown}");
+
+    // One that lost a package is not taken for a good one.
+    let mut more = expected.clone();
+    more[0].version = "0.0.1".into();
+    let found = verify_moved(&new_env, &more).expect("verify");
+    assert!(matches!(found, Repair::Unusable(_)), "{found:?}");
+}
+
+/// A wheel with one module and a program that says where it runs.
+fn make_wheel(python: &Path, dir: &Path) -> PathBuf {
+    let script = r#"
+import base64, hashlib, sys, zipfile
+info = "hds_test_tool-1.0.dist-info/"
+files = {
+    "hds_test_tool/__init__.py": "import sys\ndef main():\n    print(sys.prefix)\n",
+    info + "METADATA": "Metadata-Version: 2.1\nName: hds-test-tool\nVersion: 1.0\n",
+    info + "WHEEL": "Wheel-Version: 1.0\nGenerator: t\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+    info + "entry_points.txt": "[console_scripts]\nhds-test-tool = hds_test_tool:main\n",
+}
+record = ""
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    for name, text in files.items():
+        z.writestr(name, text)
+        digest = base64.urlsafe_b64encode(hashlib.sha256(text.encode()).digest())
+        record += f"{name},sha256={digest.rstrip(b'=').decode()},{len(text)}\n"
+    z.writestr(info + "RECORD", record + info + "RECORD,,\n")
+"#;
+    let wheel = dir.join("hds_test_tool-1.0-py3-none-any.whl");
+    let status = std::process::Command::new(python)
+        .args(["-I", "-c", script])
+        .arg(&wheel)
+        .status()
+        .expect("python");
+    assert!(status.success());
+    wheel
 }
 
 /// A sealed copy of the bundle, as release packages carry it: `%pip`

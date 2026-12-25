@@ -77,16 +77,31 @@ impl Damage {
 }
 
 #[derive(Deserialize)]
-struct Manifest {
+pub(crate) struct Manifest {
     schema: u32,
-    id: String,
+    pub(crate) id: String,
     /// Size and SHA-256 of each file.
-    files: BTreeMap<String, (u64, String)>,
+    pub(crate) files: BTreeMap<String, (u64, String)>,
     /// Target of each link, as written.
-    links: BTreeMap<String, String>,
+    pub(crate) links: BTreeMap<String, String>,
 }
 
 impl Manifest {
+    /// The manifest of the runtime `dir`; `None` when there is none that
+    /// can be used.
+    pub(crate) fn read(dir: &Path) -> Option<Self> {
+        fs_guard::open_regular_nofollow(&dir.join(MANIFEST))
+            .and_then(|f| fs_guard::read_bounded(f, MAX_MANIFEST))
+            .ok()
+            .flatten()
+            .and_then(|b| serde_json::from_slice::<Manifest>(&b).ok())
+            .filter(Manifest::is_sound)
+    }
+
+    pub(crate) fn bytes(&self) -> u64 {
+        self.files.values().map(|(size, _)| size).sum()
+    }
+
     /// The SHA-256 over one line per entry: files in the order of their
     /// paths, then links. `python_manifest.py` computes the same.
     fn computed_id(&self) -> String {
@@ -110,6 +125,24 @@ impl Manifest {
                 .all(|p| fs_guard::is_plain_relative(p, cfg!(windows)))
             && self.id == self.computed_id()
     }
+}
+
+/// The id in the manifest of the runtime `dir`. Read again only when the
+/// file has changed: it is large, and every environment asks for it.
+pub(crate) fn id(dir: &Path) -> Option<String> {
+    type Seen = (std::time::SystemTime, u64, Option<String>);
+    static SEEN: Mutex<BTreeMap<PathBuf, Seen>> = Mutex::new(BTreeMap::new());
+    let meta = fs::symlink_metadata(dir.join(MANIFEST)).ok()?;
+    let stamp = (meta.modified().ok()?, meta.len());
+    let mut seen = SEEN.lock();
+    if let Some((time, len, id)) = seen.get(dir)
+        && (*time, *len) == stamp
+    {
+        return id.clone();
+    }
+    let id = Manifest::read(dir).map(|m| m.id);
+    seen.insert(dir.to_path_buf(), (stamp.0, stamp.1, id.clone()));
+    id
 }
 
 enum Found {
@@ -233,13 +266,7 @@ fn compare(
         }
         _ => {}
     }
-    let manifest = fs_guard::open_regular_nofollow(&file)
-        .and_then(|f| fs_guard::read_bounded(f, MAX_MANIFEST))
-        .ok()
-        .flatten()
-        .and_then(|b| serde_json::from_slice::<Manifest>(&b).ok())
-        .filter(Manifest::is_sound);
-    let Some(manifest) = manifest else {
+    let Some(manifest) = Manifest::read(dir) else {
         return Some(Integrity::Changed(Damage {
             changed: vec![MANIFEST.into()],
             changed_total: 1,

@@ -1,5 +1,6 @@
 //! Finding and describing a Python interpreter. The app never searches the
-//! system for Python on its own: it uses the interpreter bundled with the
+//! system for Python on its own ([`discover`](crate::discover) runs when a
+//! person asks): it uses the interpreter bundled with the
 //! app, or one the user chose. A probe runs the interpreter in isolated
 //! mode (`-I`) and reports its version and the packages notebooks need.
 
@@ -10,7 +11,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::error::{KernelError, KernelResult};
-use crate::process;
+use crate::process::{self, CancelToken};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PythonInfo {
@@ -22,6 +23,15 @@ pub struct PythonInfo {
     pub ipykernel: Option<String>,
     pub pyarrow: Option<String>,
     pub pandas: Option<String>,
+    /// For a virtual environment, the interpreter it was made from.
+    pub base_executable: PathBuf,
+    /// New environments can be made from it. Debian and Ubuntu keep the
+    /// module that needs in a package of its own.
+    pub has_ensurepip: bool,
+    /// The processor it was built for, such as `x86_64`.
+    pub machine: String,
+    /// Where its own packages are.
+    pub site_packages: PathBuf,
 }
 
 impl PythonInfo {
@@ -32,8 +42,8 @@ impl PythonInfo {
 }
 
 const PROBE: &str = r#"
-import json, sys
-from importlib import metadata
+import json, platform, sys, sysconfig
+from importlib import metadata, util
 def v(name):
     try:
         return metadata.version(name)
@@ -46,6 +56,10 @@ print(json.dumps({
     "ipykernel": v("ipykernel"),
     "pyarrow": v("pyarrow"),
     "pandas": v("pandas"),
+    "base_executable": getattr(sys, "_base_executable", None) or sys.executable,
+    "has_ensurepip": util.find_spec("ensurepip") is not None,
+    "machine": platform.machine(),
+    "site_packages": sysconfig.get_path("purelib"),
 }))
 "#;
 
@@ -57,6 +71,10 @@ struct Probe {
     ipykernel: Option<String>,
     pyarrow: Option<String>,
     pandas: Option<String>,
+    base_executable: PathBuf,
+    has_ensurepip: bool,
+    machine: String,
+    site_packages: PathBuf,
 }
 
 /// Run `executable` and describe it. Fails if it is not a working Python
@@ -64,6 +82,14 @@ struct Probe {
 /// path of the Pythons a kernel starts (HDS-116), and are past their end of
 /// life.
 pub fn probe(executable: &Path) -> KernelResult<PythonInfo> {
+    probe_within(executable, Duration::from_secs(30), &CancelToken::new())
+}
+
+pub(crate) fn probe_within(
+    executable: &Path,
+    timeout: Duration,
+    cancel: &CancelToken,
+) -> KernelResult<PythonInfo> {
     if !executable.is_file() {
         return Err(KernelError::NoPython(format!(
             "{} is not a file",
@@ -73,7 +99,7 @@ pub fn probe(executable: &Path) -> KernelResult<PythonInfo> {
     let mut cmd = Command::new(executable);
     // `-B`: looking at a Python writes no byte code into it.
     cmd.args(["-I", "-B", "-c", PROBE]);
-    let out = process::run(cmd, Duration::from_secs(30), "the Python probe")?;
+    let out = process::run_cancellable(cmd, timeout, "the Python probe", cancel)?;
     if !out.success() {
         return Err(KernelError::NoPython(format!(
             "{} did not run as Python: {}",
@@ -107,6 +133,10 @@ pub fn probe(executable: &Path) -> KernelResult<PythonInfo> {
         ipykernel: p.ipykernel,
         pyarrow: p.pyarrow,
         pandas: p.pandas,
+        base_executable: p.base_executable,
+        has_ensurepip: p.has_ensurepip,
+        machine: p.machine,
+        site_packages: p.site_packages,
     })
 }
 

@@ -5,9 +5,10 @@
 //! its `pyvenv.cfg`, looks like an environment while its interpreter works
 //! on the installation itself (HDS-162).
 //!
-//! [`EnvTarget`] is the proof that a folder was checked. Only
+//! [`EnvTarget`] is the proof that a folder was checked, and that nobody
+//! else uses or changes it. Only
 //! [`EnvStore::target`](crate::env::EnvStore::target) makes one, and the
-//! functions that build pip commands take nothing else.
+//! functions that change packages take nothing else.
 
 use std::ffi::OsString;
 use std::fs;
@@ -19,6 +20,7 @@ use serde::Deserialize;
 
 use crate::env::validate_name;
 use crate::error::{KernelError, KernelResult};
+use crate::lock::EnvLock;
 use crate::{process, python};
 
 /// What a person is told when something would change the bundled Python.
@@ -53,6 +55,11 @@ impl Protected {
             .into_iter()
             .flatten()
             .any(|root| real.starts_with(real_path(root)))
+    }
+
+    /// The folder of the app's private copies of it.
+    pub(crate) fn copies(&self) -> Option<&Path> {
+        self.copies.as_deref()
     }
 
     /// The protected runtime folder `python` runs from, also when it is the
@@ -106,7 +113,7 @@ pub(crate) fn real_path(path: &Path) -> PathBuf {
 /// The `pyvenv.cfg` that makes `python` a virtual environment's
 /// interpreter. Python looks beside the executable and one folder up,
 /// without following a link to the executable.
-fn venv_config(python: &Path) -> Option<PathBuf> {
+pub(crate) fn venv_config(python: &Path) -> Option<PathBuf> {
     let bin = python.parent()?;
     [Some(bin), bin.parent()]
         .into_iter()
@@ -116,22 +123,35 @@ fn venv_config(python: &Path) -> Option<PathBuf> {
 }
 
 /// The `home` a `pyvenv.cfg` names: the folder of the base interpreter.
-fn venv_home(config: &Path) -> Option<PathBuf> {
+pub(crate) fn venv_home(config: &Path) -> Option<PathBuf> {
+    config_value(config, "home").map(PathBuf::from)
+}
+
+/// The value of `key` in a `pyvenv.cfg`.
+pub(crate) fn config_value(config: &Path, key: &str) -> Option<String> {
     const MAX: u64 = 64 * 1024;
     let bytes = hds_core::fs_guard::read_regular_bounded(config, MAX).ok()??;
     String::from_utf8_lossy(&bytes).lines().find_map(|l| {
-        let (key, value) = l.split_once('=')?;
+        let (k, value) = l.split_once('=')?;
         let value = value.trim();
-        (key.trim().eq_ignore_ascii_case("home") && !value.is_empty()).then(|| value.into())
+        (k.trim().eq_ignore_ascii_case(key) && !value.is_empty()).then(|| value.to_string())
     })
 }
 
-/// A virtual environment of the app that was checked and may be changed.
+/// A virtual environment of the app that was checked.
+#[derive(Debug)]
+pub(crate) struct Checked {
+    pub(crate) name: String,
+    pub(crate) dir: PathBuf,
+    pub(crate) python: PathBuf,
+}
+
+/// A virtual environment of the app that was checked, and is locked for a
+/// change.
 #[derive(Debug)]
 pub struct EnvTarget {
-    name: String,
-    dir: PathBuf,
-    python: PathBuf,
+    env: Checked,
+    lock: EnvLock,
 }
 
 /// Where the environment's own interpreter says pip would install.
@@ -152,7 +172,7 @@ struct Places {
     installs: Vec<PathBuf>,
 }
 
-impl EnvTarget {
+impl Checked {
     /// Check the environment `name` below `root`, first as files, then by
     /// asking its interpreter where it would install.
     pub(crate) fn check(root: &Path, name: &str, protected: &Protected) -> KernelResult<Self> {
@@ -195,17 +215,36 @@ impl EnvTarget {
             python,
         })
     }
+}
+
+impl EnvTarget {
+    /// Check the environment and lock it.
+    pub(crate) fn check(root: &Path, name: &str, protected: &Protected) -> KernelResult<Self> {
+        let env = Checked::check(root, name, protected)?;
+        let lock = EnvLock::exclusive(root, name)?;
+        // Someone may have changed it before the lock was taken.
+        check_files(root, name, protected)?;
+        Ok(Self { env, lock })
+    }
 
     pub fn name(&self) -> &str {
-        &self.name
+        &self.env.name
     }
 
     pub fn dir(&self) -> &Path {
-        &self.dir
+        &self.env.dir
     }
 
     pub fn python(&self) -> &Path {
-        &self.python
+        &self.env.python
+    }
+
+    pub(crate) fn env(&self) -> &Checked {
+        &self.env
+    }
+
+    pub(crate) fn lock(&self) -> &EnvLock {
+        &self.lock
     }
 }
 

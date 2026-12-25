@@ -22,7 +22,11 @@ hmac.workspace = true
 hex.workspace = true
 bytes.workspace = true
 zeromq.workspace = true
+tracing.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "macros"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
 
 [dev-dependencies]
 

@@ -27,6 +27,20 @@ pub enum KernelError {
     /// folder that is not one of the app's environments.
     #[error("{0}")]
     Protected(String),
+    /// Someone else works on or with the environment.
+    #[error("{0}")]
+    Busy(String),
+    /// The environment is no longer as it was when a change was planned.
+    #[error("{0}")]
+    Stale(String),
+    /// The app runs from an AppImage, whose Python is gone when the app
+    /// closes: an environment needs a private copy of it, and the person has
+    /// to agree to that.
+    #[error(
+        "environments need a copy of the bundled Python that stays when the app is closed ({} MB)",
+        bytes.div_ceil(1_000_000)
+    )]
+    RuntimeCopyNeeded { bytes: u64 },
     #[error("cancelled")]
     Cancelled,
     #[error("{0} already exists")]

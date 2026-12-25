@@ -325,6 +325,8 @@ pub struct Kernel {
     /// The private folder of the socket files, when the runtime folder's
     /// path is too long for them. Removed with the kernel.
     _socket_dir: Option<tempfile::TempDir>,
+    /// The lock on its environment, until the process has ended.
+    lease: parking_lot::Mutex<Option<crate::lock::EnvLock>>,
 }
 
 /// Where an `ipc` kernel's socket files go: `<runtime>/k-<id>-<n>`, in the
@@ -545,6 +547,8 @@ impl Kernel {
         if let Some(runtime) = &spec.runtime {
             crate::integrity::before_kernel(runtime)?;
         }
+        // Held until the kernel is gone: nobody changes its packages.
+        let lease = crate::lock::for_kernel(&spec.python)?;
         create_private_dir(&spec.runtime_dir)?;
         let startup = spec.runtime_dir.join("ipython/profile_default/startup");
         fs::create_dir_all(&startup).map_err(|e| KernelError::io(&startup, e))?;
@@ -766,6 +770,7 @@ impl Kernel {
             refused,
             info: Value::Null,
             _socket_dir: socket_dir,
+            lease: parking_lot::Mutex::new(lease),
         };
         match kernel.handshake(deadline) {
             Ok(info) => {
@@ -872,7 +877,12 @@ impl Kernel {
     }
 
     pub fn is_alive(&self) -> bool {
-        self.exit_status().is_none()
+        let alive = self.exit_status().is_none();
+        if !alive {
+            // A kernel that crashed does not keep its environment locked.
+            *self.lease.lock() = None;
+        }
+        alive
     }
 
     /// Run `code` and wait until the kernel is idle again.
@@ -1027,6 +1037,7 @@ impl Kernel {
             let _ = c.kill();
         }
         let _ = c.wait();
+        *self.lease.lock() = None;
         let _ = fs::remove_file(&self.conn_file);
         // ipykernel removes its socket files when it exits, not when stopped.
         for f in self.conn.socket_files() {
