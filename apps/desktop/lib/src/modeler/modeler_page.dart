@@ -4,7 +4,7 @@ import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../app/app_controller.dart' show describeTime;
+import '../app/app_controller.dart' show describeError, describeTime;
 import '../app/scope.dart';
 import '../connections/connection_dialogs.dart';
 import '../engine/engine.dart';
@@ -323,7 +323,14 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
   }
 
   Future<void> _suggest() async {
-    final list = await _ctl.suggestions();
+    final app = AppScope.of(context).app;
+    final List<RelationshipSuggestionDto> list;
+    try {
+      list = await _ctl.suggestions();
+    } catch (e) {
+      app.notify('Could not suggest relationships: ${describeError(e)}', isError: true);
+      return;
+    }
     final m = _ctl.model;
     if (!mounted || m == null) {
       return;
@@ -396,6 +403,7 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
         children: <Widget>[
           _toolbar(context, m, matches),
           if (_ctl.busy) const HdsActivityBar(),
+          if (_ctl.saveError != null) _saveProblem(context, m),
           Expanded(
             child: ResizableSplit(
               axis: Axis.horizontal,
@@ -459,6 +467,59 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
             ),
           ),
           if (_issuesOpen) _issuesPanel(context),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _discard(ModelDoc m) async {
+    final ok = await confirmAction(
+      context,
+      title: 'Discard the unsaved changes to "${m.name}"?',
+      message: 'The model closes. Its file keeps what was saved last.',
+      confirm: 'Discard',
+      destructive: true,
+    );
+    if (ok) {
+      await _ctl.discardAndClose();
+    }
+  }
+
+  /// Why the model is not saved, and what can be done with the edits. The
+  /// model stays open and can still be edited.
+  Widget _saveProblem(BuildContext context, ModelDoc m) {
+    final c = context.hds;
+    return Container(
+      key: const ValueKey<String>('model-save-problem'),
+      decoration: BoxDecoration(
+        color: c.panel,
+        border: Border(bottom: BorderSide(color: c.border)),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.sm),
+      child: Row(
+        children: <Widget>[
+          Icon(Icons.error_outline, size: HdsSize.iconMd, color: c.danger),
+          const SizedBox(width: HdsSpace.md),
+          Expanded(
+            child: Text(
+              'This model is not saved: ${_ctl.saveError}. Your changes are still here.',
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          const SizedBox(width: HdsSpace.md),
+          TextButton(
+            key: const ValueKey<String>('model-save-discard'),
+            onPressed: _ctl.busy ? null : () => _discard(m),
+            child: const Text('Discard…'),
+          ),
+          TextButton(onPressed: _ctl.busy ? null : _export, child: const Text('Export…')),
+          const SizedBox(width: HdsSpace.sm),
+          FilledButton(
+            key: const ValueKey<String>('model-save-retry'),
+            onPressed: _ctl.saving ? null : () => unawaited(_ctl.flush()),
+            child: const Text('Retry'),
+          ),
         ],
       ),
     );
@@ -560,11 +621,13 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
               ),
               if (wide) ...<Widget>[const SizedBox(width: HdsSpace.lg), Text(ModelDoc.dialectLabel(m.dialect), style: quiet)],
               const SizedBox(width: HdsSpace.lg),
-              Text(
-                status,
-                key: const ValueKey<String>('model-status'),
-                style: ctl.saveError != null ? quiet?.copyWith(color: c.danger) : quiet,
-              ),
+              // Where there is no room, the notice below the toolbar says it.
+              if (!narrow || ctl.saveError == null)
+                Text(
+                  status,
+                  key: const ValueKey<String>('model-status'),
+                  style: ctl.saveError != null ? quiet?.copyWith(color: c.danger) : quiet,
+                ),
               const ToolbarSeparator(),
               ToolbarIconButton(icon: Icons.undo, tooltip: 'Undo', onPressed: ctl.canUndo && !busy ? ctl.undo : null),
               ToolbarIconButton(icon: Icons.redo, tooltip: 'Redo', onPressed: ctl.canRedo && !busy ? ctl.redo : null),

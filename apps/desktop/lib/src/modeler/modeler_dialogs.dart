@@ -464,17 +464,16 @@ class _MigrationDialogState extends State<MigrationDialog> {
   bool _working = false;
 
   Future<void> _toggleDrops(bool value) async {
-    setState(() {
-      _dropTables = value;
-      _working = true;
-    });
+    setState(() => _working = true);
     final plan = await widget.controller.compareWithDatabase(widget.connectionId, widget.database, widget.schema, dropMissingTables: value);
     if (!mounted) {
       return;
     }
     setState(() {
       _working = false;
+      // A failed comparison leaves the old plan, and the choice it was made for.
       if (plan != null) {
+        _dropTables = value;
         _plan = plan;
       }
     });
@@ -670,7 +669,14 @@ Future<void> reverseEngineerFlow(BuildContext context, ModelerController ctl) as
 
 /// Save a named version or restore an earlier one.
 Future<void> showVersions(BuildContext context, ModelerController ctl) async {
-  final versions = await ctl.versions();
+  final app = AppScope.of(context).app;
+  final List<ModelVersionDto> versions;
+  try {
+    versions = await ctl.versions();
+  } catch (e) {
+    app.notify('Could not list versions: ${describeError(e)}', isError: true);
+    return;
+  }
   if (!context.mounted) {
     return;
   }
@@ -697,7 +703,6 @@ Future<void> showVersions(BuildContext context, ModelerController ctl) async {
                         const SizedBox(width: HdsSpace.md),
                         TextButton(
                           onPressed: () async {
-                            final app = AppScope.of(context).app;
                             if (await ctl.restoreVersion(v.path)) {
                               app.notify('Restored "${name(v)}". Undo returns to the previous state.');
                               if (context.mounted) {

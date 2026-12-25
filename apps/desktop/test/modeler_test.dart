@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -12,6 +13,7 @@ import 'package:handu_forge/src/modeler/alignment.dart';
 import 'package:handu_forge/src/modeler/model_canvas.dart';
 import 'package:handu_forge/src/modeler/model_doc.dart';
 import 'package:handu_forge/src/modeler/modeler_controller.dart';
+import 'package:handu_forge/src/platform/file_dialogs.dart';
 import 'package:handu_forge/src/shell/shell.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -21,6 +23,60 @@ import 'fake_engine.dart';
 class _RefusingImports extends FakeEngine {
   @override
   Future<String> importModelFile(String path) async => throw Exception('not a data model');
+}
+
+/// Refuses or holds saves, and refuses the analysis calls, on demand.
+class _TroubledEngine extends FakeEngine {
+  String? saveFailure;
+  bool refuse = false;
+
+  /// The saves that wait, in the order they came, when [hold] is set.
+  bool hold = false;
+  final List<Completer<void>> held = <Completer<void>>[];
+
+  @override
+  Future<void> saveModel(String modelJson) async {
+    if (saveFailure case final why?) {
+      throw Exception(why);
+    }
+    if (hold) {
+      final gate = Completer<void>();
+      held.add(gate);
+      await gate.future;
+    }
+    await super.saveModel(modelJson);
+  }
+
+  @override
+  Future<void> deleteModel(String id) async => refuse ? throw Exception('the folder is read-only') : super.deleteModel(id);
+
+  @override
+  Future<List<ModelVersionDto>> listModelVersions(String id) async =>
+      refuse ? throw Exception('the history cannot be read') : super.listModelVersions(id);
+
+  @override
+  Future<List<RelationshipSuggestionDto>> suggestModelRelationships(String modelJson) async =>
+      refuse ? throw Exception('no answer') : super.suggestModelRelationships(modelJson);
+
+  @override
+  Future<MigrationPlanDto> diffModelWithConnection(
+    String modelJson,
+    String connectionId,
+    String database,
+    String? schema, {
+    bool dropMissingTables = false,
+  }) async => refuse
+      ? throw Exception('the connection was lost')
+      : super.diffModelWithConnection(modelJson, connectionId, database, schema, dropMissingTables: dropMissingTables);
+}
+
+class _PickedFile extends FileDialogs {
+  const _PickedFile(this.path);
+
+  final String path;
+
+  @override
+  Future<String?> openLocation({required String label, List<String> extensions = const <String>[]}) async => path;
 }
 
 /// Lists one version saved at [stamp], as the engine writes it (RFC 3339, UTC).
@@ -35,11 +91,17 @@ class _StampedVersions extends FakeEngine {
   ];
 }
 
-Future<AppScope> pumpModeler(WidgetTester tester, FakeEngine engine, {bool project = true, Size size = const Size(1600, 1000)}) async {
+Future<AppScope> pumpModeler(
+  WidgetTester tester,
+  FakeEngine engine, {
+  bool project = true,
+  Size size = const Size(1600, 1000),
+  FileDialogs dialogs = const FileDialogs(),
+}) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  await tester.pumpWidget(HanduForgeApp(engine: engine, checkUpdatesOnLaunch: false, healthCheckInterval: null));
+  await tester.pumpWidget(HanduForgeApp(engine: engine, dialogs: dialogs, checkUpdatesOnLaunch: false, healthCheckInterval: null));
   await tester.pumpAndSettle();
   final scope = AppScope.of(tester.element(find.byType(Shell)));
   if (project) {
@@ -831,6 +893,209 @@ void main() {
     scope.modeler.undo();
     await tester.pumpAndSettle();
     expect(find.descendant(of: database, matching: find.text('SQLite')).hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('a model that cannot be saved stays open with its edits until they are saved or given up', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpModeler(tester, engine, size: const Size(800, 560));
+    engine.modelFiles['m1'] = shopJson();
+    engine.modelFiles['m2'] = shopJson().replaceFirst('"m1"', '"m2"');
+    final ctl = scope.modeler;
+    await ctl.open('m1');
+    await tester.pumpAndSettle();
+    engine.saveFailure = 'the disk is full';
+    ctl.edit((ModelDoc m) => m.name = 'Renamed');
+    await settleTimers(tester);
+    expect(find.byKey(const ValueKey<String>('model-save-problem')), findsOneWidget);
+    expect(find.textContaining('the disk is full'), findsWidgets);
+    expect(tester.takeException(), isNull);
+
+    // Nothing that would replace or close it goes on.
+    await tester.tap(find.byTooltip('All models'));
+    await tester.pumpAndSettle();
+    expect(ctl.model?.name, 'Renamed');
+    expect(await ctl.open('m2'), isFalse);
+    expect(await ctl.create('Other', 'sqlite'), isFalse);
+    expect(await ctl.importFile('/shared/sales.hdm.json'), isFalse);
+    expect(await ctl.reverseEngineer('c1', 'app', null, 'Imported'), isNull);
+    expect(engine.modelFiles.keys, <String>['m1', 'm2'], reason: 'nothing was created that is not shown');
+    expect(ctl.model?.name, 'Renamed');
+
+    // The project stays open too, and the model is brought to the front.
+    scope.app.setWorkspace(Workspace.home);
+    await scope.app.closeProject();
+    await tester.pumpAndSettle();
+    expect(scope.app.project, isNotNull);
+    expect(scope.app.workspace, Workspace.modeler);
+    expect(ctl.model?.name, 'Renamed');
+
+    // Saving works again.
+    engine.saveFailure = null;
+    await tester.tap(find.byKey(const ValueKey<String>('model-save-retry')));
+    await tester.pumpAndSettle();
+    expect(ModelDoc.fromJson(engine.modelFiles['m1']!).name, 'Renamed');
+    expect(find.byKey(const ValueKey<String>('model-save-problem')), findsNothing);
+
+    // Giving up the edits asks first, and then lets go.
+    engine.saveFailure = 'the disk is full';
+    ctl.edit((ModelDoc m) => m.name = 'Again');
+    await settleTimers(tester);
+    await tester.tap(find.byKey(const ValueKey<String>('model-save-discard')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(ctl.model?.name, 'Again');
+    await tester.tap(find.byKey(const ValueKey<String>('model-save-discard')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Discard'));
+    await tester.pumpAndSettle();
+    expect(ctl.model, isNull);
+    expect(ModelDoc.fromJson(engine.modelFiles['m1']!).name, 'Renamed');
+    await scope.app.closeProject();
+    await tester.pumpAndSettle();
+    expect(scope.app.project, isNull);
+  });
+
+  testWidgets('saves never overlap, and closing waits for the last edit', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpModeler(tester, engine);
+    engine.modelFiles['m1'] = shopJson();
+    final ctl = scope.modeler;
+    await ctl.open('m1');
+    engine.hold = true;
+    ctl.edit((ModelDoc m) => m.name = 'First');
+    final first = ctl.flush();
+    ctl.edit((ModelDoc m) => m.name = 'Second');
+    final closing = ctl.close();
+    await tester.pump();
+    expect(engine.held, hasLength(1), reason: 'an older save must not be able to finish last');
+    engine.held[0].complete();
+    await tester.pump();
+    expect(engine.held, hasLength(2));
+    expect(ctl.model?.name, 'Second');
+    engine.held[1].complete();
+    await first;
+    await closing;
+    await tester.pumpAndSettle();
+    expect(ctl.model, isNull);
+    expect(ModelDoc.fromJson(engine.modelFiles['m1']!).name, 'Second');
+  });
+
+  testWidgets('undoing during a save still leaves the undone state in the file', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpModeler(tester, engine);
+    engine.modelFiles['m1'] = shopJson();
+    final ctl = scope.modeler;
+    await ctl.open('m1');
+    final original = ctl.model!.name;
+    engine.hold = true;
+    ctl.edit((ModelDoc m) => m.name = 'Changed');
+    final saving = ctl.flush();
+    ctl.undo();
+    final closing = ctl.close();
+    await tester.pump();
+    engine.hold = false;
+    engine.held.single.complete();
+    await saving;
+    await closing;
+    await tester.pumpAndSettle();
+    expect(ModelDoc.fromJson(engine.modelFiles['m1']!).name, original);
+  });
+
+  testWidgets('a deletion that fails keeps the model and its edits; one during a save does not bring it back', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpModeler(tester, engine);
+    engine.modelFiles['m1'] = shopJson();
+    final ctl = scope.modeler;
+    await ctl.open('m1');
+    ctl.edit((ModelDoc m) => m.name = 'Renamed');
+    engine.refuse = true;
+    expect(await ctl.delete('m1'), isFalse);
+    expect(ctl.model?.name, 'Renamed');
+    await settleTimers(tester);
+    expect(ModelDoc.fromJson(engine.modelFiles['m1']!).name, 'Renamed', reason: 'the pending save was not forgotten');
+
+    engine
+      ..refuse = false
+      ..hold = true;
+    ctl.edit((ModelDoc m) => m.name = 'Late');
+    final saving = ctl.flush();
+    final deleting = ctl.delete('m1');
+    await tester.pump();
+    engine.hold = false;
+    engine.held.single.complete();
+    await saving;
+    expect(await deleting, isTrue);
+    await settleTimers(tester);
+    expect(engine.modelFiles, isEmpty);
+    expect(ctl.model, isNull);
+  });
+
+  testWidgets('versions and suggestions that cannot be read are not shown as "none"', (WidgetTester tester) async {
+    final engine = _TroubledEngine()..refuse = true;
+    final scope = await pumpModeler(tester, engine);
+    engine.modelFiles['m1'] = shopJson();
+    await scope.modeler.open('m1');
+    await tester.pumpAndSettle();
+    scope.app.notifications.clear();
+    await tester.tap(find.byTooltip('Versions'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('No versions saved yet'), findsNothing);
+    expect(scope.app.notifications.records.first.notice.message, contains('the history cannot be read'));
+    await tester.tap(find.byTooltip('Suggest relationships'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('No likely relationships'), findsNothing);
+    expect(scope.app.notifications.records.first.notice.message, contains('no answer'));
+  });
+
+  testWidgets('the drop choice of a comparison always matches the plan shown', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpModeler(tester, engine);
+    engine.modelFiles['m1'] = shopJson();
+    await scope.modeler.open('m1');
+    final profile = await scope.connections.save(request('Warehouse', password: 'secret'));
+    await scope.connections.connect(profile!.id);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Compare with database'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey<String>('target-connection')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Warehouse').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Compare'));
+    await tester.pumpAndSettle();
+    final drops = find.byKey(const ValueKey<String>('migration-drop-tables'));
+    await tester.tap(drops);
+    await tester.pumpAndSettle();
+    expect(tester.widget<CheckboxListTile>(drops).value, isTrue);
+    // The plan still drops tables, so the box may not say otherwise.
+    engine.refuse = true;
+    await tester.tap(drops);
+    await tester.pumpAndSettle();
+    expect(tester.widget<CheckboxListTile>(drops).value, isTrue);
+  });
+
+  testWidgets('a table whose only issue is a warning is not marked with an error', (WidgetTester tester) async {
+    final engine = FakeEngine()
+      ..modelIssues = const <ModelIssueDto>[
+        ModelIssueDto(severity: 'warning', code: 'no_primary_key', message: 'orders has no key', entityId: 'e2'),
+      ];
+    final scope = await pumpModeler(tester, engine);
+    engine.modelFiles['m1'] = shopJson();
+    await scope.modeler.open('m1');
+    await settleTimers(tester);
+    final card = find.byWidgetPredicate((Widget w) => w is EntityCard && w.entity.id == 'e2');
+    expect(find.descendant(of: card, matching: find.byIcon(Icons.warning_amber_outlined)), findsOneWidget);
+    expect(find.descendant(of: card, matching: find.byIcon(Icons.error_outline)), findsNothing);
+  });
+
+  testWidgets('the "Import file" button imports the file that was chosen', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    final scope = await pumpModeler(tester, engine, dialogs: const _PickedFile('/shared/sales.hdm.json'));
+    await tester.tap(find.text('Import file'));
+    await tester.pumpAndSettle();
+    expect(engine.calls, contains('importModelFile:/shared/sales.hdm.json'));
+    expect(scope.modeler.model?.name, 'Imported');
   });
 
   for (final size in const <Size>[Size(800, 560), Size(1024, 640), Size(1280, 720), Size(3840, 2160)]) {

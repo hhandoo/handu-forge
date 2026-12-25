@@ -292,6 +292,7 @@ class _ModelCanvasState extends State<ModelCanvas> {
                 selected: _ctl.selectedEntities.contains(e.id),
                 highlighted: widget.highlight.contains(e.id),
                 issues: _ctl.issues.where((ModelIssueDto i) => i.entityId == e.id).length,
+                hasError: _ctl.issues.any((ModelIssueDto i) => i.entityId == e.id && i.severity == 'error'),
               ),
             ),
           ),
@@ -308,6 +309,7 @@ class EntityCard extends StatelessWidget {
     this.selected = false,
     this.highlighted = false,
     this.issues = 0,
+    this.hasError = false,
   });
 
   final EntityDoc entity;
@@ -315,6 +317,9 @@ class EntityCard extends StatelessWidget {
   final bool selected;
   final bool highlighted;
   final int issues;
+
+  /// Whether one of the [issues] is an error, not only a warning.
+  final bool hasError;
 
   static IconData roleIcon(String role) => switch (role) {
     'fact' => Icons.functions,
@@ -368,7 +373,11 @@ class EntityCard extends StatelessWidget {
                   if (issues > 0)
                     Tooltip(
                       message: countOf(issues, 'issue'),
-                      child: Icon(Icons.error_outline, size: HdsSize.iconSm, color: c.danger),
+                      child: Icon(
+                        hasError ? Icons.error_outline : Icons.warning_amber_outlined,
+                        size: HdsSize.iconSm,
+                        color: hasError ? c.danger : c.warning,
+                      ),
                     ),
                 ],
               ),
