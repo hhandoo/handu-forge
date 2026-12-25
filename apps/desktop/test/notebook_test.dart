@@ -106,14 +106,15 @@ class SaveEngine extends FakeEngine {
 }
 
 /// An engine whose Python cells can be refused the way the real one does it:
-/// the stream ends without an event. A restart can be held.
+/// the stream holds the reason and no event. A restart can be held.
 class RefusingEngine extends SaveEngine {
   bool refuse = false;
   Completer<void>? restartGate;
 
   @override
-  Stream<CellEventDto> kernelExecute(int id, String code, {String? warehouse, String paramsJson = '{}'}) =>
-      refuse ? const Stream<CellEventDto>.empty() : super.kernelExecute(id, code, warehouse: warehouse, paramsJson: paramsJson);
+  Stream<CellEventDto> kernelExecute(int id, String code, {String? warehouse, String paramsJson = '{}'}) => refuse
+      ? Stream<CellEventDto>.error(Exception('review its code and choose Trust'))
+      : super.kernelExecute(id, code, warehouse: warehouse, paramsJson: paramsJson);
 
   @override
   Future<KernelDto> kernelRestart(int id) async {
@@ -1783,7 +1784,7 @@ void main() {
     await settle(tester);
     expect(nb.conflict, isTrue);
     await tapKey(tester, 'nb-run-a');
-    expect(noticed(scope, 'The cell was not run'), isTrue);
+    expect(noticed(scope, 'The cell was not run: review its code and choose Trust'), isTrue);
     expect(find.text('one'), findsOneWidget);
     expect(countOf(tester, 'a'), '[1]');
     expect(nb.cell('a')!.status, 'ok');

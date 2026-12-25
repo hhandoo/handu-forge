@@ -292,6 +292,14 @@ pub fn remind_update_later(hours: u32) -> Result<()> {
 /// Download and verify the last offered update, streaming progress. The
 /// final event carries the install plan for the confirmation dialog.
 pub fn download_update(sink: StreamSink<DownloadProgress>) -> Result<()> {
+    // As in `kernel_execute`: a returned error would reach no caller.
+    if let Err(e) = download_into(&sink) {
+        let _ = sink.add_error(e);
+    }
+    Ok(())
+}
+
+fn download_into(sink: &StreamSink<DownloadProgress>) -> Result<()> {
     let st = state::get()?;
     let offer: UpdateOffer = st
         .store

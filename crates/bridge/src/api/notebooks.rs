@@ -1435,10 +1435,16 @@ pub fn kernel_execute(
     params_json: String,
     sink: StreamSink<CellEventDto>,
 ) -> Result<()> {
-    kernel_execute_with(id, code, warehouse, params_json, &mut |ev| {
+    let result = kernel_execute_with(id, code, warehouse, params_json, &mut |ev| {
         // The UI may have gone away; the run still completes.
         let _ = sink.add(ev);
-    })
+    });
+    // The reason goes through the stream: an error returned beside a stream
+    // reaches no caller in Dart, only its handler for uncaught errors.
+    if let Err(e) = result {
+        let _ = sink.add_error(e);
+    }
+    Ok(())
 }
 
 /// `kernel_execute` with events passed to `emit` (used by tests).

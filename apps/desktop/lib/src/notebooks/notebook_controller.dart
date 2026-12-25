@@ -1611,13 +1611,9 @@ class NotebookController extends ChangeNotifier {
         return false;
       }
       if (!ran) {
-        // The engine refused the cell. Its reason does not reach the stream,
-        // which only ends.
+        // The stream ended without a word from the engine.
         undo();
-        app.notify(
-          'The cell was not run. If something else changed the notebook file, choose which version to keep, then review and trust it.',
-          isError: true,
-        );
+        app.notify('The cell was not run.', isError: true);
       }
       return ok;
     } catch (e) {
@@ -1630,7 +1626,7 @@ class NotebookController extends ChangeNotifier {
         // Refused: the last result stands.
         undo();
       }
-      app.notify(describeError(e), isError: true);
+      app.notify(ran ? describeError(e) : 'The cell was not run: ${describeError(e)}', isError: true);
       return false;
     } finally {
       c.running = false;
