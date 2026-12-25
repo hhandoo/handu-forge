@@ -218,15 +218,16 @@ class _ShellState extends State<Shell> {
         category: 'View',
         label: 'Close tab',
         shortcut: primary(LogicalKeyboardKey.keyW),
-        enabled:
-            (app.workspace == Workspace.explorer && scope.explorer.activeTab != null) ||
-            (app.workspace == Workspace.sqlStudio && scope.sqlStudio.active != null),
+        // Not tied to the open tabs: the shell does not rebuild on every SQL Studio change.
+        enabled: _hasTabs(app.workspace),
         run: () async {
+          if (app.workspace == Workspace.explorer) {
+            await scope.explorer.closeActive();
+            return;
+          }
           final sqlTab = scope.sqlStudio.active;
           if (app.workspace == Workspace.sqlStudio && sqlTab != null) {
             await closeSqlTab(context, scope.sqlStudio, sqlTab);
-          } else {
-            await scope.explorer.closeActive();
           }
         },
       ),
@@ -708,8 +709,9 @@ class _ProjectMenu extends StatelessWidget {
         tooltip: project?.path ?? 'Open or create a project to keep your work together',
         fill: menu.isOpen ? c.chromeSelection : null,
         padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md),
-        child: SizedBox(
-          height: HdsSize.iconButton,
+        child: ConstrainedBox(
+          // Taller where the system's text is larger.
+          constraints: const BoxConstraints(minHeight: HdsSize.iconButton),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
@@ -764,8 +766,8 @@ class _CommandSearch extends StatelessWidget {
         onPressed: onTap,
         fill: c.canvas,
         padding: const EdgeInsets.only(left: HdsSpace.md, right: HdsSpace.xs),
-        child: SizedBox(
-          height: HdsSize.controlHeight,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: HdsSize.controlHeight),
           child: Row(
             children: <Widget>[
               Icon(Icons.search, size: HdsSize.iconMd, color: c.chromeMuted),
@@ -811,8 +813,8 @@ class _NetworkChip extends StatelessWidget {
       tooltip: compact && !offline ? '$label. $about' : about,
       semanticsLabel: compact ? label : null,
       padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm),
-      child: SizedBox(
-        height: HdsSize.iconButton,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: HdsSize.iconButton),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[

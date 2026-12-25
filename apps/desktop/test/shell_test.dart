@@ -1,4 +1,5 @@
 import 'package:design_system/design_system.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/app.dart';
@@ -231,6 +232,19 @@ void main() {
     expect(tester.getSize(row).height, greaterThanOrEqualTo(tester.getSize(label).height));
   });
 
+  testWidgets('large text in the title bar is not cut off', (WidgetTester tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await pumpShell(tester, FakeEngine()..layout = '{"workspace": "connections"}', size: const Size(2400, 1000));
+    final bar = find.byKey(const ValueKey<String>('title-bar'));
+    for (final label in <String>['No project', 'Search or run a command', 'Local-first']) {
+      final text = find.descendant(of: bar, matching: find.text(label));
+      final paragraph = tester.renderObject<RenderParagraph>(find.descendant(of: text, matching: find.byType(RichText)));
+      expect(paragraph.size.height, greaterThanOrEqualTo(paragraph.getMaxIntrinsicHeight(double.infinity)), reason: label);
+      expect(tester.getCenter(text).dy, moreOrLessEquals(tester.getCenter(bar).dy, epsilon: 1), reason: label);
+    }
+  });
+
   testWidgets('every page of the sidebar can be opened from the command palette', (WidgetTester tester) async {
     final scope = await pumpShell(tester, FakeEngine());
     for (final w in Workspace.values.where((Workspace w) => w != Workspace.settings)) {
@@ -345,6 +359,37 @@ void main() {
     expect(scope.app.layout.navCollapsed, isTrue);
     await pressPrimary(tester, LogicalKeyboardKey.keyB);
     expect(scope.app.layout.navCollapsed, isFalse);
+  });
+
+  testWidgets('Ctrl+W closes the SQL Studio tab in use, and never a tab of a page that is not shown', (WidgetTester tester) async {
+    final scope = await pumpShell(tester, FakeEngine());
+    scope.explorer.openSqlConsole(initialSql: 'SELECT 1');
+    await tester.pumpAndSettle();
+    scope.app.setWorkspace(Workspace.sqlStudio);
+    await tester.pumpAndSettle();
+    // The shell itself is not rebuilt when a query tab comes or goes.
+    scope.sqlStudio.newTab();
+    await tester.pumpAndSettle();
+    await pressPrimary(tester, LogicalKeyboardKey.keyW);
+    expect(scope.sqlStudio.tabs, isEmpty);
+    await pressPrimary(tester, LogicalKeyboardKey.keyW);
+    expect(scope.explorer.tabs, hasLength(1), reason: 'the console is on another page');
+
+    // The same when the shell was built while the query tab was open.
+    scope.app.setWorkspace(Workspace.home);
+    await tester.pumpAndSettle();
+    scope.sqlStudio.newTab();
+    scope.app.setWorkspace(Workspace.sqlStudio);
+    await tester.pumpAndSettle();
+    await scope.sqlStudio.closeTab(scope.sqlStudio.active!);
+    await tester.pumpAndSettle();
+    await pressPrimary(tester, LogicalKeyboardKey.keyW);
+    expect(scope.explorer.tabs, hasLength(1), reason: 'the console is on another page');
+
+    scope.app.setWorkspace(Workspace.explorer);
+    await tester.pumpAndSettle();
+    await pressPrimary(tester, LogicalKeyboardKey.keyW);
+    expect(scope.explorer.tabs, isEmpty);
   });
 
   testWidgets('the app can be used with the keyboard alone', (WidgetTester tester) async {
