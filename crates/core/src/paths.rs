@@ -223,8 +223,12 @@ fn import_sandboxed(home: &Path, current: &AppPaths, legacy: &AppPaths) -> CoreR
     if current.has_data() || legacy.has_data() || !source.is_dir() {
         return Ok(false);
     }
-    // An empty folder makes way for the copy. One with files in it stays, and
-    // `remove_dir` refuses it.
+    // A folder that holds only the empty folders of `ensure` (the logs are in
+    // the data folder on macOS) makes way for the copy. One with files in it
+    // stays: `remove_dir` refuses a folder that is not empty.
+    for made in ["backups", "projects", "logs"] {
+        let _ = std::fs::remove_dir(current.data_dir.join(made));
+    }
     if current.data_dir.exists() && std::fs::remove_dir(&current.data_dir).is_err() {
         return Ok(false);
     }
@@ -399,9 +403,18 @@ mod tests {
         std::fs::create_dir_all(old.join("projects/P.hdw")).expect("test step");
         std::fs::write(old.join("app.sqlite"), "old").expect("test step");
         std::fs::write(old.join("projects/P.hdw/q.sql"), "SELECT 1").expect("test step");
-        // Empty folders do not hide the old data (HDS-149).
-        std::fs::create_dir_all(&current.data_dir).expect("test step");
         std::fs::create_dir_all(&legacy.data_dir).expect("test step");
+        // A file someone put in the new folder is never removed for the copy.
+        std::fs::create_dir_all(current.default_projects_dir()).expect("test step");
+        let note = current.default_projects_dir().join("note.txt");
+        std::fs::write(&note, "mine").expect("test step");
+        assert!(!import_sandboxed(home, &current, &legacy).expect("left alone"));
+        assert_eq!(std::fs::read_to_string(&note).expect("test step"), "mine");
+        std::fs::remove_file(&note).expect("test step");
+        // The folders of a first start that ended early do not hide the old
+        // data (HDS-149). On macOS the logs are in the data folder.
+        current.ensure().expect("test step");
+        std::fs::create_dir(current.data_dir.join("logs")).expect("test step");
         assert!(import_sandboxed(home, &current, &legacy).expect("copied"));
         let read = |p: PathBuf| std::fs::read_to_string(p).expect("test step");
         assert_eq!(read(current.data_dir.join("app.sqlite")), "old");
