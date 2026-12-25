@@ -31,6 +31,7 @@ Future<void> pressPrimary(WidgetTester tester, LogicalKeyboardKey key) async {
 }
 
 const ValueKey<String> _panelKey = ValueKey<String>('messages-panel');
+final Finder _unread = find.byKey(const ValueKey<String>('nav-unread'));
 const ValueKey<String> _sidebarKey = ValueKey<String>('nav-sidebar');
 
 void main() {
@@ -91,7 +92,8 @@ void main() {
     scope.app.notify('Backup saved to /backups/p.hdw');
     scope.app.notify('Could not open /data/x.csv', isError: true);
     await tester.pump();
-    expect(find.text('2 unread'), findsOneWidget);
+    expect(find.byTooltip('2 unread (Ctrl+J)'), findsOneWidget, reason: 'the bell in the title bar');
+    expect(tester.widget<Text>(_unread).data, '2');
     expect(find.byKey(_panelKey), findsNothing);
 
     await pressPrimary(tester, LogicalKeyboardKey.keyJ);
@@ -100,7 +102,7 @@ void main() {
     expect(find.descendant(of: panel, matching: find.text('Backup saved to /backups/p.hdw')), findsOneWidget);
     expect(find.descendant(of: panel, matching: find.text('Could not open /data/x.csv')), findsOneWidget);
     expect(scope.app.notifications.unread, 0);
-    expect(find.text('No new messages'), findsOneWidget);
+    expect(_unread, findsNothing);
     expect(LayoutPrefs.fromJson(engine.layout).messagesOpen, isTrue);
 
     // Notices raised while the panel is open count as read.
@@ -116,6 +118,159 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(_panelKey), findsNothing);
     expect(LayoutPrefs.fromJson(engine.layout).messagesOpen, isFalse);
+  });
+
+  testWidgets('a notice is a toast: information leaves after 4 s, an error after 15 s or when dismissed', (WidgetTester tester) async {
+    final scope = await pumpShell(tester, FakeEngine());
+    scope.app.notify('Saved');
+    scope.app.notify('Could not open a.csv', isError: true);
+    await tester.pump();
+    expect(find.text('Saved'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    expect(find.text('Saved'), findsNothing);
+    expect(find.text('Could not open a.csv'), findsOneWidget, reason: 'errors stay longer');
+    await tester.tap(find.byTooltip('Dismiss'));
+    await tester.pump();
+    expect(find.text('Could not open a.csv'), findsNothing);
+    expect(find.byType(SnackBar), findsNothing);
+    // The list keeps both.
+    expect(scope.app.notifications.records, hasLength(2));
+  });
+
+  testWidgets('the menus hold the commands and run them', (WidgetTester tester) async {
+    final scope = await pumpShell(tester, FakeEngine());
+    await tester.tap(find.byKey(const ValueKey<String>('app-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('View'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Go to data explorer'));
+    await tester.pumpAndSettle();
+    expect(scope.app.workspace, Workspace.explorer);
+
+    final project = find.byKey(const ValueKey<String>('title-project'));
+    MenuItemButton item(String label) => tester.widget(find.widgetWithText(MenuItemButton, label));
+    await tester.tap(project);
+    await tester.pumpAndSettle();
+    expect(item('New project…').onPressed, isNotNull);
+    expect(item('Close project').onPressed, isNull, reason: 'none is open');
+    await tester.tap(project);
+    await tester.pumpAndSettle();
+    await scope.app.createProject('/home/projects', 'Demo');
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: project, matching: find.text('Demo')), findsOneWidget);
+    await tester.tap(project);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(MenuItemButton, 'Close project'));
+    await tester.pumpAndSettle();
+    expect(scope.app.project, isNull);
+  });
+
+  testWidgets('New project asks for a name and creates the project', (WidgetTester tester) async {
+    final scope = await pumpShell(tester, FakeEngine(), size: const Size(800, 560));
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyN);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    final dialog = find.byType(HdsDialog);
+    expect(dialog, findsOneWidget);
+    final create = find.widgetWithText(FilledButton, 'Create project');
+    expect(tester.widget<FilledButton>(create).onPressed, isNull, reason: 'no name yet');
+    final fields = find.descendant(of: dialog, matching: find.byType(TextField));
+    expect(tester.widget<TextField>(fields.last).controller!.text, '/home/projects');
+    await tester.enterText(fields.first, 'Sales');
+    await tester.pump();
+    await tester.tap(create);
+    await tester.pumpAndSettle();
+    expect(dialog, findsNothing);
+    expect(scope.app.project!.name, 'Sales');
+  });
+
+  testWidgets('the command palette keeps the chosen row in view', (WidgetTester tester) async {
+    await pumpShell(tester, FakeEngine());
+    await pressPrimary(tester, LogicalKeyboardKey.keyK);
+    final palette = find.byKey(const ValueKey<String>('command-palette'));
+    Finder chosen() => find.descendant(of: palette, matching: find.byWidgetPredicate((Widget w) => w is HdsPressable && w.selected));
+    final list = tester.getRect(find.descendant(of: palette, matching: find.byType(ListView)));
+    // Every label is in the middle of its row, with a shortcut or without.
+    for (final e in find.descendant(of: palette, matching: find.byType(HdsPressable)).evaluate()) {
+      final row = find.byElementPredicate((Element x) => identical(x, e));
+      final label = find.descendant(of: row, matching: find.byType(Text)).first;
+      expect(tester.getCenter(label).dy, moreOrLessEquals(tester.getCenter(row).dy, epsilon: 1), reason: tester.widget<Text>(label).data);
+    }
+    // Further than there are commands: it stops at the last one.
+    for (var i = 0; i < 60; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(chosen(), findsOneWidget, reason: 'after $i');
+      final row = tester.getRect(chosen());
+      expect(row.top >= list.top && row.bottom <= list.bottom, isTrue, reason: 'after $i: $row in $list');
+    }
+    expect(find.descendant(of: chosen(), matching: find.text('About handuFORGE')), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    expect(find.descendant(of: chosen(), matching: find.text('Check for updates…')), findsOneWidget);
+    for (var i = 0; i < 60; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+    }
+    expect(find.descendant(of: chosen(), matching: find.text('Open data file…')), findsOneWidget);
+    expect(tester.getRect(chosen()).top, greaterThanOrEqualTo(list.top));
+  });
+
+  testWidgets('large text fits the title bar, the sidebar and the palette rows', (WidgetTester tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await pumpShell(tester, FakeEngine()..layout = '{"workspace": "connections"}');
+    await pressPrimary(tester, LogicalKeyboardKey.keyK);
+    expect(tester.takeException(), isNull);
+    final palette = find.byKey(const ValueKey<String>('command-palette'));
+    final label = find.descendant(of: palette, matching: find.text('Open data file…'));
+    final row = find.ancestor(of: label, matching: find.byType(HdsPressable));
+    expect(tester.getSize(row).height, greaterThanOrEqualTo(tester.getSize(label).height));
+  });
+
+  testWidgets('every page of the sidebar can be opened from the command palette', (WidgetTester tester) async {
+    final scope = await pumpShell(tester, FakeEngine());
+    for (final w in Workspace.values.where((Workspace w) => w != Workspace.settings)) {
+      final page = switch (w) {
+        Workspace.home => 'home',
+        Workspace.explorer => 'data explorer',
+        Workspace.sqlStudio => 'SQL Studio',
+        Workspace.notebooks => 'notebooks',
+        Workspace.prep => 'data preparation',
+        Workspace.pipelines => 'pipelines',
+        Workspace.scheduler => 'schedules',
+        Workspace.modeler => 'data modeler',
+        Workspace.sourceControl => 'source control',
+        Workspace.connections => 'connections',
+        Workspace.warehouse => 'warehouse',
+        Workspace.catalog => 'catalog',
+        Workspace.settings => throw StateError('its command is called Settings'),
+      };
+      scope.app.setWorkspace(w == Workspace.home ? Workspace.connections : Workspace.home);
+      await tester.pumpAndSettle();
+      await pressPrimary(tester, LogicalKeyboardKey.keyK);
+      final palette = find.byKey(const ValueKey<String>('command-palette'));
+      await tester.enterText(find.descendant(of: palette, matching: find.byType(TextField)), 'go to $page');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(scope.app.workspace, w);
+    }
+  });
+
+  testWidgets('a short window shows that the sidebar continues', (WidgetTester tester) async {
+    await pumpShell(tester, FakeEngine(), size: const Size(900, 460));
+    const above = ValueKey<String>('nav-more-above');
+    const below = ValueKey<String>('nav-more-below');
+    await tester.pump();
+    expect(find.byKey(above), findsNothing);
+    expect(find.byKey(below), findsOneWidget);
+    await tester.drag(find.descendant(of: find.byKey(_sidebarKey), matching: find.byType(ListView)), const Offset(0, -900));
+    await tester.pumpAndSettle();
+    expect(find.byKey(above), findsOneWidget);
+    expect(find.byKey(below), findsNothing);
   });
 
   testWidgets('the SQL Studio library width is kept between launches', (WidgetTester tester) async {
@@ -155,16 +310,16 @@ void main() {
     final scope = await pumpShell(tester, engine);
     final sidebar = find.byKey(_sidebarKey);
     expect(tester.getSize(sidebar).width, HdsSize.navWidthExpanded);
-    expect(find.descendant(of: sidebar, matching: find.text('Data Explorer')), findsOneWidget);
+    expect(find.descendant(of: sidebar, matching: find.text('Data explorer')), findsOneWidget);
 
     await tester.tap(find.text('Collapse sidebar'));
     await tester.pumpAndSettle();
     expect(tester.getSize(sidebar).width, HdsSize.navWidthCollapsed);
-    expect(find.descendant(of: sidebar, matching: find.text('Data Explorer')), findsNothing);
+    expect(find.descendant(of: sidebar, matching: find.text('Data explorer')), findsNothing);
     expect(LayoutPrefs.fromJson(engine.layout).navCollapsed, isTrue);
 
     // Collapsed items still work and explain themselves on hover.
-    await tester.tap(find.byTooltip('Data Explorer'));
+    await tester.tap(find.byTooltip('Data explorer'));
     await tester.pumpAndSettle();
     expect(scope.app.workspace, Workspace.explorer);
     expect(LayoutPrefs.fromJson(engine.layout).workspace, Workspace.explorer);

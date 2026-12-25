@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/app.dart';
+import 'package:handu_forge/src/app/scope.dart';
 import 'package:handu_forge/src/engine/engine.dart';
 import 'package:handu_forge/src/shell/brand.dart';
 import 'package:handu_forge/src/shell/shell.dart';
@@ -140,16 +141,14 @@ void main() {
     final window = FakeWindowFrame(WindowButtons.trailing);
     await pumpWithWindow(tester, window);
     final bar = tester.getRect(find.byKey(const ValueKey<String>('title-bar')));
-    final help = tester.getRect(find.text('Help'));
-    final search = tester.getRect(
-      find.ancestor(of: find.text('Search commands, workspaces and actions'), matching: find.byType(Material)).first,
-    );
-    // Room is kept on both sides of the search box to move the window by.
-    expect(search.left - help.right, greaterThanOrEqualTo(32));
     final project = tester.getRect(find.byKey(const ValueKey<String>('title-project')));
-    expect(project.left - search.right, greaterThanOrEqualTo(32));
-    // Empty space between the last menu and the command search box.
-    final empty = Offset((help.right + search.left) / 2, bar.center.dy);
+    final search = tester.getRect(find.byKey(const ValueKey<String>('command-search')));
+    final network = tester.getRect(find.byKey(const ValueKey<String>('title-network')));
+    // Room is kept on both sides of the search box to move the window by.
+    expect(search.left - project.right, greaterThanOrEqualTo(32));
+    expect(network.left - search.right, greaterThanOrEqualTo(32));
+    // Empty space between the project menu and the command search box.
+    final empty = Offset((project.right + search.left) / 2, bar.center.dy);
 
     await tester.dragFrom(empty, const Offset(120, 40));
     await tester.pumpAndSettle();
@@ -174,7 +173,7 @@ void main() {
     final window = FakeWindowFrame(WindowButtons.trailing);
     await pumpWithWindow(tester, window);
     // The command search opens the palette and does not move the window.
-    await tester.tap(find.text('Search commands, workspaces and actions'));
+    await tester.tap(find.text('Search or run a command'));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey<String>('command-palette')), findsOneWidget);
     expect(window.calls, isEmpty);
@@ -182,9 +181,56 @@ void main() {
     await tester.pumpAndSettle();
 
     // A menu opens on click; it does not maximize on a double click.
-    await tester.tap(find.text('File'));
+    await tester.tap(find.byKey(const ValueKey<String>('app-menu')));
     await tester.pumpAndSettle();
+    expect(find.text('File'), findsOneWidget);
     expect(window.calls, isEmpty);
+  });
+
+  for (final width in <double>[800, 899, 900, 1000, 1100, 1280, 1600]) {
+    testWidgets('nothing in the title bar overlaps at ${width.toInt()} px, with a long project name', (WidgetTester tester) async {
+      final window = FakeWindowFrame(WindowButtons.trailing);
+      // Not on Home, whose own header is another matter.
+      await pumpWithWindow(tester, window, engine: FakeEngine()..layout = '{"workspace": "connections"}', size: Size(width, 700));
+      final scope = AppScope.of(tester.element(find.byType(Shell)));
+      await scope.app.createProject('/home/projects', 'A project with a name that is much too long for any title bar');
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      Rect at(String key) => tester.getRect(find.byKey(ValueKey<String>(key)));
+      final parts = <Rect>[
+        for (final k in <String>[
+          'product-mark',
+          'app-menu',
+          'title-project',
+          'command-search',
+          'title-network',
+          'title-messages',
+          'window-minimize',
+        ])
+          at(k),
+      ];
+      for (var i = 1; i < parts.length; i++) {
+        expect(parts[i].left, greaterThanOrEqualTo(parts[i - 1].right), reason: 'part $i');
+      }
+      expect(parts.last.right, lessThan(width));
+      final search = at('command-search');
+      expect(search.left - at('title-project').right, greaterThanOrEqualTo(32), reason: 'room to move the window by');
+      // Below 900 px it is an icon.
+      if (width < 900) {
+        expect(search.width, HdsSize.iconButton);
+      }
+      // Let the toast go.
+      await tester.pump(const Duration(seconds: 5));
+    });
+  }
+
+  testWidgets('the search box is centered in the window and the project menu lines up with the page', (WidgetTester tester) async {
+    await pumpWithWindow(tester, FakeWindowFrame(WindowButtons.trailing));
+    final search = tester.getRect(find.byKey(const ValueKey<String>('command-search')));
+    expect(search.center.dx, 800);
+    expect(search.width, 420);
+    final project = tester.getRect(find.byKey(const ValueKey<String>('title-project')));
+    expect(project.left, greaterThanOrEqualTo(HdsSize.navWidthExpanded));
   });
 
   testWidgets('macOS-style buttons sit at the left, before the product name', (WidgetTester tester) async {
@@ -245,23 +291,29 @@ void main() {
     expect(window.calls, <String>['startDragging', 'close']);
   });
 
-  testWidgets('the splash screen has the title bar while the engine starts', (WidgetTester tester) async {
+  testWidgets('the window can be moved and minimized from the splash while the engine starts', (WidgetTester tester) async {
     final window = FakeWindowFrame(WindowButtons.trailing);
-    final engine = _SlowEngine();
+    final engine = _SlowEngine()..progress = const StartupProgressDto(stage: 'metadata', elapsedMs: 0);
     tester.view.physicalSize = const Size(1600, 1000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(HanduForgeApp(engine: engine, checkUpdatesOnLaunch: false, window: window));
     await tester.pump();
-    // The splash: logo, name, version and a spinner while the engine starts.
+    // The splash: logo, name and version at once, a moving line and what is
+    // going on only when starting takes long.
     expect(find.byKey(const ValueKey<String>('splash')), findsOneWidget);
-    expect(find.byType(BrandLogo), findsOneWidget);
-    expect(find.text('Starting…'), findsOneWidget);
-    expect(find.byType(HdsSpinner), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('splash-logo')), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const ValueKey<String>('splash')), matching: find.text(productName)), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('splash-bar')), findsNothing);
+    await tester.pump(const Duration(milliseconds: 1300));
+    expect(find.byKey(const ValueKey<String>('splash-bar')), findsOneWidget);
+    expect(find.text('Opening your data…'), findsOneWidget);
     expect(find.text('v${engine.appInfo().version}'), findsOneWidget);
-    expect(find.byKey(const ValueKey<String>('plain-title-bar')), findsOneWidget);
+    // No bar is drawn on it, but the top moves the window and the buttons work.
     await tester.tap(find.byKey(_minimize));
     expect(window.calls, <String>['minimize']);
+    await tester.dragFrom(const Offset(400, 12), const Offset(80, 40));
+    expect(window.calls, <String>['minimize', 'startDragging']);
     engine.started.complete();
     await tester.pumpAndSettle();
     expect(find.byType(Shell), findsOneWidget);
@@ -480,7 +532,7 @@ void main() {
     for (final key in <String>['window-minimize', 'window-maximize', 'window-close', 'window-drag']) {
       expect(find.byKey(ValueKey<String>(key)), findsNothing, reason: key);
     }
-    // The app's own menu and command bar stays: it is a toolbar, not a title bar.
+    // The app's own bar stays: it is a toolbar, not a title bar.
     expect(find.byKey(const ValueKey<String>('product-mark')), findsOneWidget);
   });
 }
