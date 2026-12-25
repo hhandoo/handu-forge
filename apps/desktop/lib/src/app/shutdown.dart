@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+
 import 'app_controller.dart';
 import 'scope.dart';
 
@@ -29,22 +31,66 @@ Future<List<UnsavedWork>> saveOpenWork(AppScope scope, {Duration limit = const D
     }
   }
 
+  final hasProject = scope.app.project != null;
+  var late = false;
+  // The recipe's and the pipeline's flush neither waits for a save that is
+  // running nor saves again what was edited during it: the older text could
+  // then reach the file last.
+  Future<void> settle(
+    Listenable of, {
+    required bool Function() saving,
+    required bool Function() dirty,
+    required String? Function() error,
+    required Future<void> Function() flush,
+  }) async {
+    do {
+      await _until(of, () => !saving());
+      await flush();
+    } while (hasProject && !late && error() == null && (saving() || dirty()));
+  }
+
+  final prep = scope.prep;
+  final pipelines = scope.pipelines;
   final notebook = scope.notebooks.flush(limit: limit);
   await Future.wait(<Future<void>>[
     bounded(notebook),
-    bounded(scope.prep.flush()),
-    bounded(scope.pipelines.flush()),
+    bounded(settle(prep, saving: () => prep.saving, dirty: () => prep.dirty, error: () => prep.saveError, flush: prep.flush)),
+    bounded(
+      settle(
+        pipelines,
+        saving: () => pipelines.saving,
+        dirty: () => pipelines.dirty,
+        error: () => pipelines.saveError,
+        flush: pipelines.flush,
+      ),
+    ),
     bounded(scope.modeler.flush()),
     bounded(scope.openTabs.save()),
   ]);
+  late = true;
   final project = scope.app.project != null;
   return <UnsavedWork>[
     if (!await notebook) UnsavedWork(what: 'The notebook', workspace: Workspace.notebooks, error: scope.notebooks.saveError),
-    if (project && scope.prep.dirty) UnsavedWork(what: 'The recipe', workspace: Workspace.prep, error: scope.prep.saveError),
-    if (project && scope.pipelines.dirty)
-      UnsavedWork(what: 'The pipeline', workspace: Workspace.pipelines, error: scope.pipelines.saveError),
+    if (project && (prep.dirty || prep.saving)) UnsavedWork(what: 'The recipe', workspace: Workspace.prep, error: prep.saveError),
+    if (project && (pipelines.dirty || pipelines.saving))
+      UnsavedWork(what: 'The pipeline', workspace: Workspace.pipelines, error: pipelines.saveError),
     if (project && scope.modeler.dirty) UnsavedWork(what: 'The data model', workspace: Workspace.modeler, error: scope.modeler.saveError),
   ];
+}
+
+/// Completes when [holds] does, which is asked again on each change of [of].
+Future<void> _until(Listenable of, bool Function() holds) {
+  final done = Completer<void>();
+  void check() {
+    if (!done.isCompleted && holds()) {
+      of.removeListener(check);
+      done.complete();
+    }
+  }
+
+  of.addListener(check);
+  check();
+  return done.future;
 }
 
 /// Release native resources before the process exits (for example when an

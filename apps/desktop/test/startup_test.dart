@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/app.dart';
 import 'package:handu_forge/src/app/app_controller.dart';
+import 'package:handu_forge/src/app/scope.dart';
 import 'package:handu_forge/src/app/shutdown.dart';
 import 'package:handu_forge/src/app/startup_failure.dart';
 import 'package:handu_forge/src/app/startup_trace.dart';
@@ -17,7 +18,7 @@ import 'package:handu_forge/src/shell/window_frame.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fake_engine.dart';
-import 'notebook_test.dart' show openAnalysis, pumpNotebooks, twoNotebooks;
+import 'notebook_test.dart' show SaveEngine, code, openAnalysis, pumpNotebooks, twoNotebooks;
 
 /// An engine whose start waits for the test, or fails where the test says.
 class StartEngine extends FakeEngine {
@@ -77,6 +78,28 @@ class StartEngine extends FakeEngine {
   }
 
   int count(String call) => calls.where((String c) => c == call).length;
+}
+
+/// An engine that takes its time to stop the schedules and to save a recipe.
+class ExitEngine extends SaveEngine {
+  Completer<void>? stopGate;
+
+  /// Each save of a recipe takes one of these and waits for it.
+  final List<Completer<void>> recipeGates = <Completer<void>>[];
+
+  @override
+  Future<void> schedulerStop() async {
+    await stopGate?.future;
+    await super.schedulerStop();
+  }
+
+  @override
+  Future<void> saveRecipe(String recipeJson) async {
+    if (recipeGates.isNotEmpty) {
+      await recipeGates.removeAt(0).future;
+    }
+    await super.saveRecipe(recipeJson);
+  }
 }
 
 /// A window with the app's own buttons.
@@ -552,6 +575,73 @@ void main() {
       gate.complete();
       await tester.pumpAndSettle();
       expect(engine.sourceOf('analysis'), 'slow');
+    });
+
+    testWidgets('saves what is typed while the schedules are stopped', (WidgetTester tester) async {
+      final engine = ExitEngine()..addNotebook('analysis', <NotebookCellDto>[code('a', 'saved')]);
+      final scope = await pumpNotebooks(tester, engine);
+      await openAnalysis(tester);
+      final gate = engine.stopGate = Completer<void>();
+      AppExitResponse? answer;
+      unawaited(tester.binding.handleRequestAppExit().then((AppExitResponse r) => answer = r));
+      await tester.pump();
+      scope.notebooks.setSource('a', 'typed late');
+      gate.complete();
+      for (var i = 0; i < 20 && answer == null; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(answer, AppExitResponse.exit);
+      expect(engine.sourceOf('analysis'), 'typed late');
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('late work that cannot be saved keeps the app open, with its schedules', (WidgetTester tester) async {
+      final engine = ExitEngine()..addNotebook('analysis', <NotebookCellDto>[code('a', 'saved')]);
+      final scope = await pumpNotebooks(tester, engine);
+      await openAnalysis(tester);
+      final gate = engine.stopGate = Completer<void>();
+      AppExitResponse? answer;
+      unawaited(tester.binding.handleRequestAppExit().then((AppExitResponse r) => answer = r));
+      await tester.pump();
+      engine.saveFailure = 'the disk is full';
+      scope.notebooks.setSource('a', 'typed late');
+      gate.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(key('exit-unsaved'), findsOneWidget);
+      expect(engine.schedulerRunning, isFalse);
+      await tester.tap(key('exit-stay'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(answer, AppExitResponse.cancel);
+      expect(engine.schedulerRunning, isTrue, reason: 'the app goes on, and so do its schedules');
+      engine.saveFailure = null;
+      await scope.notebooks.flush();
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('waits for a running save, so that the last edit is the one kept', (WidgetTester tester) async {
+      final engine = ExitEngine();
+      await pumpStart(tester, engine);
+      await tester.pumpAndSettle();
+      final scope = AppScope.of(tester.element(find.byType(Shell)));
+      await scope.app.createProject('/home/projects', 'Demo');
+      final prep = scope.prep;
+      expect(await prep.create('Sales', await engine.newRecipeSource('/data/sales.csv')), isTrue);
+      final slow = Completer<void>();
+      engine.recipeGates.add(slow);
+      prep.rename('First');
+      final autosave = prep.flush();
+      prep.rename('Second');
+      List<UnsavedWork>? unsaved;
+      unawaited(saveOpenWork(scope).then((List<UnsavedWork> u) => unsaved = u));
+      await tester.pump(const Duration(milliseconds: 50));
+      slow.complete();
+      await autosave;
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(unsaved, isEmpty);
+      expect(engine.recipeFiles.values.single, contains('"Second"'));
+      await tester.pumpAndSettle();
     });
 
     testWidgets('an installer does not close an app with unsaved work', (WidgetTester tester) async {

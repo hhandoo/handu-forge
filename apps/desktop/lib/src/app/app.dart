@@ -152,14 +152,18 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
   /// open unless the person gives it up.
   Future<AppExitResponse> _prepareExit() async {
     if (_app.ready) {
-      final context = _navigator.currentContext;
-      if (context != null && context.mounted) {
-        final unsaved = await saveOpenWork(AppScope.of(context));
-        if (unsaved.isNotEmpty && context.mounted && !await _quitUnsaved(context, unsaved)) {
-          return AppExitResponse.cancel;
-        }
+      final leaving = await _mayLeave();
+      if (leaving == null) {
+        return AppExitResponse.cancel;
       }
-      await _scheduler.stop().timeout(const Duration(seconds: 8), onTimeout: () {});
+      final stopped = _scheduler.stop();
+      await stopped.timeout(const Duration(seconds: 8), onTimeout: () {});
+      // The window could still be used meanwhile. Work given up before is
+      // not asked about again.
+      if (leaving && await _mayLeave() == null) {
+        unawaited(stopped.then((_) => mounted ? _scheduler.start() : null));
+        return AppExitResponse.cancel;
+      }
     }
     // The window's size, if it changed a moment ago.
     await _window.flush().timeout(const Duration(milliseconds: 250), onTimeout: () {});
@@ -173,6 +177,20 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
       await Future<void>.delayed(const Duration(milliseconds: 60));
     }
     return AppExitResponse.exit;
+  }
+
+  /// Saves what is open. True when all of it is saved, false when the person
+  /// gave up what could not be, null when the app is to stay open.
+  Future<bool?> _mayLeave() async {
+    final context = _navigator.currentContext;
+    if (context == null || !context.mounted) {
+      return true;
+    }
+    final unsaved = await saveOpenWork(AppScope.of(context));
+    if (unsaved.isEmpty || !context.mounted) {
+      return true;
+    }
+    return await _quitUnsaved(context, unsaved) ? false : null;
   }
 
   /// Shows the work that could not be saved and asks what to do. True when
