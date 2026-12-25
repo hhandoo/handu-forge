@@ -201,7 +201,7 @@ class _AuditLogViewState extends State<AuditLogView> {
     }
     try {
       final n = await scope.engine.auditExport(path, overwrite: overwrite);
-      scope.app.notify('Exported $n audit entries to $path.');
+      scope.app.notify('Exported $n audit ${n == 1 ? 'entry' : 'entries'} to $path.');
       if (mounted) {
         await _ctl?.refresh();
       }
@@ -304,7 +304,7 @@ class _AuditLogViewState extends State<AuditLogView> {
               tone: v.firstBrokenId == null ? HdsTone.success : HdsTone.danger,
               icon: v.firstBrokenId == null ? Icons.check_circle_outline : Icons.error_outline,
               label: v.firstBrokenId == null
-                  ? 'All ${v.entries} entries are intact'
+                  ? (v.entries == BigInt.one ? '1 entry is intact' : 'All ${v.entries} entries are intact')
                   : 'Entry ${v.firstBrokenId} was changed, inserted or removed outside the app',
             ),
           ),

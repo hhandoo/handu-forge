@@ -2008,4 +2008,47 @@ void main() {
     expect(scope.notebooks.running, isFalse);
     expect(badge(tester, 'nb-kernel-state'), 'Idle');
   });
+
+  testWidgets('a cell run after Stop is not dropped with the ones Stop held back', (WidgetTester tester) async {
+    final engine = SlowStart()..addNotebook('analysis', <NotebookCellDto>[code('a', '1'), code('b', '2')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final all = scope.notebooks.runAll();
+    await tester.pump(const Duration(milliseconds: 100));
+    await scope.notebooks.interrupt();
+    final again = scope.notebooks.runCell('b');
+    await tester.pump();
+    engine.started.complete();
+    await all;
+    await again;
+    await settle(tester);
+    expect(engine.calls.where((String c) => c.startsWith('kernelExecute')), hasLength(1));
+    expect(countOf(tester, 'a'), '[ ]');
+    expect(countOf(tester, 'b'), '[1]');
+  });
+
+  testWidgets('a result table of one row says so', (WidgetTester tester) async {
+    for (final (int n, String text) in <(int, String)>[(1, '1 row'), (2, '2 rows')]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildHdsTheme(Brightness.light),
+          home: Scaffold(
+            body: ResourceTable(
+              resource: <String, Object?>{
+                'schema': <String, Object?>{
+                  'fields': <Object?>[
+                    <String, Object?>{'name': 'id'},
+                  ],
+                },
+                'data': <Object?>[
+                  for (var i = 0; i < n; i++) <String, Object?>{'id': i},
+                ],
+              },
+            ),
+          ),
+        ),
+      );
+      expect(find.text(text), findsOneWidget);
+    }
+  });
 }

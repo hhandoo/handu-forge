@@ -621,11 +621,22 @@ void main() {
     await settle(tester);
     expect(find.text('This project is not under version control'), findsOneWidget);
     expect(find.byKey(key('scm-init')), findsOneWidget);
-    // Once a state was read, a later failure leaves it on screen.
+    // It may have been put under version control since: no offer to start it.
     engine.problem = 'the index is damaged';
     await scope.sourceControl.refresh();
     await settle(tester);
-    expect(find.byKey(key('scm-init')), findsOneWidget);
+    expect(find.text('The source control state could not be read'), findsOneWidget);
+    expect(find.byKey(key('scm-init')), findsNothing);
+    // The files of a repository stay on screen after a later failure.
+    engine
+      ..problem = null
+      ..gitRepo = true;
+    await scope.sourceControl.refresh();
+    engine.problem = 'the index is damaged';
+    await scope.sourceControl.refresh();
+    await settle(tester);
+    expect(find.text('The source control state could not be read'), findsNothing);
+    expect(scope.sourceControl.isRepository, isTrue);
   });
 
   testWidgets('a message typed while a commit runs is kept for the next one', (WidgetTester tester) async {

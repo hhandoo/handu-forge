@@ -50,6 +50,16 @@ class SlowReconnect extends FakeEngine {
   }
 }
 
+/// Closes the session instead of reconnecting, as the engine does when the
+/// saved settings are no longer those of the session.
+class RefusedReconnect extends FakeEngine {
+  @override
+  Future<SessionInfoDto> reconnect(String id) async {
+    open.remove(id);
+    throw Exception('the settings changed: connect again to use them');
+  }
+}
+
 /// Refuses to save, like the engine when the credential file is locked.
 class RefusingEngine extends FakeEngine {
   String? refusal;
@@ -911,5 +921,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(ctl.isConnected('conn-0'), isTrue);
     expect(scope.app.notifications.records.first.notice.message, 'Reconnected to Main.');
+  });
+
+  test('a Reconnect the engine refuses does not leave the closed session shown as open', () async {
+    final engine = RefusedReconnect();
+    final app = AppController(engine);
+    final ctl = ConnectionsController(engine, app, healthInterval: null);
+    addTearDown(app.dispose);
+    addTearDown(ctl.dispose);
+    await engine.saveConnection(request('Main', password: 'secret'));
+    await ctl.load();
+    await ctl.connect('conn-0');
+    expect(ctl.isConnected('conn-0'), isTrue);
+    expect(await ctl.reconnect('conn-0'), isFalse);
+    expect(ctl.isConnected('conn-0'), isFalse);
+    expect(app.notifications.records.first.notice.message, contains('connect again'));
   });
 }

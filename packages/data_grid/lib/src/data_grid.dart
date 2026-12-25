@@ -383,7 +383,7 @@ class DataGridState extends State<DataGrid> {
       focusNode: _focus,
       onKeyEvent: _onKey,
       child: Semantics(
-        label: 'Data grid with ${src.rowCount} rows and ${cols.length} columns',
+        label: 'Data grid with ${_count(src.rowCount, 'row')} and ${_count(cols.length, 'column')}',
         child: Scrollbar(
           controller: _vertical,
           thumbVisibility: true,
@@ -485,6 +485,8 @@ class _LoadErrorBanner extends StatelessWidget {
     );
   }
 }
+
+String _count(int n, String noun) => '$n $noun${n == 1 ? '' : 's'}';
 
 /// An icon for a column's data type family (number, text, date, …), from
 /// the type name the engine reports.

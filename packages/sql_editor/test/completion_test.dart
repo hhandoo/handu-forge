@@ -84,4 +84,8 @@ void main() {
     final c2 = c.withColumns('public', 'recent', const <SqlCatalogColumn>[SqlCatalogColumn('day')]);
     expect(c2.columnsOf(r)!.single.name, 'day');
   });
+
+  test('the detail of a column is its type and its table, with a comma', () {
+    expect(_at('SELECT tot| FROM sales.orders').items.first.detail, 'numeric, orders');
+  });
 }

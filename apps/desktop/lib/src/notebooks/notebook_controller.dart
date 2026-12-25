@@ -1511,7 +1511,9 @@ class NotebookController extends ChangeNotifier {
         }
         c.queued = false;
         final s = _session;
-        if (!await _execute(c) && s == _session) {
+        final drops = _drops;
+        // Stop has emptied the queue already: what is in it now was asked for since.
+        if (!await _execute(c) && s == _session && drops == _drops) {
           _clearQueue();
         }
       }

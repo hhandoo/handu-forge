@@ -96,7 +96,12 @@ class _ResizableSplitState extends State<ResizableSplit> {
         final line = ring ? HdsSize.focusWidth : 1.0;
         double moved(double delta) => _clamp(sized + (_sizedFirst ? delta : -delta), total);
         // The part the first pane has, which is what grows on "increase".
-        String share(double v) => '${((_sizedFirst ? v : total - v) / total * 100).round()}%';
+        // A window too small for both panes, or minimized to nothing, still has one.
+        String share(double v) {
+          final first = _sizedFirst ? v : total - v;
+          return '${total > 0 ? (first / total * 100).clamp(0, 100).round() : (_sizedFirst ? 100 : 0)}%';
+        }
+
         void step(double delta) {
           _move(sized, delta, total);
           widget.onExtentChanged?.call(_extent);

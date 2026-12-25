@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:design_system/design_system.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../explorer/workspace_parts.dart' show countLabel;
 import '../platform/safe_image.dart';
 
 /// ANSI colour codes, as in tracebacks.
@@ -211,7 +212,7 @@ class ResourceTable extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.only(top: HdsSpace.xs),
           child: Text(
-            rows.length > shown.length ? '${rows.length} rows kept, first ${shown.length} shown' : '${rows.length} rows',
+            rows.length > shown.length ? '${rows.length} rows kept, first ${shown.length} shown' : countLabel(rows.length, 'row'),
             style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
           ),
         ),

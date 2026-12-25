@@ -37,6 +37,7 @@ void main() {
       expect(type.top, greaterThanOrEqualTo(name.bottom));
       expect(type.bottom, lessThanOrEqualTo(first.top), reason: 'the first row starts below the header');
       if (scale == 1) {
+        expect(find.bySemanticsLabel('Data grid with 100 rows and 1 column'), findsOneWidget);
         expect(first.center.dy, 40 + HdsSize.rowHeight / 2, reason: 'nothing moves at the normal size');
       }
       await tester.pumpWidget(const SizedBox());

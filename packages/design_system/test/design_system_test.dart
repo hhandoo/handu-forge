@@ -218,4 +218,28 @@ void main() {
     await tester.tap(find.text('Cancel'));
     expect(cancelled, isTrue);
   });
+
+  testWidgets('ResizableSplit survives a window without any size', (WidgetTester tester) async {
+    // Windows gives a minimized window no size.
+    for (final sized in SplitPane.values) {
+      for (final width in <double>[0, 100]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildHdsTheme(Brightness.light),
+            home: Center(
+              child: SizedBox(
+                width: width,
+                height: 0,
+                child: ResizableSplit(initialExtent: 300, sizedPane: sized, first: const SizedBox(), second: const SizedBox()),
+              ),
+            ),
+          ),
+        );
+        final e = tester.takeException();
+        expect(e, anyOf(isNull, isA<FlutterError>()), reason: 'at most an overflow, at $width px');
+        final value = tester.widgetList<Semantics>(find.byType(Semantics)).map((Semantics s) => s.properties.value).nonNulls.single;
+        expect(value, sized == SplitPane.first ? '100%' : '0%');
+      }
+    }
+  });
 }

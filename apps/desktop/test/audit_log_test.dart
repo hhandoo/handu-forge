@@ -125,5 +125,8 @@ void main() {
     await settle(tester);
     expect(find.text('the audit log is locked'), findsNothing);
     expect(find.byKey(const ValueKey<String>('audit.entry.1')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('audit.verify')));
+    await settle(tester);
+    expect(find.text('1 entry is intact'), findsOneWidget);
   });
 }

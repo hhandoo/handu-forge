@@ -31,7 +31,7 @@ class SourceControlController extends ChangeNotifier {
   bool loading = false;
   bool loaded = false;
 
-  /// Why the state could not be read, while there is none to show.
+  /// Why the state could not be read, while there is no repository to show.
   String? error;
 
   /// The running operation ("Pushing…"), if any.
@@ -181,7 +181,7 @@ class SourceControlController extends ChangeNotifier {
       }
     } catch (e) {
       if (!stale()) {
-        if (status == null) {
+        if (!isRepository) {
           error = describeError(e);
         }
         app.notify('Could not read the source control state: ${describeError(e)}', isError: true);

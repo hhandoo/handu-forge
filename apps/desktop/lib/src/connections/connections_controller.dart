@@ -386,7 +386,14 @@ class ConnectionsController extends ChangeNotifier {
   }
 
   Future<bool> reconnect(String id) => _run(() async {
-    final s = await engine.reconnect(id);
+    final SessionInfoDto s;
+    try {
+      s = await engine.reconnect(id);
+    } catch (_) {
+      // The engine may have closed the session, or lost it.
+      await checkHealth(id);
+      rethrow;
+    }
     sessions[id] = s;
     health.remove(id);
     _clearChildren('c:$id');
