@@ -50,6 +50,9 @@ class SaveEngine extends FakeEngine {
 
   /// Why saving fails, for paths [failPath] accepts.
   String? saveFailure;
+
+  /// While set, opening a notebook waits for it.
+  Completer<void>? openGate;
   bool Function(String path) failPath = (String _) => true;
 
   /// The project path each save was made in: a notebook path means a file of
@@ -89,6 +92,13 @@ class SaveEngine extends FakeEngine {
       throw Exception(saveFailure);
     }
     return super.notebookSave(notebook);
+  }
+
+  @override
+  Future<NotebookDocDto> notebookOpen(String path) async {
+    final d = await super.notebookOpen(path);
+    await openGate?.future;
+    return d;
   }
 
   String sourceOf(String name) => notebookFiles['notebooks/$name.ipynb']!.cells.first.source;
@@ -1064,6 +1074,87 @@ void main() {
     expect(nb.dirty, isFalse);
     expect(badge(tester, 'nb-kernel-state'), 'No kernel');
     expect(engine.kernels, isEmpty);
+  });
+
+  testWidgets('a cell run in the next notebook is not dropped when the run of the closed one ends', (WidgetTester tester) async {
+    final engine = twoNotebooks();
+    await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    engine.kernelGate = Completer<void>();
+    await tapKey(tester, 'nb-run-a');
+    await tapKey(tester, 'nb-item-other');
+    await tapKey(tester, 'nb-run-o');
+    engine.kernelGate!.complete();
+    await settle(tester);
+    expect(engine.calls, contains('kernelStart:notebooks/other.ipynb:null'));
+    expect(countOf(tester, 'o'), '[1]');
+  });
+
+  testWidgets('a notebook still opening does not appear while the project changes', (WidgetTester tester) async {
+    final engine = twoNotebooks();
+    final scope = await pumpNotebooks(tester, engine);
+    final nb = scope.notebooks;
+    final read = engine.openGate = Completer<void>();
+    unawaited(nb.open('notebooks/analysis.ipynb'));
+    await tester.pump();
+    final gate = Completer<void>();
+    scope.app.addBeforeProjectChange(() => gate.future);
+    final opening = scope.app.openProject('/nowhere/missing.hdw');
+    await tester.pump();
+    read.complete();
+    await tester.pump();
+    expect(nb.path, isNull, reason: 'edits made in it now would have no project to go to');
+    gate.complete();
+    expect(await opening, isFalse);
+    await settle(tester);
+    expect(nb.canNavigate, isTrue);
+    await openAnalysis(tester);
+    expect(nb.path, 'notebooks/analysis.ipynb');
+  });
+
+  testWidgets('a project change that begins while discarded changes are read again goes on', (WidgetTester tester) async {
+    final engine = twoNotebooks()..saveFailure = 'the disk is full';
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    nb.setSource('a', 'unwanted');
+    await settle(tester);
+    final read = engine.openGate = Completer<void>();
+    await tester.tap(find.byKey(key('nb-save-discard')));
+    await tester.pump();
+    var closed = false;
+    unawaited(scope.app.closeProject().then((_) => closed = true));
+    await tester.pump(const Duration(seconds: 1));
+    expect(nb.leaving, isTrue);
+    read.complete();
+    await settle(tester);
+    expect(closed, isTrue, reason: 'nothing is unsaved any more');
+    expect(nb.leaving, isFalse);
+    expect(nb.path, isNull);
+  });
+
+  testWidgets('the keyboard changes nothing while the project changes', (WidgetTester tester) async {
+    final engine = twoNotebooks();
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    Focus.of(tester.element(find.descendant(of: find.byKey(key('nb-add-sql')), matching: find.byType(Icon)))).requestFocus();
+    await settle(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await settle(tester);
+    expect(nb.cells, hasLength(2), reason: 'the button has the focus');
+    final gate = Completer<void>();
+    scope.app.addBeforeProjectChange(() => gate.future);
+    final opening = scope.app.openProject('/nowhere/missing.hdw');
+    await tester.pump();
+    await tester.pump();
+    expect(nb.locked, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(nb.cells, hasLength(2));
+    gate.complete();
+    await opening;
+    await settle(tester);
   });
 
   testWidgets('typing rebuilds the cell, not the workspace, and unchanged outputs are not encoded again', (WidgetTester tester) async {

@@ -272,6 +272,10 @@ class NotebookController extends ChangeNotifier {
       if (dirty) {
         _scheduleSave();
       }
+      if (path == null && hasProject) {
+        // A notebook made or imported meanwhile was not opened: list it.
+        unawaited(_refreshList());
+      }
       _notify();
     }
   }
@@ -476,6 +480,8 @@ class NotebookController extends ChangeNotifier {
     runOutputs = <String, Object?>{};
     _locked = false;
     _setAside = false;
+    // Whatever waited to leave this notebook has nothing to wait for any more.
+    _answer(_Leave.retry);
   }
 
   void _clear() {
@@ -493,12 +499,12 @@ class NotebookController extends ChangeNotifier {
     _notify();
     final project = _projectPath;
     try {
-      if (!await _mayLeave() || _disposed || project != _projectPath) {
+      if (!await _mayLeave() || _disposed || _locked || project != _projectPath) {
         return;
       }
       _clear();
       await _stopKernel();
-      if (!_disposed && project == _projectPath) {
+      if (!_disposed && !_locked && project == _projectPath) {
         await next();
       }
     } finally {
@@ -507,11 +513,11 @@ class NotebookController extends ChangeNotifier {
     }
   }
 
-  /// Show what [op] opened, unless the project changed meanwhile.
+  /// Show what [op] opened, unless the project changed or began to change meanwhile.
   Future<bool> _show(String label, Future<NotebookDocDto> Function() op, {String Function(NotebookDocDto)? done}) async {
     final project = _projectPath;
     final d = await _run<NotebookDocDto>(label, op, done: done);
-    if (d == null || _disposed || project != _projectPath) {
+    if (d == null || _disposed || _locked || project != _projectPath) {
       return false;
     }
     _load(d);
@@ -764,6 +770,9 @@ class NotebookController extends ChangeNotifier {
 
   Future<void> _leaveProject() async {
     if (path == null) {
+      // One may still be opening.
+      _locked = true;
+      _notify();
       return;
     }
     _clearQueue();
@@ -812,7 +821,7 @@ class NotebookController extends ChangeNotifier {
     final s = _session;
     try {
       final d = await _run<NotebookDocDto>('Reading the saved notebook…', () => engine.notebookOpen(p));
-      if (_disposed || s != _session) {
+      if (_disposed || _locked || s != _session) {
         return;
       }
       if (d == null) {
@@ -1189,7 +1198,8 @@ class NotebookController extends ChangeNotifier {
           continue;
         }
         c.queued = false;
-        if (!await _execute(c)) {
+        final s = _session;
+        if (!await _execute(c) && s == _session) {
           _clearQueue();
         }
       }

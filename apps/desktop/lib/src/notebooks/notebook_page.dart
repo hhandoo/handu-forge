@@ -781,7 +781,10 @@ class _Editor extends StatelessWidget {
     );
     return AbsorbPointer(
       absorbing: ctl.locked,
-      child: LayoutBuilder(builder: (BuildContext context, BoxConstraints box) => editor(box.maxWidth < 900)),
+      child: ExcludeFocus(
+        excluding: ctl.locked,
+        child: LayoutBuilder(builder: (BuildContext context, BoxConstraints box) => editor(box.maxWidth < 900)),
+      ),
     );
   }
 
@@ -1150,7 +1153,7 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
                     value: cell.type,
                     isDense: true,
                     underline: const SizedBox.shrink(),
-                    style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: c.textMuted, fontSize: HdsType.small),
                     items: <DropdownMenuItem<String>>[
                       for (final e in _typeLabels.entries) DropdownMenuItem<String>(value: e.key, child: Text(e.value)),
                     ],
