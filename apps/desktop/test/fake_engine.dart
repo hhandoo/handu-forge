@@ -39,7 +39,6 @@ class FakeEngine implements Engine {
 
   static const AppInfo info = AppInfo(
     name: 'handuFORGE',
-    company: 'Handu Corporation',
     tagline: 'Model. Connect. Explore.',
     version: '0.1.0',
     os: 'linux',
@@ -51,6 +50,26 @@ class FakeEngine implements Engine {
     ColumnDto(name: 'id', dataType: 'BIGINT'),
     ColumnDto(name: 'name', dataType: 'VARCHAR'),
   ];
+
+  @override
+  Future<void> load() async => calls.add('load');
+
+  /// What [startupProgress] answers.
+  StartupProgressDto progress = const StartupProgressDto(stage: 'idle', elapsedMs: 0);
+  @override
+  StartupProgressDto startupProgress() => progress;
+
+  @override
+  Future<StartupPathsDto> startupPaths({String? dataDirOverride}) async => StartupPathsDto(
+    dataDir: dataDirOverride == null ? '/data' : '$dataDirOverride/data',
+    logDir: dataDirOverride == null ? '/data/logs' : '$dataDirOverride/logs',
+    logging: true,
+  );
+
+  /// The stages of each [recordStartup] call.
+  final List<List<StartupStageDto>> startupRecords = <List<StartupStageDto>>[];
+  @override
+  Future<void> recordStartup(List<StartupStageDto> stages) async => startupRecords.add(stages);
 
   @override
   AppInfo appInfo() => info;
@@ -85,6 +104,12 @@ class FakeEngine implements Engine {
       logDir: '/data/logs',
       defaultProjectsDir: '/home/projects',
       migrationSummary: '', // The real engine reports nothing when no migration ran.
+      startupStages: <StartupStageDto>[
+        StartupStageDto(name: 'folders', micros: 100),
+        StartupStageDto(name: 'logging', micros: 200),
+        StartupStageDto(name: 'metadata', micros: 3000),
+        StartupStageDto(name: 'settings', micros: 50),
+      ],
     );
   }
 
@@ -515,10 +540,238 @@ class FakeEngine implements Engine {
     readOnly: true,
   );
 
-  @override
-  Future<List<DriverInfoDto>> listDrivers() async => const <DriverInfoDto>[
-    DriverInfoDto(token: 'postgres', label: 'PostgreSQL', fileBased: false, defaultPort: 5432, capabilities: pgCaps),
+  /// The engine's five databases, described as its registry does.
+  static final List<DriverInfoDto> drivers = <DriverInfoDto>[
+    _server(
+      'postgres',
+      'PostgreSQL',
+      5432,
+      pgCaps,
+      aliases: <String>['postgresql', 'psql', 'pg'],
+      summary: 'Open-source relational database server',
+      caHint: 'Empty: operating system trust store',
+      sql: const DriverSqlDto(lexer: 'postgres', identOpen: '"', identClose: '"', explain: true, routineArguments: true),
+      version: '16',
+      limit: 'Signing in with a client certificate was not tested.',
+    ),
+    _server(
+      'mysql',
+      'MySQL',
+      3306,
+      _mySqlCaps(sequences: false),
+      summary: 'Open-source relational database server',
+      caHint: _mozillaRoots,
+      sql: _mySql,
+      version: '8.4',
+      limit: 'Encrypted connections were not tested.',
+    ),
+    _server(
+      'mariadb',
+      'MariaDB',
+      3306,
+      _mySqlCaps(sequences: true),
+      summary: 'Open-source relational database server, a fork of MySQL',
+      caHint: _mozillaRoots,
+      sql: _mySql,
+      version: '11.4',
+      limit: 'Encrypted connections were not tested.',
+    ),
+    _file(
+      'sqlite',
+      'SQLite',
+      const CapabilitiesDto(
+        multipleDatabases: true,
+        schemas: false,
+        views: true,
+        materializedViews: false,
+        functions: false,
+        procedures: false,
+        sequences: false,
+        indexes: true,
+        foreignKeys: true,
+        checkConstraints: false,
+        tableDdl: true,
+        tls: false,
+        tlsPrefer: false,
+        cancel: true,
+        readOnly: true,
+      ),
+      aliases: <String>['sqlite3'],
+      summary: 'Relational database in one file on this computer',
+      extensions: <String>['sqlite', 'sqlite3', 'db'],
+      version: '3.55.0',
+    ),
+    _file(
+      'duckdb',
+      'DuckDB',
+      const CapabilitiesDto(
+        multipleDatabases: true,
+        schemas: true,
+        views: true,
+        materializedViews: false,
+        functions: false,
+        procedures: false,
+        sequences: true,
+        indexes: true,
+        foreignKeys: true,
+        checkConstraints: true,
+        tableDdl: true,
+        tls: false,
+        tlsPrefer: false,
+        cancel: true,
+        readOnly: true,
+      ),
+      aliases: <String>['ddb'],
+      summary: 'Analytical database in one file on this computer',
+      extensions: <String>['duckdb', 'ddb', 'db'],
+      version: '2.0.1',
+    ),
   ];
+
+  static const String _mozillaRoots = 'Empty: the Mozilla roots built into the driver (a file adds to them)';
+  static const DriverSqlDto _mySql = DriverSqlDto(lexer: 'mysql', identOpen: '`', identClose: '`', explain: true, routineArguments: false);
+
+  static CapabilitiesDto _mySqlCaps({required bool sequences}) => CapabilitiesDto(
+    multipleDatabases: true,
+    schemas: false,
+    views: true,
+    materializedViews: false,
+    functions: true,
+    procedures: true,
+    sequences: sequences,
+    indexes: true,
+    foreignKeys: true,
+    checkConstraints: true,
+    tableDdl: true,
+    tls: true,
+    tlsPrefer: false,
+    cancel: true,
+    readOnly: true,
+  );
+
+  static DriverFieldDto _field(
+    String key,
+    String label, {
+    FieldKindDto kind = FieldKindDto.text,
+    FieldGroupDto group = FieldGroupDto.server,
+    bool required = true,
+    bool endpoint = false,
+    String defaultValue = '',
+    int? min,
+    int? max,
+    List<String> extensions = const <String>[],
+  }) => DriverFieldDto(
+    key: key,
+    label: label,
+    hint: '',
+    help: '',
+    kind: kind,
+    group: group,
+    required_: required,
+    defaultValue: defaultValue,
+    choices: const <ChoiceDto>[],
+    min: min,
+    max: max,
+    fileExtensions: extensions,
+    onlyAuth: const <String>[],
+    endpoint: endpoint,
+  );
+
+  static DriverInfoDto _server(
+    String token,
+    String label,
+    int port,
+    CapabilitiesDto capabilities, {
+    List<String> aliases = const <String>[],
+    required String summary,
+    required String caHint,
+    required DriverSqlDto sql,
+    required String version,
+    required String limit,
+  }) => DriverInfoDto(
+    token: token,
+    label: label,
+    fileBased: false,
+    defaultPort: port,
+    capabilities: capabilities,
+    category: DriverCategoryDto.relational,
+    aliases: aliases,
+    summary: summary,
+    fields: <DriverFieldDto>[
+      _field('host', 'Host', defaultValue: 'localhost', endpoint: true),
+      _field('port', 'Port', kind: FieldKindDto.number, defaultValue: '$port', min: 1, max: 65535, endpoint: true),
+      _field('database', 'Database', required: false),
+      _field('username', 'User', group: FieldGroupDto.signIn),
+    ],
+    authMethods: const <AuthMethodDto>[
+      AuthMethodDto(
+        token: 'password',
+        label: 'User and password',
+        help: '',
+        usernameLabel: 'User',
+        secretLabel: 'Password',
+        secretRequired: false,
+        support: SupportLevelDto.tested,
+      ),
+    ],
+    tlsModes: <TlsModeDto>[TlsModeDto.disable, if (capabilities.tlsPrefer) TlsModeDto.prefer, TlsModeDto.require, TlsModeDto.verifyFull],
+    caHint: caHint,
+    sql: sql,
+    modeling: DriverModelingDto(dialect: sql.lexer, importTested: true, ddlTested: true),
+    readOnly: ReadOnlyLevelDto.serverEnforced,
+    support: DriverSupportDto(level: SupportLevelDto.tested, versions: <String>[version], limits: <String>[limit]),
+    notes: const <String>[],
+  );
+
+  static DriverInfoDto _file(
+    String token,
+    String label,
+    CapabilitiesDto capabilities, {
+    required List<String> aliases,
+    required String summary,
+    required List<String> extensions,
+    required String version,
+  }) => DriverInfoDto(
+    token: token,
+    label: label,
+    fileBased: true,
+    defaultPort: 0,
+    capabilities: capabilities,
+    category: DriverCategoryDto.localFile,
+    aliases: aliases,
+    summary: summary,
+    fields: <DriverFieldDto>[_field('file_path', 'File path', kind: FieldKindDto.file, extensions: extensions)],
+    authMethods: const <AuthMethodDto>[],
+    tlsModes: const <TlsModeDto>[],
+    caHint: '',
+    sql: DriverSqlDto(lexer: token, identOpen: '"', identClose: '"', explain: true, routineArguments: false),
+    modeling: DriverModelingDto(dialect: token, importTested: true, ddlTested: true),
+    readOnly: ReadOnlyLevelDto.serverEnforced,
+    support: DriverSupportDto(level: SupportLevelDto.tested, versions: <String>[version], limits: const <String>[]),
+    notes: const <String>[],
+  );
+
+  @override
+  Future<List<DriverInfoDto>> listDrivers() async => drivers;
+
+  static DriverInfoDto _driver(String token) => drivers.firstWhere((DriverInfoDto d) => d.token == token);
+
+  /// As the engine: the fields marked `endpoint`, the way to sign in and the
+  /// TLS settings.
+  @override
+  bool sameCredentialEndpoint(ConnectionSettingsDto a, ConnectionSettingsDto b) {
+    (String, String, int, String, TlsModeDto, String, String, String) scope(ConnectionSettingsDto s) => (
+      s.driver,
+      s.host.trim().toLowerCase(),
+      s.port,
+      s.auth.isEmpty ? 'password' : s.auth,
+      s.tlsMode,
+      s.caCertPath,
+      s.clientCertPath,
+      s.clientKeyPath,
+    );
+    return scope(a) == scope(b);
+  }
 
   CredentialStatusDto get _cred => CredentialStatusDto(
     osVaultAvailable: osVault,
@@ -547,7 +800,7 @@ class FakeEngine implements Engine {
   @override
   Future<ConnectionProfileDto> saveConnection(SaveConnectionRequest r) async {
     calls.add('saveConnection:${r.name}:${r.passwordAction.name}');
-    if (r.settings.host.isEmpty) {
+    if (r.settings.host.isEmpty && !_driver(r.settings.driver).fileBased) {
       throw Exception('a host is required');
     }
     final id = r.id ?? 'conn-${_ids++}';
@@ -567,7 +820,7 @@ class FakeEngine implements Engine {
       name: r.name,
       folderId: r.folderId,
       settings: r.settings,
-      driverLabel: 'PostgreSQL',
+      driverLabel: _driver(r.settings.driver).label,
       color: r.color,
       favorite: r.favorite,
       tags: r.tags,
@@ -662,8 +915,9 @@ class FakeEngine implements Engine {
   @override
   Future<TestResultDto> testConnection(ConnectionSettingsDto settings, {String? password, String? profileId}) async {
     calls.add('testConnection:${settings.host}${password == null ? ':saved' : ''}');
-    if (password == null && profileId != null && profiles[profileId]?.settings?.host != settings.host) {
-      throw Exception('the server, port or TLS settings changed: type the password to test them');
+    final saved = profiles[profileId]?.settings;
+    if (password == null && profileId != null && (saved == null || !sameCredentialEndpoint(saved, settings))) {
+      throw Exception('the server, sign-in or TLS settings changed: type the password to test them');
     }
     final pw = password ?? (profileId == null ? null : savedPasswords[profileId]);
     final ok = pw == serverPassword;
@@ -698,6 +952,7 @@ class FakeEngine implements Engine {
         readOnly: false,
         connectedAt: '2026-01-01',
         capabilities: pgCaps,
+        readOnlyLevel: ReadOnlyLevelDto.serverEnforced,
       ),
     );
   }
@@ -799,8 +1054,12 @@ class FakeEngine implements Engine {
   /// a simple keyword reading ([_engineChangeKeyword]).
   final Map<String, List<String>> destructiveKinds = <String, List<String>>{};
 
+  /// The database each [destructiveStatementKinds] call named.
+  final List<String?> destructiveDrivers = <String?>[];
+
   @override
-  Future<List<String>> destructiveStatementKinds(String sql) async {
+  Future<List<String>> destructiveStatementKinds(String sql, {String? driver}) async {
+    destructiveDrivers.add(driver);
     final known = destructiveKinds[sql];
     if (known != null) {
       return known;
@@ -968,8 +1227,8 @@ class FakeEngine implements Engine {
   @override
   Future<String> importModelFile(String path) async {
     calls.add('importModelFile:$path');
-    final json = await createModel('Imported', 'sqlite');
-    return _decodeModel(json)['id']! as String;
+    // The model itself, as the engine returns it; not its id (HDS-155).
+    return createModel('Imported', 'sqlite');
   }
 
   @override
@@ -3939,15 +4198,54 @@ class FakeEngine implements Engine {
     if (d == null) {
       throw Exception('notebook "$path" was not found');
     }
-    return d;
+    return NotebookDocDto(
+      path: d.path,
+      cells: <NotebookCellDto>[for (final c in d.cells) _readCell(c)],
+      metadataJson: d.metadataJson,
+      trusted: d.trusted,
+      warehouse: d.warehouse,
+      environment: d.environment,
+      fingerprint: d.fingerprint,
+    );
   }
 
+  /// Stands in for the SHA-256 of a source.
+  static String sourceHash(String source) => 'hash of $source';
+
+  /// [c] with `editedSinceRun` as the engine reads it from the metadata.
+  static NotebookCellDto _readCell(NotebookCellDto c) {
+    final ran = switch (jsonDecode(c.metadataJson)) {
+      {'hds': {'run': {'source_sha256': final String h}}} => h,
+      _ => null,
+    };
+    return NotebookCellDto(
+      id: c.id,
+      cellType: c.cellType,
+      source: c.source,
+      executionCount: c.executionCount,
+      outputsJson: c.outputsJson,
+      metadataJson: c.metadataJson,
+      editedSinceRun: ran == null ? null : ran != sourceHash(c.source),
+    );
+  }
+
+  /// Versions kept before a save replaced them, oldest first.
+  final List<NotebookDocDto> notebookHistory = <NotebookDocDto>[];
+
   @override
-  Future<NotebookSavedDto> notebookSave(NotebookDocDto notebook) async {
+  Future<NotebookSavedDto> notebookSave(NotebookDocDto notebook, {bool overwrite = false}) async {
     calls.add('notebookSave:${notebook.path}');
     final old = notebookFiles[notebook.path];
     if (old == null) {
       throw Exception('notebook "${notebook.path}" was not found');
+    }
+    // As the engine: a file the editor did not start from is not replaced
+    // unasked. (It also sees changes of outputs and text only.)
+    if (notebook.fingerprint != old.fingerprint) {
+      if (!overwrite) {
+        return NotebookSavedDto(trusted: notebook.trusted, fingerprint: notebook.fingerprint, conflict: true);
+      }
+      notebookHistory.add(old);
     }
     // As the engine: trust is kept only when the editor started from the
     // trusted file on disk.
@@ -3962,7 +4260,7 @@ class FakeEngine implements Engine {
       environment: notebook.environment,
       fingerprint: fp,
     );
-    return NotebookSavedDto(trusted: keeps, fingerprint: fp);
+    return NotebookSavedDto(trusted: keeps, fingerprint: fp, conflict: false);
   }
 
   @override
@@ -4108,6 +4406,7 @@ class FakeEngine implements Engine {
         executionCount: count,
         elapsedMs: 5,
         message: 'The kernel stopped (exit code 3). Restart it to go on.',
+        sourceHash: sourceHash(code),
       );
       return;
     }
@@ -4144,7 +4443,29 @@ class FakeEngine implements Engine {
       executionCount: count,
       elapsedMs: 12,
       runOutputsJson: code.contains('hds.output(') ? '{"rows":3}' : '{}',
+      sourceHash: sourceHash(code),
     );
+  }
+
+  @override
+  Future<void> notebookCancelSql(String warehouse) async => calls.add('notebookCancelSql:$warehouse');
+
+  /// What [pythonIntegrity] answers.
+  PythonIntegrityDto integrity = const PythonIntegrityDto(
+    state: 'not_bundled',
+    missing: <String>[],
+    changed: <String>[],
+    added: <String>[],
+    checkedFull: false,
+    missingTotal: 0,
+    changedTotal: 0,
+    addedTotal: 0,
+    blocksKernels: false,
+  );
+  @override
+  Future<PythonIntegrityDto> pythonIntegrity({required bool full}) async {
+    calls.add('pythonIntegrity:$full');
+    return integrity;
   }
 
   @override

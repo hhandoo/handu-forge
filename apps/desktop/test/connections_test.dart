@@ -49,6 +49,8 @@ SaveConnectionRequest request(String name, {String? password, String? folderId})
     readOnly: false,
     connectTimeoutSecs: 15,
     queryTimeoutSecs: 0,
+    auth: '',
+    options: <OptionDto>[],
   ),
   favorite: false,
   tags: const <String>['prod'],
@@ -163,6 +165,8 @@ void main() {
       readOnly: true,
       connectTimeoutSecs: p.connectTimeoutSecs,
       queryTimeoutSecs: p.queryTimeoutSecs,
+      auth: p.auth,
+      options: p.options,
     );
     await scope.connections.save(
       SaveConnectionRequest(
@@ -179,6 +183,54 @@ void main() {
     await tester.pumpAndSettle();
     expect(engine.open, isNot(contains('conn-0')));
     expect(scope.connections.isConnected('conn-0'), isFalse);
+  });
+
+  testWidgets('settings the form does not show survive an edit', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    final scope = await pumpConnections(tester, engine);
+    final r = request('Prod', password: 'secret');
+    final s = r.settings;
+    const kept = <OptionDto>[OptionDto(key: 'role', value: 'reader')];
+    await engine.saveConnection(
+      SaveConnectionRequest(
+        name: r.name,
+        settings: ConnectionSettingsDto(
+          driver: s.driver,
+          host: s.host,
+          port: s.port,
+          database: s.database,
+          username: s.username,
+          filePath: s.filePath,
+          tlsMode: s.tlsMode,
+          caCertPath: s.caCertPath,
+          clientCertPath: s.clientCertPath,
+          clientKeyPath: s.clientKeyPath,
+          readOnly: s.readOnly,
+          connectTimeoutSecs: s.connectTimeoutSecs,
+          queryTimeoutSecs: s.queryTimeoutSecs,
+          auth: 'password',
+          options: kept,
+        ),
+        favorite: false,
+        tags: r.tags,
+        description: '',
+        passwordAction: r.passwordAction,
+        password: r.password,
+        passwordStore: r.passwordStore,
+      ),
+    );
+    await scope.connections.load();
+    await tester.pumpAndSettle();
+    await tapAndWait(tester, inTree('Prod'));
+    await tester.tap(find.byTooltip('Edit'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('editor.host')), 'db2.local');
+    await tester.tap(find.byKey(const Key('editor.save')));
+    await tester.pumpAndSettle();
+    final saved = engine.profiles.values.single.settings!;
+    expect(saved.host, 'db2.local');
+    expect(saved.auth, 'password');
+    expect(saved.options, kept);
   });
 
   testWidgets('connect prompts for a password and the navigator adapts to capabilities', (WidgetTester tester) async {

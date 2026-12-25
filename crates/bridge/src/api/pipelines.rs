@@ -11,6 +11,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use hds_connectors::profiles::profile_config;
+use hds_connectors::Driver;
 use hds_runtime::files;
 use hds_runtime::{
     ActivityHost, CancelToken, JobHost, NoObserver, Pipeline, RunStore, ThreadSleeper,
@@ -135,7 +137,7 @@ pub(crate) fn store() -> Result<Arc<RunStore>> {
     }
     let st = state::get()?;
     let s = Arc::new(RunStore::open_as(
-        &st.paths.data_dir.join("runtime.sqlite"),
+        &st.paths.runtime_database(),
         &st.paths.backups_dir(),
         Arc::new(SystemClock),
         process_holder(),
@@ -218,7 +220,9 @@ pub fn validate_pipeline(pipeline_json: String) -> Result<Vec<PipelineIssueDto>>
 // ---- approvals --------------------------------------------------------------------------
 
 fn approvals() -> Result<ApprovalStore> {
-    Ok(ApprovalStore::in_data_dir(&state::get()?.paths.data_dir))
+    Ok(ApprovalStore::new(
+        state::get()?.paths.pipeline_approvals_file(),
+    ))
 }
 
 /// The connection's name for the review, or its id when it is not saved.
@@ -231,6 +235,20 @@ fn target_label(connection_id: &str) -> String {
         .and_then(|st| st.store.lock().get_connection(connection_id).ok())
         .map(|c| c.name)
         .unwrap_or_else(|| format!("connection {connection_id}"))
+}
+
+/// The database type of a saved connection, for the review. `None` (the
+/// connection is not saved here, or its type needs a newer version) makes
+/// its SQL need approval.
+pub(crate) fn driver_of(connection_id: &str) -> Option<Driver> {
+    let profile = state::get()
+        .ok()?
+        .store
+        .lock()
+        .get_connection(connection_id)
+        .ok()?;
+    // The settings decide what a run connects to.
+    profile_config(&profile).ok().map(|c| c.driver)
 }
 
 /// Whether the open session of `connection_id` is read-only (it refuses
@@ -308,7 +326,7 @@ pub fn pipeline_run_review(pipeline_json: String) -> Result<Vec<RunReviewItemDto
         None => Err("no project".to_string()),
     };
     unapproved(
-        review::review(&pipeline, root.as_deref(), &load),
+        review::review(&pipeline, root.as_deref(), &load, &driver_of),
         &open_read_only,
     )
 }

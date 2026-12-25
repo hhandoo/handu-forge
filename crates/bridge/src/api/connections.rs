@@ -8,10 +8,13 @@ use crate::api::explorer::{
     export_format, export_result, rowset, ExportFormatDto, ExportResultDto, RowSetDto,
 };
 use crate::api::projects::record_history_if_open;
-use crate::state::{self, AppState, LiveSession, SessionHealth};
+use crate::state::{self, AppState, LiveSession, ServerFacts, SessionHealth};
 use anyhow::{anyhow, bail, Context, Result};
 use flutter_rust_bridge::frb;
 use hds_connectors::profiles::{self, profile_config, set_profile_config};
+use hds_connectors::registry::{
+    AuthMethod, Category, FieldGroup, FieldKind, FieldSpec, ReadOnlyEnforcement, SupportLevel,
+};
 use hds_connectors::{
     Capabilities, ConnectionConfig, ConnectorError, ConstraintKind, Driver, ObjectKind, ObjectPath,
     Password, TlsConfig, TlsMode,
@@ -19,6 +22,7 @@ use hds_connectors::{
 use hds_credentials::{
     CredentialError, CredentialRef, EncryptedFileVault, OsVault, Secret, SecretStore,
 };
+use hds_file_engine::sql_traits::Explain;
 use hds_metadata::StoredConnection;
 use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
@@ -45,6 +49,132 @@ pub struct CapabilitiesDto {
     pub read_only: bool,
 }
 
+pub enum DriverCategoryDto {
+    LocalFile,
+    Relational,
+    Analytical,
+    CloudWarehouse,
+    Other,
+}
+
+/// What was tested against a real server or file.
+pub enum SupportLevelDto {
+    Tested,
+    PartlyTested,
+    Untested,
+}
+
+/// What keeps a read-only connection from changing data, next to the app's
+/// own check of each statement.
+pub enum ReadOnlyLevelDto {
+    /// The server or engine refuses changes itself.
+    ServerEnforced,
+    /// The server says what a statement does before it runs.
+    ServerChecked,
+    /// Only the app's check.
+    ClientOnly,
+}
+
+pub enum FieldKindDto {
+    Text,
+    Number,
+    /// `true` or `false`.
+    Bool,
+    Choice,
+    File,
+    Folder,
+}
+
+pub enum FieldGroupDto {
+    Server,
+    SignIn,
+    Tls,
+    Advanced,
+}
+
+pub struct ChoiceDto {
+    pub value: String,
+    pub label: String,
+}
+
+pub struct FieldConditionDto {
+    pub key: String,
+    pub values: Vec<String>,
+}
+
+/// One field of a database's connection form. A password is never one: see
+/// [`AuthMethodDto::secret_label`].
+pub struct DriverFieldDto {
+    /// `host`, `port`, `database`, `username` and `file_path` are the settings
+    /// of that name; any other key is one of
+    /// [`ConnectionSettingsDto::options`].
+    pub key: String,
+    pub label: String,
+    pub hint: String,
+    pub help: String,
+    pub kind: FieldKindDto,
+    pub group: FieldGroupDto,
+    pub required: bool,
+    pub default_value: String,
+    /// For [`FieldKindDto::Choice`].
+    pub choices: Vec<ChoiceDto>,
+    /// The range of a [`FieldKindDto::Number`].
+    pub min: Option<i64>,
+    pub max: Option<i64>,
+    pub file_extensions: Vec<String>,
+    /// Shown only for these sign-in methods; empty: for all.
+    pub only_auth: Vec<String>,
+    /// Shown only when another field has one of these values.
+    pub visible_when: Option<FieldConditionDto>,
+    /// Changing it changes where, or how safely, the password is sent.
+    pub endpoint: bool,
+}
+
+pub struct AuthMethodDto {
+    /// Stored in [`ConnectionSettingsDto::auth`].
+    pub token: String,
+    pub label: String,
+    pub help: String,
+    /// `None` hides the user field.
+    pub username_label: Option<String>,
+    /// `None`: nothing secret to type.
+    pub secret_label: Option<String>,
+    pub secret_required: bool,
+    pub support: SupportLevelDto,
+}
+
+pub struct DriverSupportDto {
+    pub level: SupportLevelDto,
+    /// The versions a test ran against.
+    pub versions: Vec<String>,
+    /// What is known not to work or was not tested.
+    pub limits: Vec<String>,
+}
+
+/// How the editor reads and writes a database's SQL.
+pub struct DriverSqlDto {
+    /// Lexical rules: `postgres`, `mysql`, `sqlite` or `duckdb`.
+    pub lexer: String,
+    /// What opens and closes a quoted name; the closing one is doubled
+    /// inside it.
+    pub ident_open: String,
+    pub ident_close: String,
+    /// Plans can be shown ([`explain_sql`]).
+    pub explain: bool,
+    /// The detail of a routine is its argument list.
+    pub routine_arguments: bool,
+}
+
+pub struct DriverModelingDto {
+    /// Token of the data modeler's dialect; `None`: no import, DDL or
+    /// comparison.
+    pub dialect: Option<String>,
+    pub import_tested: bool,
+    pub ddl_tested: bool,
+}
+
+/// A database type, as the engine's registry describes it. The app shows
+/// these facts and keeps no list of databases of its own.
 pub struct DriverInfoDto {
     /// Stable identifier stored in profiles (`postgres`, `mysql`, ...).
     pub token: String,
@@ -52,6 +182,22 @@ pub struct DriverInfoDto {
     pub file_based: bool,
     pub default_port: u16,
     pub capabilities: CapabilitiesDto,
+    pub category: DriverCategoryDto,
+    /// Other words a person may search for.
+    pub aliases: Vec<String>,
+    pub summary: String,
+    pub fields: Vec<DriverFieldDto>,
+    /// The default first; empty when there is no sign-in (database files).
+    pub auth_methods: Vec<AuthMethodDto>,
+    /// Empty when the database has no TLS.
+    pub tls_modes: Vec<TlsModeDto>,
+    /// Which certificates are trusted when no CA file is given.
+    pub ca_hint: String,
+    pub sql: DriverSqlDto,
+    pub modeling: DriverModelingDto,
+    pub read_only: ReadOnlyLevelDto,
+    pub support: DriverSupportDto,
+    pub notes: Vec<String>,
 }
 
 pub enum TlsModeDto {
@@ -75,6 +221,15 @@ pub struct ConnectionSettingsDto {
     pub read_only: bool,
     pub connect_timeout_secs: u32,
     pub query_timeout_secs: u32,
+    /// Token of the sign-in method; empty means the default.
+    pub auth: String,
+    /// The settings only this database has, sorted by key. Never a secret.
+    pub options: Vec<OptionDto>,
+}
+
+pub struct OptionDto {
+    pub key: String,
+    pub value: String,
 }
 
 pub struct ConnectionFolderDto {
@@ -168,6 +323,10 @@ pub struct SessionInfoDto {
     pub read_only: bool,
     pub connected_at: String,
     pub capabilities: CapabilitiesDto,
+    /// As the server that answered offers it.
+    pub read_only_level: ReadOnlyLevelDto,
+    /// Set when the server is not the kind the settings name.
+    pub engine_note: Option<String>,
 }
 
 pub struct ConnectResultDto {
@@ -320,6 +479,15 @@ fn settings_dto(c: &ConnectionConfig) -> ConnectionSettingsDto {
         read_only: c.read_only,
         connect_timeout_secs: c.connect_timeout_secs,
         query_timeout_secs: c.query_timeout_secs,
+        auth: c.auth.clone(),
+        options: c
+            .options
+            .iter()
+            .map(|(key, value)| OptionDto {
+                key: key.clone(),
+                value: value.clone(),
+            })
+            .collect(),
     }
 }
 
@@ -346,6 +514,15 @@ fn settings_from_dto(d: &ConnectionSettingsDto) -> Result<ConnectionConfig> {
     c.read_only = d.read_only;
     c.connect_timeout_secs = d.connect_timeout_secs;
     c.query_timeout_secs = d.query_timeout_secs;
+    if !d.auth.trim().is_empty() {
+        c.auth = d.auth.trim().to_string();
+    }
+    for o in &d.options {
+        let earlier = c.options.insert(o.key.clone(), o.value.clone());
+        if earlier.is_some() {
+            bail!("the setting `{}` was given twice", o.key);
+        }
+    }
     Ok(c)
 }
 
@@ -406,18 +583,126 @@ fn now() -> String {
 
 // ---- drivers ----------------------------------------------------------------------
 
-/// Database types this build can connect to.
+fn owned(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| s.to_string()).collect()
+}
+
+fn support_level(l: SupportLevel) -> SupportLevelDto {
+    match l {
+        SupportLevel::Tested => SupportLevelDto::Tested,
+        SupportLevel::PartlyTested => SupportLevelDto::PartlyTested,
+        SupportLevel::Untested => SupportLevelDto::Untested,
+    }
+}
+
+fn read_only_level(r: ReadOnlyEnforcement) -> ReadOnlyLevelDto {
+    match r {
+        ReadOnlyEnforcement::ServerEnforced => ReadOnlyLevelDto::ServerEnforced,
+        ReadOnlyEnforcement::ServerChecked => ReadOnlyLevelDto::ServerChecked,
+        ReadOnlyEnforcement::ClientOnly => ReadOnlyLevelDto::ClientOnly,
+    }
+}
+
+fn field_dto(f: &FieldSpec) -> DriverFieldDto {
+    let (kind, choices, range) = match f.kind {
+        FieldKind::Text => (FieldKindDto::Text, &[][..], None),
+        FieldKind::Number { min, max } => (FieldKindDto::Number, &[][..], Some((min, max))),
+        FieldKind::Bool => (FieldKindDto::Bool, &[][..], None),
+        FieldKind::Choice(c) => (FieldKindDto::Choice, c, None),
+        FieldKind::File { .. } => (FieldKindDto::File, &[][..], None),
+        FieldKind::Folder => (FieldKindDto::Folder, &[][..], None),
+    };
+    DriverFieldDto {
+        key: f.key.token().into(),
+        label: f.label.into(),
+        hint: f.hint.into(),
+        help: f.help.into(),
+        kind,
+        group: match f.group {
+            FieldGroup::Server => FieldGroupDto::Server,
+            FieldGroup::SignIn => FieldGroupDto::SignIn,
+            FieldGroup::Tls => FieldGroupDto::Tls,
+            FieldGroup::Advanced => FieldGroupDto::Advanced,
+        },
+        required: f.required,
+        default_value: f.default.into(),
+        choices: choices
+            .iter()
+            .map(|(value, label)| ChoiceDto {
+                value: value.to_string(),
+                label: label.to_string(),
+            })
+            .collect(),
+        min: range.map(|(min, _)| min),
+        max: range.map(|(_, max)| max),
+        file_extensions: owned(f.file_extensions),
+        only_auth: owned(f.only_auth),
+        visible_when: f.visible_when.map(|(key, values)| FieldConditionDto {
+            key: key.into(),
+            values: owned(values),
+        }),
+        endpoint: f.endpoint,
+    }
+}
+
+fn auth_dto(m: &AuthMethod) -> AuthMethodDto {
+    AuthMethodDto {
+        token: m.token.into(),
+        label: m.label.into(),
+        help: m.help.into(),
+        username_label: m.username.map(Into::into),
+        secret_label: m.secret.map(|s| s.label.into()),
+        secret_required: m.secret.is_some_and(|s| s.required),
+        support: support_level(m.support),
+    }
+}
+
+fn driver_dto(d: Driver) -> DriverInfoDto {
+    let sql = d.sql();
+    DriverInfoDto {
+        token: d.token().into(),
+        label: d.label().into(),
+        file_based: d.is_file_based(),
+        default_port: d.default_port(),
+        capabilities: caps(d.capabilities()),
+        category: match d.category {
+            Category::LocalFile => DriverCategoryDto::LocalFile,
+            Category::Relational => DriverCategoryDto::Relational,
+            Category::Analytical => DriverCategoryDto::Analytical,
+            Category::CloudWarehouse => DriverCategoryDto::CloudWarehouse,
+            Category::Other => DriverCategoryDto::Other,
+        },
+        aliases: owned(d.aliases),
+        summary: d.summary.into(),
+        fields: d.fields.iter().map(field_dto).collect(),
+        auth_methods: d.auth.iter().map(auth_dto).collect(),
+        tls_modes: d.tls_modes.iter().map(|m| tls_mode_dto(*m)).collect(),
+        ca_hint: d.ca_roots.hint().into(),
+        sql: DriverSqlDto {
+            lexer: sql.lexer.token().into(),
+            ident_open: sql.quote.open().into(),
+            ident_close: sql.quote.close().into(),
+            explain: sql.explain != Explain::None,
+            routine_arguments: d.capabilities().routine_arguments,
+        },
+        modeling: DriverModelingDto {
+            dialect: d.modeling.dialect.map(Into::into),
+            import_tested: d.modeling.import_tested,
+            ddl_tested: d.modeling.ddl_tested,
+        },
+        read_only: read_only_level(d.read_only),
+        support: DriverSupportDto {
+            level: support_level(d.support.level),
+            versions: owned(d.support.versions),
+            limits: owned(d.support.limits),
+        },
+        notes: owned(d.notes),
+    }
+}
+
+/// Database types this build can connect to, in the order to list them.
 pub fn list_drivers() -> Vec<DriverInfoDto> {
-    Driver::ALL
-        .iter()
-        .map(|d| DriverInfoDto {
-            token: d.token().into(),
-            label: d.label().into(),
-            file_based: d.is_file_based(),
-            default_port: d.default_port(),
-            capabilities: caps(d.capabilities()),
-        })
-        .collect()
+    Driver::all().map(driver_dto).collect()
 }
 
 // ---- credentials ------------------------------------------------------------------
@@ -771,13 +1056,15 @@ fn delete_connection_folder_unaudited(id: String) -> Result<()> {
 
 // ---- testing and sessions -----------------------------------------------------------------
 
-/// Whether `new` sends the password to the same place, as safely, as
-/// `saved`: the saved password is only used for a test when it is.
-fn same_endpoint(saved: &ConnectionConfig, new: &ConnectionConfig) -> bool {
-    saved.driver == new.driver
-        && saved.host.trim().eq_ignore_ascii_case(new.host.trim())
-        && saved.port == new.port
-        && saved.tls == new.tls
+/// Whether `a` and `b` send a password to the same place, as safely: a
+/// saved password is only used for settings where it is so. The engine's
+/// rule, for the form; [`test_connection`] checks it again.
+#[frb(sync)]
+pub fn same_credential_endpoint(a: ConnectionSettingsDto, b: ConnectionSettingsDto) -> bool {
+    match (settings_from_dto(&a), settings_from_dto(&b)) {
+        (Ok(a), Ok(b)) => a.credential_scope() == b.credential_scope(),
+        _ => false,
+    }
 }
 
 /// Close the open session of `id` when its settings are no longer the saved
@@ -802,9 +1089,9 @@ pub fn test_connection(
         (Some(p), _) => Password::new(p),
         (None, Some(id)) => {
             let p = st.store.lock().get_connection(&id)?;
-            if !same_endpoint(&profile_config(&p)?, &cfg) {
+            if profile_config(&p)?.credential_scope() != cfg.credential_scope() {
                 bail!(
-                    "the server, port or TLS settings changed: type the password to test them, \
+                    "the server, sign-in or TLS settings changed: type the password to test them, \
                      so the saved password is not sent to a server it was not saved for"
                 );
             }
@@ -850,6 +1137,7 @@ fn session(st: &AppState, id: &str) -> Result<Arc<LiveSession>> {
 }
 
 fn session_info(s: &LiveSession) -> SessionInfoDto {
+    let server = s.server.lock().clone();
     SessionInfoDto {
         profile_id: s.profile_id.clone(),
         driver: s.config.driver.token().into(),
@@ -858,6 +1146,8 @@ fn session_info(s: &LiveSession) -> SessionInfoDto {
         read_only: s.config.read_only,
         connected_at: s.connected_at.lock().clone(),
         capabilities: caps(s.config.driver.capabilities()),
+        read_only_level: read_only_level(server.read_only),
+        engine_note: server.note,
     }
 }
 
@@ -940,6 +1230,7 @@ pub fn connect(
     }
 
     let cancel = conn.cancel_handle();
+    let server = ServerFacts::of(conn.as_ref());
     let s = Arc::new(LiveSession {
         profile_id: id.clone(),
         config: cfg,
@@ -948,6 +1239,7 @@ pub fn connect(
         cancel: Mutex::new(cancel),
         server_version: Mutex::new(info.version),
         current_database: Mutex::new(info.current_database),
+        server: Mutex::new(server),
         connected_at: Mutex::new(now()),
         health: Mutex::new(SessionHealth {
             healthy: true,
@@ -997,6 +1289,7 @@ pub fn reconnect(id: String) -> Result<SessionInfoDto> {
     let mut conn = hds_connectors::connect(&s.config, &s.password, &st.policy)?;
     let info = conn.server_info()?;
     *s.cancel.lock() = conn.cancel_handle();
+    *s.server.lock() = ServerFacts::of(conn.as_ref());
     *slot = Some(conn);
     drop(slot);
     *s.server_version.lock() = info.version;
@@ -1313,10 +1606,12 @@ pub fn explain_sql(driver: String, statement: String) -> Option<String> {
 /// The kinds (`DROP`, `DELETE`, …) of the statements in `sql` that drop,
 /// empty or change data or structure, read with the lexical rules of every
 /// engine, so none hides behind a comment or a quote that one reading sees
-/// and another does not. SQL Studio confirms them before they run on a
-/// writable connection.
-pub fn destructive_statement_kinds(sql: String) -> Vec<String> {
-    hds_connectors::destructive_kinds(&sql)
+/// and another does not. `driver` (a token) adds the rules of the database
+/// that will run it, when they are not among those. SQL Studio confirms them
+/// before they run on a writable connection.
+pub fn destructive_statement_kinds(sql: String, driver: Option<String>) -> Vec<String> {
+    let driver = driver.as_deref().and_then(Driver::from_token);
+    hds_connectors::destructive_kinds_for(&sql, driver)
 }
 
 /// Cancel whatever the session is running.

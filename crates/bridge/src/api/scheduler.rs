@@ -117,10 +117,7 @@ fn service() -> Result<Arc<JobService>> {
         return Ok(s.clone());
     }
     let st = state::get()?;
-    let ledger = Ledger::open(
-        &st.paths.data_dir.join("runtime.sqlite"),
-        &st.paths.backups_dir(),
-    )?;
+    let ledger = Ledger::open(&st.paths.runtime_database(), &st.paths.backups_dir())?;
     let s = Arc::new(JobService::new(
         ledger,
         store()?,
@@ -415,7 +412,12 @@ fn schedule_review_of(
         Err(format!("pipeline {id} is not pinned"))
     };
     crate::api::pipelines::unapproved(
-        hds_service::review::review(pipeline, Some(root), &load),
+        hds_service::review::review(
+            pipeline,
+            Some(root),
+            &load,
+            &crate::api::pipelines::driver_of,
+        ),
         &crate::api::pipelines::scheduled_read_only,
     )
 }

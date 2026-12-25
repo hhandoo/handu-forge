@@ -126,6 +126,7 @@ void main() {
       final engine = FakeEngine();
       final (scope, tab) = await connectedTab(tester, engine, driver);
       await expectConfirmation(tester, engine, tab, scope, sql, kind);
+      expect(engine.destructiveDrivers.toSet(), <String>{driver}, reason: 'the engine is told which database runs it');
     });
   }
 

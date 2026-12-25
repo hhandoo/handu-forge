@@ -84,6 +84,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AuditVerificationDto dco_decode_audit_verification_dto(dynamic raw);
 
   @protected
+  AuthMethodDto dco_decode_auth_method_dto(dynamic raw);
+
+  @protected
   BackgroundRuntimeDto dco_decode_background_runtime_dto(dynamic raw);
 
   @protected
@@ -110,6 +113,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   double dco_decode_box_autoadd_f_64(dynamic raw);
+
+  @protected
+  FieldConditionDto dco_decode_box_autoadd_field_condition_dto(dynamic raw);
 
   @protected
   GitCommitDto dco_decode_box_autoadd_git_commit_dto(dynamic raw);
@@ -214,6 +220,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CellEventDto dco_decode_cell_event_dto(dynamic raw);
 
   @protected
+  ChoiceDto dco_decode_choice_dto(dynamic raw);
+
+  @protected
   ColumnDto dco_decode_column_dto(dynamic raw);
 
   @protected
@@ -281,7 +290,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DownloadProgress dco_decode_download_progress(dynamic raw);
 
   @protected
+  DriverCategoryDto dco_decode_driver_category_dto(dynamic raw);
+
+  @protected
+  DriverFieldDto dco_decode_driver_field_dto(dynamic raw);
+
+  @protected
   DriverInfoDto dco_decode_driver_info_dto(dynamic raw);
+
+  @protected
+  DriverModelingDto dco_decode_driver_modeling_dto(dynamic raw);
+
+  @protected
+  DriverSqlDto dco_decode_driver_sql_dto(dynamic raw);
+
+  @protected
+  DriverSupportDto dco_decode_driver_support_dto(dynamic raw);
 
   @protected
   EngineStatus dco_decode_engine_status(dynamic raw);
@@ -294,6 +318,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   double dco_decode_f_64(dynamic raw);
+
+  @protected
+  FieldConditionDto dco_decode_field_condition_dto(dynamic raw);
+
+  @protected
+  FieldGroupDto dco_decode_field_group_dto(dynamic raw);
+
+  @protected
+  FieldKindDto dco_decode_field_kind_dto(dynamic raw);
 
   @protected
   FileDetection dco_decode_file_detection(dynamic raw);
@@ -407,6 +440,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<AuditEntryDto> dco_decode_list_audit_entry_dto(dynamic raw);
 
   @protected
+  List<AuthMethodDto> dco_decode_list_auth_method_dto(dynamic raw);
+
+  @protected
   List<CalendarEntryDto> dco_decode_list_calendar_entry_dto(dynamic raw);
 
   @protected
@@ -441,6 +477,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<CatalogTermDto> dco_decode_list_catalog_term_dto(dynamic raw);
+
+  @protected
+  List<ChoiceDto> dco_decode_list_choice_dto(dynamic raw);
 
   @protected
   List<ColumnDto> dco_decode_list_column_dto(dynamic raw);
@@ -478,6 +517,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<DbObjectInfoDto> dco_decode_list_db_object_info_dto(dynamic raw);
+
+  @protected
+  List<DriverFieldDto> dco_decode_list_driver_field_dto(dynamic raw);
 
   @protected
   List<DriverInfoDto> dco_decode_list_driver_info_dto(dynamic raw);
@@ -562,6 +604,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String?> dco_decode_list_opt_String(dynamic raw);
+
+  @protected
+  List<OptionDto> dco_decode_list_option_dto(dynamic raw);
 
   @protected
   List<PipelineIssueDto> dco_decode_list_pipeline_issue_dto(dynamic raw);
@@ -651,6 +696,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<StagedSourceDto> dco_decode_list_staged_source_dto(dynamic raw);
 
   @protected
+  List<StartupStageDto> dco_decode_list_startup_stage_dto(dynamic raw);
+
+  @protected
+  List<TlsModeDto> dco_decode_list_tls_mode_dto(dynamic raw);
+
+  @protected
   List<TriggerDto> dco_decode_list_trigger_dto(dynamic raw);
 
   @protected
@@ -721,6 +772,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   double? dco_decode_opt_box_autoadd_f_64(dynamic raw);
 
   @protected
+  FieldConditionDto? dco_decode_opt_box_autoadd_field_condition_dto(
+    dynamic raw,
+  );
+
+  @protected
   GitCommitDto? dco_decode_opt_box_autoadd_git_commit_dto(dynamic raw);
 
   @protected
@@ -746,6 +802,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
+
+  @protected
+  OptionDto dco_decode_option_dto(dynamic raw);
 
   @protected
   PageDto dco_decode_page_dto(dynamic raw);
@@ -776,6 +835,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PythonEnvDto dco_decode_python_env_dto(dynamic raw);
+
+  @protected
+  PythonIntegrityDto dco_decode_python_integrity_dto(dynamic raw);
 
   @protected
   PythonPackageDto dco_decode_python_package_dto(dynamic raw);
@@ -809,6 +871,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   QueryResultDto dco_decode_query_result_dto(dynamic raw);
+
+  @protected
+  ReadOnlyLevelDto dco_decode_read_only_level_dto(dynamic raw);
 
   @protected
   RecentProjectDto dco_decode_recent_project_dto(dynamic raw);
@@ -869,6 +934,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   StagedSourceDto dco_decode_staged_source_dto(dynamic raw);
+
+  @protected
+  StartupPathsDto dco_decode_startup_paths_dto(dynamic raw);
+
+  @protected
+  StartupProgressDto dco_decode_startup_progress_dto(dynamic raw);
+
+  @protected
+  StartupStageDto dco_decode_startup_stage_dto(dynamic raw);
+
+  @protected
+  SupportLevelDto dco_decode_support_level_dto(dynamic raw);
 
   @protected
   TableDetailsDto dco_decode_table_details_dto(dynamic raw);
@@ -1002,6 +1079,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  AuthMethodDto sse_decode_auth_method_dto(SseDeserializer deserializer);
+
+  @protected
   BackgroundRuntimeDto sse_decode_background_runtime_dto(
     SseDeserializer deserializer,
   );
@@ -1034,6 +1114,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   double sse_decode_box_autoadd_f_64(SseDeserializer deserializer);
+
+  @protected
+  FieldConditionDto sse_decode_box_autoadd_field_condition_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   GitCommitDto sse_decode_box_autoadd_git_commit_dto(
@@ -1164,6 +1249,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CellEventDto sse_decode_cell_event_dto(SseDeserializer deserializer);
 
   @protected
+  ChoiceDto sse_decode_choice_dto(SseDeserializer deserializer);
+
+  @protected
   ColumnDto sse_decode_column_dto(SseDeserializer deserializer);
 
   @protected
@@ -1245,7 +1333,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DownloadProgress sse_decode_download_progress(SseDeserializer deserializer);
 
   @protected
+  DriverCategoryDto sse_decode_driver_category_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  DriverFieldDto sse_decode_driver_field_dto(SseDeserializer deserializer);
+
+  @protected
   DriverInfoDto sse_decode_driver_info_dto(SseDeserializer deserializer);
+
+  @protected
+  DriverModelingDto sse_decode_driver_modeling_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  DriverSqlDto sse_decode_driver_sql_dto(SseDeserializer deserializer);
+
+  @protected
+  DriverSupportDto sse_decode_driver_support_dto(SseDeserializer deserializer);
 
   @protected
   EngineStatus sse_decode_engine_status(SseDeserializer deserializer);
@@ -1258,6 +1365,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   double sse_decode_f_64(SseDeserializer deserializer);
+
+  @protected
+  FieldConditionDto sse_decode_field_condition_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FieldGroupDto sse_decode_field_group_dto(SseDeserializer deserializer);
+
+  @protected
+  FieldKindDto sse_decode_field_kind_dto(SseDeserializer deserializer);
 
   @protected
   FileDetection sse_decode_file_detection(SseDeserializer deserializer);
@@ -1385,6 +1503,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<AuthMethodDto> sse_decode_list_auth_method_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<CalendarEntryDto> sse_decode_list_calendar_entry_dto(
     SseDeserializer deserializer,
   );
@@ -1435,6 +1558,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<ChoiceDto> sse_decode_list_choice_dto(SseDeserializer deserializer);
+
+  @protected
   List<ColumnDto> sse_decode_list_column_dto(SseDeserializer deserializer);
 
   @protected
@@ -1482,6 +1608,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<DbObjectInfoDto> sse_decode_list_db_object_info_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<DriverFieldDto> sse_decode_list_driver_field_dto(
     SseDeserializer deserializer,
   );
 
@@ -1614,6 +1745,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String?> sse_decode_list_opt_String(SseDeserializer deserializer);
 
   @protected
+  List<OptionDto> sse_decode_list_option_dto(SseDeserializer deserializer);
+
+  @protected
   List<PipelineIssueDto> sse_decode_list_pipeline_issue_dto(
     SseDeserializer deserializer,
   );
@@ -1741,6 +1875,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<StartupStageDto> sse_decode_list_startup_stage_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<TlsModeDto> sse_decode_list_tls_mode_dto(SseDeserializer deserializer);
+
+  @protected
   List<TriggerDto> sse_decode_list_trigger_dto(SseDeserializer deserializer);
 
   @protected
@@ -1825,6 +1967,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   double? sse_decode_opt_box_autoadd_f_64(SseDeserializer deserializer);
 
   @protected
+  FieldConditionDto? sse_decode_opt_box_autoadd_field_condition_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   GitCommitDto? sse_decode_opt_box_autoadd_git_commit_dto(
     SseDeserializer deserializer,
   );
@@ -1864,6 +2011,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
 
   @protected
+  OptionDto sse_decode_option_dto(SseDeserializer deserializer);
+
+  @protected
   PageDto sse_decode_page_dto(SseDeserializer deserializer);
 
   @protected
@@ -1894,6 +2044,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PythonEnvDto sse_decode_python_env_dto(SseDeserializer deserializer);
+
+  @protected
+  PythonIntegrityDto sse_decode_python_integrity_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   PythonPackageDto sse_decode_python_package_dto(SseDeserializer deserializer);
@@ -1935,6 +2090,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   QueryResultDto sse_decode_query_result_dto(SseDeserializer deserializer);
+
+  @protected
+  ReadOnlyLevelDto sse_decode_read_only_level_dto(SseDeserializer deserializer);
 
   @protected
   RecentProjectDto sse_decode_recent_project_dto(SseDeserializer deserializer);
@@ -2005,6 +2163,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   StagedSourceDto sse_decode_staged_source_dto(SseDeserializer deserializer);
+
+  @protected
+  StartupPathsDto sse_decode_startup_paths_dto(SseDeserializer deserializer);
+
+  @protected
+  StartupProgressDto sse_decode_startup_progress_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  StartupStageDto sse_decode_startup_stage_dto(SseDeserializer deserializer);
+
+  @protected
+  SupportLevelDto sse_decode_support_level_dto(SseDeserializer deserializer);
 
   @protected
   TableDetailsDto sse_decode_table_details_dto(SseDeserializer deserializer);
@@ -2169,6 +2341,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_auth_method_dto(AuthMethodDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_background_runtime_dto(
     BackgroundRuntimeDto self,
     SseSerializer serializer,
@@ -2206,6 +2381,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_box_autoadd_f_64(double self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_field_condition_dto(
+    FieldConditionDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_git_commit_dto(
@@ -2388,6 +2569,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_cell_event_dto(CellEventDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_choice_dto(ChoiceDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_column_dto(ColumnDto self, SseSerializer serializer);
 
   @protected
@@ -2493,7 +2677,34 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_driver_category_dto(
+    DriverCategoryDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_driver_field_dto(
+    DriverFieldDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_driver_info_dto(DriverInfoDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_driver_modeling_dto(
+    DriverModelingDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_driver_sql_dto(DriverSqlDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_driver_support_dto(
+    DriverSupportDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_engine_status(EngineStatus self, SseSerializer serializer);
@@ -2512,6 +2723,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_f_64(double self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_field_condition_dto(
+    FieldConditionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_field_group_dto(FieldGroupDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_field_kind_dto(FieldKindDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_file_detection(FileDetection self, SseSerializer serializer);
@@ -2679,6 +2902,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_auth_method_dto(
+    List<AuthMethodDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_calendar_entry_dto(
     List<CalendarEntryDto> self,
     SseSerializer serializer,
@@ -2735,6 +2964,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_catalog_term_dto(
     List<CatalogTermDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_choice_dto(
+    List<ChoiceDto> self,
     SseSerializer serializer,
   );
 
@@ -2801,6 +3036,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_db_object_info_dto(
     List<DbObjectInfoDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_driver_field_dto(
+    List<DriverFieldDto> self,
     SseSerializer serializer,
   );
 
@@ -2970,6 +3211,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_opt_String(List<String?> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_option_dto(
+    List<OptionDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_pipeline_issue_dto(
     List<PipelineIssueDto> self,
     SseSerializer serializer,
@@ -3129,6 +3376,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_startup_stage_dto(
+    List<StartupStageDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_tls_mode_dto(
+    List<TlsModeDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_trigger_dto(
     List<TriggerDto> self,
     SseSerializer serializer,
@@ -3246,6 +3505,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_box_autoadd_f_64(double? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_field_condition_dto(
+    FieldConditionDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_git_commit_dto(
     GitCommitDto? self,
     SseSerializer serializer,
@@ -3294,6 +3559,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_box_autoadd_u_64(BigInt? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_option_dto(OptionDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_page_dto(PageDto self, SseSerializer serializer);
 
   @protected
@@ -3340,6 +3608,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_python_env_dto(PythonEnvDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_python_integrity_dto(
+    PythonIntegrityDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_python_package_dto(
@@ -3401,6 +3675,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_query_result_dto(
     QueryResultDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_read_only_level_dto(
+    ReadOnlyLevelDto self,
     SseSerializer serializer,
   );
 
@@ -3503,6 +3783,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_staged_source_dto(
     StagedSourceDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_startup_paths_dto(
+    StartupPathsDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_startup_progress_dto(
+    StartupProgressDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_startup_stage_dto(
+    StartupStageDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_support_level_dto(
+    SupportLevelDto self,
     SseSerializer serializer,
   );
 

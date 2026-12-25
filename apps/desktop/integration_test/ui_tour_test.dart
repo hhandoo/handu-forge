@@ -119,6 +119,8 @@ void main() {
       readOnly: false,
       connectTimeoutSecs: 15,
       queryTimeoutSecs: 0,
+      auth: '',
+      options: const <OptionDto>[],
     );
     final folder = await engine.createConnectionFolder('Local', null);
     final saved = await engine.saveConnection(

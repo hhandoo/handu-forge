@@ -14,11 +14,10 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use chrono::{SecondsFormat, Utc};
-use hds_connectors::{ConnectionConfig, Driver};
+use hds_connectors::ConnectionConfig;
 use hds_governance::catalog::{CatalogFiles, Inventory};
 use hds_governance::lineage::{
-    self, around, observed, ConnInfo, Direction, Engine, LineageGraph, LineageInputs,
-    WarehouseFacts,
+    self, around, observed, ConnInfo, Direction, LineageGraph, LineageInputs, WarehouseFacts,
 };
 use hds_warehouse::WarehouseStore;
 use parking_lot::Mutex;
@@ -120,26 +119,12 @@ fn connections() -> Result<HashMap<String, ConnInfo>> {
         let Ok(cfg) = serde_json::from_value::<ConnectionConfig>(c.config.clone()) else {
             continue;
         };
-        let engine = match cfg.driver {
-            Driver::Postgres => Engine::Postgres,
-            Driver::MySql | Driver::MariaDb => Engine::Mysql,
-            Driver::Sqlite => Engine::Sqlite,
-            Driver::DuckDb => Engine::Duckdb,
-        };
-        let default_database = match cfg.driver {
-            Driver::Sqlite => "main".to_string(),
-            Driver::DuckDb => std::path::Path::new(&cfg.file_path)
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "memory".into()),
-            _ => cfg.database.clone(),
-        };
         out.insert(
             c.id,
             ConnInfo {
                 name: c.name,
-                engine,
-                default_database,
+                driver: cfg.driver,
+                default_database: cfg.driver.default_database(&cfg),
             },
         );
     }
@@ -148,7 +133,7 @@ fn connections() -> Result<HashMap<String, ConnInfo>> {
 
 fn warehouses() -> Result<Vec<WarehouseFacts>> {
     let st = state::get()?;
-    let store = WarehouseStore::new(st.paths.data_dir.join("warehouses"));
+    let store = WarehouseStore::new(st.paths.warehouses_dir());
     let mut out = Vec::new();
     for info in store.list().map_err(|e| anyhow!(e.to_string()))? {
         let failed = |e: String| WarehouseFacts {
@@ -181,7 +166,7 @@ fn build_graph() -> Result<Cached> {
     let connections = connections()?;
     let facts = warehouses()?;
     let runs = crate::api::pipelines::store().ok();
-    let staging = st.paths.data_dir.join("kernels");
+    let staging = st.paths.kernels_dir();
     let guard = st.project.lock();
     let p = guard
         .as_ref()

@@ -303,7 +303,7 @@ class SqlStudioTab extends ChangeNotifier {
     final kinds = _editorKinds(statements);
     if (_target is ConnectionTarget) {
       for (final s in statements) {
-        kinds.addAll(await _engine.destructiveStatementKinds(s.$1));
+        kinds.addAll(await _engine.destructiveStatementKinds(s.$1, driver: session?.driver));
       }
     }
     return kinds;

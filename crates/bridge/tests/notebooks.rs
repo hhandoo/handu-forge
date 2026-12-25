@@ -118,6 +118,8 @@ fn notebooks_run_with_trust_the_sdk_and_sql_cells() {
     let d = done(&ev);
     assert_eq!(d.status.as_deref(), Some("ok"), "{}", text(d));
     assert_eq!(text(d), "3 2 2\n");
+    let hash = d.source_hash.as_deref().expect("the hash of what ran");
+    assert_eq!(hash.len(), 64);
     assert_eq!(
         d.run_outputs_json.as_deref(),
         Some(r#"{"read":3,"written":2}"#)
@@ -170,6 +172,7 @@ fn notebooks_run_with_trust_the_sdk_and_sql_cells() {
     let table = &outs[0]["data"]["application/vnd.dataresource+json"];
     assert_eq!(table["data"].as_array().expect("rows").len(), 3);
     assert_eq!(table["schema"]["fields"][0]["name"], "id");
+    assert!(outs[0]["metadata"]["hds"]["source_sha256"].is_string());
     let bad = nb::notebook_run_sql(
         doc.path.clone(),
         Some("sales".into()),
@@ -212,7 +215,7 @@ fn notebooks_run_with_trust_the_sdk_and_sql_cells() {
     doc.cells[0].outputs_json =
         r#"[{"output_type":"stream","name":"stdout","text":"saved\n"}]"#.into();
     doc.warehouse = Some("sales".into());
-    assert!(nb::notebook_save(doc).expect("save").trusted);
+    assert!(nb::notebook_save(doc, false).expect("save").trusted);
     let doc = nb::notebook_open("notebooks/Clean orders.ipynb".into()).expect("open");
     assert!(doc.trusted);
     assert_eq!(doc.warehouse.as_deref(), Some("sales"));
@@ -237,7 +240,7 @@ fn notebooks_run_with_trust_the_sdk_and_sql_cells() {
         nb::notebook_run_sql(doc.path.clone(), Some("sales".into()), "SELECT 1".into()).is_err()
     );
     // Saving an untrusted notebook does not trust it.
-    assert!(!nb::notebook_save(doc).expect("save").trusted);
+    assert!(!nb::notebook_save(doc, false).expect("save").trusted);
     assert!(
         !nb::notebook_open("notebooks/Clean orders.ipynb".into())
             .expect("open")
@@ -253,7 +256,7 @@ fn notebooks_run_with_trust_the_sdk_and_sql_cells() {
     changed.write(&on_disk).expect("write");
     let e = nb::notebook_trust(shown).expect_err("changed since it was shown");
     assert!(e.to_string().contains("changed on disk"), "{e}");
-    nb::notebook_save(shown_to_save).expect("save what was shown");
+    nb::notebook_save(shown_to_save, true).expect("save what was shown");
     nb::notebook_trust(shown_to_trust).expect("trust");
     assert_eq!(text(done(&run(k.id, "'again'", None, None))), "'again'");
 
@@ -272,9 +275,29 @@ fn notebooks_run_with_trust_the_sdk_and_sql_cells() {
         .expect("untrusted");
     assert!(e.to_string().contains("Trust"), "{e}");
 
-    // Restart forgets variables; shutdown stops the process.
+    // Restart forgets variables; shutdown stops the process. A cell that was
+    // running then was stopped by the person: no error is reported.
     run(k.id, "kept = 1", None, None);
+    let busy = std::thread::spawn(move || {
+        run(
+            k.id,
+            "import time\nprint('on', flush=True)\ntime.sleep(60)",
+            None,
+            None,
+        )
+    });
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(!busy.is_finished(), "the cell is running");
     nb::kernel_restart(k.id).expect("restart");
+    let events = busy.join().expect("join");
+    let d = done(&events);
+    assert_eq!(d.status.as_deref(), Some("aborted"));
+    assert_eq!(d.message, None, "the kernel did not stop unexpectedly");
+    // One that dies by itself still is.
+    let died = run(k.id, "import os\nos._exit(3)", None, None);
+    assert_eq!(done(&died).status.as_deref(), Some("error"));
+    assert!(done(&died).message.is_some());
+    nb::kernel_restart(k.id).expect("restart after a crash");
     let d = run(k.id, "kept", None, None);
     assert!(text(done(&d)).contains("not defined"));
     nb::kernel_shutdown(k.id).expect("shutdown");

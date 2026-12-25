@@ -97,6 +97,8 @@ fn sqlite_settings(file: &Path) -> ConnectionSettingsDto {
         read_only: false,
         connect_timeout_secs: 15,
         query_timeout_secs: 0,
+        auth: String::new(),
+        options: vec![],
     }
 }
 

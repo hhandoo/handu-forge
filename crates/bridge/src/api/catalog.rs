@@ -439,7 +439,7 @@ fn load_asset(key: &str) -> Result<CatalogAssetDto> {
 pub fn catalog_refresh() -> Result<CatalogScanDto> {
     let st = state::get()?;
     let mut h = Harvest::default();
-    let store = WarehouseStore::new(st.paths.data_dir.join("warehouses"));
+    let store = WarehouseStore::new(st.paths.warehouses_dir());
     let mut present = Vec::new();
     for info in store.list().map_err(|e| anyhow!(e.to_string()))? {
         present.push(keys::warehouse_source(&info.name));

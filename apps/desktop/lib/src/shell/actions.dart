@@ -183,7 +183,7 @@ class AppActions {
       applicationIcon: const BrandLogo(size: 56),
       applicationVersion: '${info.version}  ·  ${info.os}/${info.arch}  ·  DuckDB ${info.duckdbVersion}',
       applicationLegalese:
-          '${info.tagline}\n© ${info.company}. Licensed under the Apache License 2.0.\n'
+          '${info.tagline}\nLicensed under the Apache License 2.0.\n'
           'Local-first: no accounts, no telemetry.',
     );
   }

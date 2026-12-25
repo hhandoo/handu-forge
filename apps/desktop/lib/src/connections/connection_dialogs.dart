@@ -298,6 +298,12 @@ class _ConnectionEditorDialogState extends State<ConnectionEditorDialog> {
     }
   }
 
+  /// What the profile already holds for the same database.
+  ConnectionSettingsDto? get _kept {
+    final s = widget.existing?.settings;
+    return s?.driver == driverToken ? s : null;
+  }
+
   ConnectionSettingsDto _settings() => ConnectionSettingsDto(
     driver: driverToken,
     host: host.text.trim(),
@@ -312,6 +318,8 @@ class _ConnectionEditorDialogState extends State<ConnectionEditorDialog> {
     readOnly: readOnly,
     connectTimeoutSecs: int.tryParse(connectTimeout.text.trim()) ?? 15,
     queryTimeoutSecs: int.tryParse(queryTimeout.text.trim()) ?? 0,
+    auth: _kept?.auth ?? '',
+    options: _kept?.options ?? const <OptionDto>[],
   );
 
   bool get _hasSavedPassword => widget.existing != null && widget.existing!.passwordStorage != 'none';

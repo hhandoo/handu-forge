@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -16,12 +17,13 @@ use hds_governance::lineage::Direction;
 use hds_kernel::env::EnvStore;
 use hds_kernel::sdk::{self, SdkRequest};
 use hds_kernel::{
-    python, CellType, ExecStatus, ExecuteHandler, Kernel, KernelError, KernelSpec, Notebook,
-    Output, OutputCollector, PythonInfo, TrustStore,
+    integrity, python, CancelToken, CellType, ExecStatus, ExecuteHandler, Integrity, Kernel,
+    KernelError, KernelSpec, Notebook, Output, OutputCollector, Protected, PythonInfo, TrustStore,
 };
 use hds_warehouse::{ExportSource, FileFormat, LoadMode, LoadRequest, LoadSource};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 
 use crate::api::lineage;
 use crate::api::warehouse::open_warehouse;
@@ -67,6 +69,27 @@ pub struct PythonStatusDto {
     pub network_block_available: bool,
 }
 
+/// Whether the Python that came with the app is as it was packaged. This
+/// finds damage and accidental changes; it says nothing about security.
+pub struct PythonIntegrityDto {
+    /// `ok`, `changed`, `no_manifest` (this build has nothing to compare
+    /// with) or `not_bundled`.
+    pub state: String,
+    /// Names relative to its folder, at most 50 of each kind.
+    pub missing: Vec<String>,
+    pub changed: Vec<String>,
+    /// Files that were not packaged.
+    pub added: Vec<String>,
+    /// Every file's contents were read, not only the most important ones'.
+    pub checked_full: bool,
+    pub missing_total: u32,
+    pub changed_total: u32,
+    pub added_total: u32,
+    /// Kernels do not start on it. Otherwise the differences are only worth
+    /// a warning.
+    pub blocks_kernels: bool,
+}
+
 pub struct PythonEnvDto {
     pub name: String,
     pub path: String,
@@ -101,6 +124,12 @@ pub struct NotebookCellDto {
     pub outputs_json: String,
     /// The cell's metadata, as a JSON object, kept as it was.
     pub metadata_json: String,
+    /// Whether the source differs from what last ran: compared with the
+    /// hash in the cell's metadata (`hds.run.source_sha256`, which the
+    /// editor writes from [`CellEventDto::source_hash`]) or in a SQL cell's
+    /// result. `None` when there is none, as after a run in Jupyter. Ignored
+    /// when saving.
+    pub edited_since_run: Option<bool>,
 }
 
 pub struct NotebookDocDto {
@@ -129,6 +158,10 @@ pub struct NotebookSavedDto {
     /// The saved notebook's code fingerprint: the editor's
     /// [`NotebookDocDto::fingerprint`] from now on.
     pub fingerprint: String,
+    /// Nothing was saved: the file is not the version the editor started
+    /// from (a Git pull, Jupyter). The other fields are the editor's own,
+    /// unchanged. Open it again, or save with `overwrite`.
+    pub conflict: bool,
 }
 
 pub struct KernelDto {
@@ -155,6 +188,9 @@ pub struct CellEventDto {
     pub run_outputs_json: Option<String>,
     /// For `done`: why the run stopped, when the kernel failed.
     pub message: Option<String>,
+    /// For `done`: the SHA-256 of the source that ran, for the cell's
+    /// metadata (see [`NotebookCellDto::edited_since_run`]).
+    pub source_hash: Option<String>,
 }
 
 pub struct SqlCellResultDto {
@@ -166,9 +202,55 @@ pub struct SqlCellResultDto {
 // ---- Python -------------------------------------------------------------------------------
 
 fn env_store() -> Result<EnvStore> {
+    let paths = &state::get()?.paths;
     Ok(EnvStore::new(
-        state::get()?.paths.data_dir.join("python-envs"),
+        paths.python_envs_dir(),
+        protected_python(paths),
     ))
+}
+
+/// The Python that came with the app, which nothing changes (ADR-0065).
+fn protected_python(paths: &hds_core::AppPaths) -> Protected {
+    Protected::new(std::env::current_exe().ok().as_deref(), &paths.data_dir)
+}
+
+/// Compare the bundled Python with the manifest made when it was packaged.
+/// `full` reads every file (hundreds of megabytes); otherwise names, sizes
+/// and the contents of the files that matter most.
+pub fn python_integrity(full: bool) -> Result<PythonIntegrityDto> {
+    let dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| python::bundled_dir(&exe));
+    integrity_of(dir.as_deref(), full)
+}
+
+fn integrity_of(dir: Option<&Path>, full: bool) -> Result<PythonIntegrityDto> {
+    let found = match dir {
+        None => Integrity::NotBundled,
+        Some(d) if full => integrity::full(d, &CancelToken::new(), &mut |_, _| {})?,
+        Some(d) => integrity::quick(d),
+    };
+    let (state, damage) = match found {
+        Integrity::NotBundled => ("not_bundled", None),
+        Integrity::NoManifest => ("no_manifest", None),
+        Integrity::Ok { .. } => ("ok", None),
+        Integrity::Changed(d) => ("changed", Some(d)),
+    };
+    let checked_full = full && matches!(state, "ok" | "changed");
+    let blocks_kernels = damage.as_ref().is_some_and(|d| d.blocks_kernels());
+    let d = damage.unwrap_or_default();
+    let total = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    Ok(PythonIntegrityDto {
+        state: state.into(),
+        missing_total: total(d.missing_total),
+        changed_total: total(d.changed_total),
+        added_total: total(d.added_total),
+        missing: d.missing,
+        changed: d.changed,
+        added: d.added,
+        checked_full,
+        blocks_kernels,
+    })
 }
 
 /// The interpreter notebooks use when no environment is chosen, and where
@@ -492,7 +574,7 @@ fn project_root() -> Result<PathBuf> {
 
 fn trust_store() -> Result<TrustStore> {
     Ok(TrustStore::new(
-        state::get()?.paths.data_dir.join("trusted-notebooks.json"),
+        state::get()?.paths.trusted_notebooks_file(),
     ))
 }
 
@@ -585,6 +667,118 @@ fn hds_meta(nb: &Notebook, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+/// See [`NotebookCellDto::edited_since_run`].
+fn edited_since_run(c: &hds_kernel::Cell) -> Option<bool> {
+    // A SQL cell's result carries the hash itself (`notebook_run_sql`).
+    let of_result = || c.outputs.first()?.pointer("/metadata/hds/source_sha256");
+    let ran = c
+        .metadata
+        .get("hds")
+        .and_then(|h| h.pointer("/run/source_sha256"))
+        .or_else(of_result)?
+        .as_str()?;
+    c.cell_type
+        .runs()
+        .then(|| ran != sha256_hex(c.source.as_bytes()))
+}
+
+/// The SHA-256 of each notebook file as the app last read it for the editor
+/// or wrote it: how a save sees that something else wrote the file since,
+/// also when only outputs or text changed, which the code fingerprint does
+/// not cover.
+fn seen() -> &'static Mutex<HashMap<PathBuf, String>> {
+    static SEEN: OnceLock<Mutex<HashMap<PathBuf, String>>> = OnceLock::new();
+    SEEN.get_or_init(Default::default)
+}
+
+/// The file's bytes, `None` when there is no file.
+fn read_file(path: &Path) -> Result<Option<Vec<u8>>> {
+    use hds_kernel::notebook::MAX_FILE_BYTES;
+    match hds_core::fs_guard::read_regular_bounded(path, MAX_FILE_BYTES) {
+        Ok(Some(bytes)) => Ok(Some(bytes)),
+        Ok(None) => bail!(
+            "{} is larger than {} MB",
+            path.display(),
+            MAX_FILE_BYTES / 1024 / 1024
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("could not read {}", path.display())),
+    }
+}
+
+fn parse_notebook(bytes: &[u8]) -> Result<Notebook> {
+    let text = std::str::from_utf8(bytes).context("the file is not UTF-8 text")?;
+    Ok(Notebook::parse(text)?)
+}
+
+/// Read a notebook for the editor.
+fn read_for_editor(path: &Path) -> Result<Notebook> {
+    let bytes = read_file(path)?.with_context(|| format!("{} was not found", path.display()))?;
+    let nb = parse_notebook(&bytes)?;
+    seen().lock().insert(path.into(), sha256_hex(&bytes));
+    Ok(nb)
+}
+
+/// Write what the editor holds.
+fn write_for_editor(path: &Path, nb: &Notebook) -> Result<()> {
+    let text = nb.to_file_text()?;
+    nb.write(path)?;
+    seen()
+        .lock()
+        .insert(path.into(), sha256_hex(text.as_bytes()));
+    Ok(())
+}
+
+/// `notebooks/.history/`, made if needed. A linked one is refused, not
+/// followed (F47).
+fn history_dir(root: &Path) -> Result<PathBuf> {
+    let hist = root.join(NOTEBOOKS).join(HISTORY);
+    hds_core::fs_guard::create_dir_all_within(root, &hist).map_err(|e| anyhow!(e))?;
+    Ok(hist)
+}
+
+/// `<name>-<time>.ipynb`, with a number from the second try on.
+fn history_name(notebook: &Path, attempt: u32) -> String {
+    let stem = notebook
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    match attempt {
+        0 => format!("{stem}-{stamp}.ipynb"),
+        n => format!("{stem}-{stamp}-{}.ipynb", n + 1),
+    }
+}
+
+/// Keep `bytes`, the version of `notebook` that is about to be replaced, in
+/// the history. An earlier copy is never replaced.
+fn keep_version(notebook: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let hist = history_dir(&project_root()?)?;
+    let failed = || {
+        format!(
+            "the version on disk could not be copied to {}, so it was not replaced",
+            hist.display()
+        )
+    };
+    let mut tmp = tempfile::NamedTempFile::new_in(&hist).with_context(failed)?;
+    tmp.write_all(bytes)
+        .and_then(|()| tmp.as_file().sync_all())
+        .with_context(failed)?;
+    for attempt in 0..100 {
+        match tmp.persist_noclobber(hist.join(history_name(notebook, attempt))) {
+            Ok(_) => return Ok(()),
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => tmp = e.file,
+            Err(e) => return Err(e.error).with_context(failed),
+        }
+    }
+    Err(anyhow!(failed()))
+}
+
 fn doc(rel: &str, nb: &Notebook, trusted: bool) -> NotebookDocDto {
     NotebookDocDto {
         path: rel.to_string(),
@@ -598,6 +792,7 @@ fn doc(rel: &str, nb: &Notebook, trusted: bool) -> NotebookDocDto {
                 execution_count: c.execution_count,
                 outputs_json: Value::Array(c.outputs.clone()).to_string(),
                 metadata_json: Value::Object(c.metadata.clone()).to_string(),
+                edited_since_run: edited_since_run(c),
             })
             .collect(),
         metadata_json: Value::Object(nb.metadata.clone()).to_string(),
@@ -686,14 +881,14 @@ pub fn notebook_create(name: String) -> Result<NotebookDocDto> {
     let path = resolve(&rel)?;
     ensure!(!path.exists(), "a notebook named {name:?} already exists");
     let nb = Notebook::new();
-    nb.write(&path)?;
+    write_for_editor(&path, &nb)?;
     trust_store()?.trust(&path, &nb)?;
     Ok(doc(&rel, &nb, true))
 }
 
 pub fn notebook_open(path: String) -> Result<NotebookDocDto> {
     let p = resolve(&path)?;
-    let nb = Notebook::read(&p)?;
+    let nb = read_for_editor(&p)?;
     let trusted = trust_store()?.is_trusted(&p, &nb)?;
     Ok(doc(&path, &nb, trusted))
 }
@@ -705,21 +900,51 @@ pub fn notebook_open(path: String) -> Result<NotebookDocDto> {
 /// untrusted notebook, or content the editor still holds from a version
 /// that was not trusted (say, before a branch switch), does not make it
 /// trusted; the person reviews it and chooses Trust.
-pub fn notebook_save(notebook: NotebookDocDto) -> Result<NotebookSavedDto> {
+///
+/// A file that something else wrote since the app last read or wrote it is
+/// not replaced ([`NotebookSavedDto::conflict`]) unless `overwrite` is set;
+/// then that version is first copied to `notebooks/.history/` (HDS-153).
+pub fn notebook_save(notebook: NotebookDocDto, overwrite: bool) -> Result<NotebookSavedDto> {
     let path = resolve(&notebook.path)?;
-    let nb = from_doc(&notebook)?;
     let trust = trust_store()?;
-    let keeps_trust = match Notebook::read(&path) {
-        Ok(old) => keeps_trust(&notebook, &old, trust.is_trusted(&path, &old)?),
-        Err(_) => false,
-    };
-    nb.write(&path)?;
-    if keeps_trust {
-        trust.trust(&path, &nb)?;
+    let mut keeps = false;
+    if let Some(bytes) = read_file(&path)? {
+        // A file that is no notebook any more (merge markers) was changed.
+        let old = parse_notebook(&bytes).ok();
+        let same_code = old
+            .as_ref()
+            .is_some_and(|o| o.code_fingerprint() == notebook.fingerprint);
+        let same_file = seen()
+            .lock()
+            .get(&path)
+            .is_none_or(|h| *h == sha256_hex(&bytes));
+        if !(same_code && same_file) {
+            if !overwrite {
+                return Ok(NotebookSavedDto {
+                    trusted: notebook.trusted,
+                    fingerprint: notebook.fingerprint,
+                    conflict: true,
+                });
+            }
+            keep_version(&path, &bytes)?;
+        }
+        if let Some(old) = &old {
+            keeps = keeps_trust(&notebook, old, trust.is_trusted(&path, old)?);
+        }
+    }
+    let nb = from_doc(&notebook)?;
+    write_for_editor(&path, &nb)?;
+    if keeps {
+        if let Err(e) = trust.trust(&path, &nb) {
+            // The notebook is saved; it only has to be reviewed again.
+            tracing::warn!(error = %e, "a saved notebook's trust was not recorded");
+            keeps = false;
+        }
     }
     Ok(NotebookSavedDto {
-        trusted: keeps_trust,
+        trusted: keeps,
         fingerprint: nb.code_fingerprint(),
+        conflict: false,
     })
 }
 
@@ -800,7 +1025,7 @@ fn notebook_import_unaudited(source: String) -> Result<NotebookDocDto> {
     }
     let rel = format!("{NOTEBOOKS}/{name}.ipynb");
     let dest = resolve(&rel)?;
-    nb.write(&dest)?;
+    write_for_editor(&dest, &nb)?;
     trust_store()?.forget(&dest)?;
     Ok(doc(&rel, &nb, false))
 }
@@ -821,20 +1046,17 @@ fn notebook_delete_unaudited(path: String) -> Result<String> {
     let p = resolve(&path)?;
     ensure!(p.is_file(), "{path} was not found");
     let root = project_root()?;
-    let hist = root.join(NOTEBOOKS).join(HISTORY);
-    // A linked notebooks/.history is refused, not followed (F47).
-    hds_core::fs_guard::create_dir_all_within(&root, &hist).map_err(|e| anyhow!(e))?;
-    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
-    let stem = p
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let dest = hist.join(format!("{stem}-{stamp}.ipynb"));
+    let hist = history_dir(&root)?;
+    let dest = (0..100)
+        .map(|n| hist.join(history_name(&p, n)))
+        .find(|d| !d.exists())
+        .context("the notebook's history has no free name; try again")?;
     // Forgotten while the file is still there: the trust store keys files
     // by their canonical path, which a moved file no longer has (on macOS
     // and Windows it differs from the path as written).
     trust_store()?.forget(&p)?;
     hds_core::fs_guard::rename_within(&root, &p, &dest)?;
+    seen().lock().remove(&p);
     Ok(relative(&root, &dest))
 }
 
@@ -844,9 +1066,23 @@ struct KernelEntry {
     notebook: String,
     environment: Option<String>,
     kernel: Mutex<Arc<Kernel>>,
+    /// How often the person restarted or shut down the kernel. Changed under
+    /// the lock of `kernel`, before its process is stopped, so a cell whose
+    /// run ends that way is not reported as a crash.
+    stops: AtomicU64,
     /// Where the running cell waits for the answer to `input()`.
     pending_input: Mutex<Option<mpsc::Sender<String>>>,
     stage: PathBuf,
+}
+
+impl KernelEntry {
+    /// Stop the process because the person asked for it.
+    fn stop(&self) {
+        let kernel = self.kernel.lock();
+        self.stops.fetch_add(1, Ordering::Relaxed);
+        self.pending_input.lock().take();
+        kernel.shutdown(Duration::from_secs(5));
+    }
 }
 
 fn kernels() -> &'static Mutex<HashMap<i64, Arc<KernelEntry>>> {
@@ -865,8 +1101,10 @@ fn entry(id: i64) -> Result<Arc<KernelEntry>> {
 /// Where notebook runs (the editor's kernels and pipeline activities)
 /// find Python, the SDK and the trust records.
 pub(crate) fn notebook_setup() -> Result<hds_service::NotebookSetup> {
+    let paths = &state::get()?.paths;
     Ok(hds_service::NotebookSetup {
-        data_dir: state::get()?.paths.data_dir.clone(),
+        data_dir: paths.data_dir.clone(),
+        protected: protected_python(paths),
         base_python: require_base_python()
             .map(|p| p.executable)
             .map_err(|e| e.to_string()),
@@ -923,16 +1161,13 @@ pub fn kernel_start(notebook: String, environment: Option<String>) -> Result<Ker
     let kernel = Kernel::start(spec).map_err(start_error)?;
     let st = state::get()?;
     let id = st.next_id();
-    let stage = st
-        .paths
-        .data_dir
-        .join("kernels")
-        .join(format!("stage-{id}"));
+    let stage = st.paths.kernels_dir().join(format!("stage-{id}"));
     hds_kernel::create_private_dir(&stage).map_err(|e| anyhow!(e.to_string()))?;
     let e = Arc::new(KernelEntry {
         notebook,
         environment,
         kernel: Mutex::new(Arc::new(kernel)),
+        stops: AtomicU64::new(0),
         pending_input: Mutex::new(None),
         stage,
     });
@@ -945,8 +1180,7 @@ pub fn kernel_start(notebook: String, environment: Option<String>) -> Result<Ker
 pub fn kernel_restart(id: i64) -> Result<KernelDto> {
     let e = entry(id)?;
     let spec = e.kernel.lock().spec().clone();
-    e.pending_input.lock().take();
-    e.kernel.lock().shutdown(Duration::from_secs(5));
+    e.stop();
     let fresh = Kernel::start(spec).map_err(start_error)?;
     *e.kernel.lock() = Arc::new(fresh);
     Ok(kernel_dto(id, &e))
@@ -965,8 +1199,7 @@ pub fn kernel_shutdown(id: i64) -> Result<()> {
     let Some(e) = kernels().lock().remove(&id) else {
         return Ok(());
     };
-    e.pending_input.lock().take();
-    e.kernel.lock().shutdown(Duration::from_secs(5));
+    e.stop();
     // The staging folder only holds files handed between the app and this kernel.
     let _ = std::fs::remove_dir_all(&e.stage);
     Ok(())
@@ -1024,6 +1257,7 @@ impl CellRun<'_> {
             elapsed_ms: None,
             run_outputs_json: None,
             message: None,
+            source_hash: None,
         });
         self.last_emit = Instant::now();
         self.dirty = false;
@@ -1184,6 +1418,7 @@ impl ExecuteHandler for CellRun<'_> {
             elapsed_ms: None,
             run_outputs_json: None,
             message: None,
+            source_hash: None,
         });
         // Interrupt and shutdown drop the sender: the answer is then empty,
         // and the interrupt stops the cell.
@@ -1218,7 +1453,10 @@ pub fn kernel_execute_with(
     let e = entry(id)?;
     notebook_trusted(&e.notebook)?;
     let params: Value = serde_json::from_str(&params_json).unwrap_or_else(|_| json!({}));
-    let kernel = e.kernel.lock().clone();
+    let (kernel, stops) = {
+        let kernel = e.kernel.lock();
+        (kernel.clone(), e.stops.load(Ordering::Relaxed))
+    };
     let mut run = CellRun {
         emit,
         entry: &e,
@@ -1247,6 +1485,8 @@ pub fn kernel_execute_with(
             Some(i64::try_from(o.elapsed.as_millis()).unwrap_or(i64::MAX)),
             None,
         ),
+        // Restarted or shut down by the person: nothing went wrong.
+        Err(_) if e.stops.load(Ordering::Relaxed) != stops => ("aborted", None, None, None),
         Err(err) => ("error", None, None, Some(err.to_string())),
     };
     emit(CellEventDto {
@@ -1259,6 +1499,7 @@ pub fn kernel_execute_with(
         elapsed_ms: elapsed,
         run_outputs_json: Some(Value::Object(run_outputs).to_string()),
         message,
+        source_hash: Some(sha256_hex(code.as_bytes())),
     });
     Ok(())
 }
@@ -1386,7 +1627,11 @@ pub fn notebook_run_sql(
                     "text/plain": text,
                     "application/vnd.dataresource+json": {"schema": {"fields": fields}, "data": data},
                 },
-                "metadata": {"hds": {"truncated": q.truncated, "rows": n}},
+                "metadata": {"hds": {
+                    "truncated": q.truncated,
+                    "rows": n,
+                    "source_sha256": sha256_hex(sql.as_bytes()),
+                }},
             })]
         }
         Err(e) => vec![json!({
@@ -1402,6 +1647,14 @@ pub fn notebook_run_sql(
         ok,
         elapsed_ms,
     })
+}
+
+/// Stop the SQL cell that runs in `warehouse`; it ends with an error that
+/// says so. Nothing happens when none runs. Like
+/// [`crate::api::warehouse::warehouse_cancel`], it stops whatever the
+/// warehouse is doing.
+pub fn notebook_cancel_sql(warehouse: String) -> Result<()> {
+    crate::api::warehouse::warehouse_cancel(warehouse)
 }
 
 /// A Python script of the project, for the Python script activity.
@@ -1494,4 +1747,43 @@ fn script_trust_unaudited(path: String, shown: String) -> Result<()> {
     }
     trust_store()?.trust(&file, &hds_service::notebook::script_notebook(&text))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sql_result_knows_the_text_it_came_from() {
+        let mut c = hds_kernel::Cell::new(CellType::Sql, "SELECT 1");
+        assert_eq!(edited_since_run(&c), None);
+        c.outputs = vec![
+            json!({"output_type": "execute_result", "metadata": {"hds": {
+                "source_sha256": sha256_hex(b"SELECT 1"),
+            }}}),
+        ];
+        assert_eq!(edited_since_run(&c), Some(false));
+        c.source = "SELECT 2".into();
+        assert_eq!(edited_since_run(&c), Some(true));
+    }
+
+    #[test]
+    fn what_a_check_of_the_bundled_python_found_is_passed_on() {
+        let none = integrity_of(None, true).expect("check");
+        assert_eq!(none.state, "not_bundled");
+        assert!(!none.checked_full && !none.blocks_kernels);
+
+        let dir = tempfile::tempdir().expect("tmp");
+        for full in [false, true] {
+            let d = integrity_of(Some(dir.path()), full).expect("check");
+            assert_eq!(d.state, "no_manifest");
+            assert!(!d.checked_full && !d.blocks_kernels, "nothing was compared");
+        }
+        std::fs::write(dir.path().join(integrity::MANIFEST), "damaged").expect("write");
+        let d = integrity_of(Some(dir.path()), true).expect("check");
+        assert_eq!(d.state, "changed");
+        assert_eq!(d.changed, [integrity::MANIFEST]);
+        assert_eq!((d.missing_total, d.changed_total, d.added_total), (0, 1, 0));
+        assert!(d.checked_full && d.blocks_kernels);
+    }
 }

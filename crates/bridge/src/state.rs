@@ -1,5 +1,6 @@
 //! Process-wide application state owned by the native engine.
 
+use crate::startup::{self, Stage};
 use anyhow::{anyhow, Context, Result};
 use hds_core::network::NetworkSettings;
 use hds_core::{AppPaths, NetworkPolicy};
@@ -14,7 +15,7 @@ use hds_project::Project;
 use hds_updater::download::VerifiedArtifact;
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 pub const PREF_NETWORK: &str = "network";
@@ -139,8 +140,26 @@ pub struct LiveSession {
     pub cancel: Mutex<Arc<dyn hds_connectors::CancelHandle>>,
     pub server_version: Mutex<String>,
     pub current_database: Mutex<String>,
+    pub server: Mutex<ServerFacts>,
     pub connected_at: Mutex<String>,
     pub health: Mutex<SessionHealth>,
+}
+
+/// What the server that answered says about itself. Kept beside the
+/// connector, which is locked while it works.
+#[derive(Debug, Clone)]
+pub struct ServerFacts {
+    pub read_only: hds_connectors::registry::ReadOnlyEnforcement,
+    pub note: Option<String>,
+}
+
+impl ServerFacts {
+    pub fn of(conn: &dyn hds_connectors::Connector) -> Self {
+        Self {
+            read_only: conn.read_only_enforcement(),
+            note: conn.engine_note(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -175,7 +194,7 @@ pub struct AppState {
     pub workbooks: Mutex<HashMap<i64, Arc<Mutex<Workbook>>>>,
     pub sql_sessions: SqlSessions,
     pub pending_update: Mutex<Option<VerifiedArtifact>>,
-    pub cancel_download: std::sync::atomic::AtomicBool,
+    pub cancel_download: AtomicBool,
     /// Open Connection Manager sessions, keyed by profile id.
     pub sessions: Mutex<HashMap<String, Arc<LiveSession>>>,
     /// Encrypted credential file (fallback vault), opened on first use.
@@ -192,24 +211,61 @@ impl AppState {
     }
 }
 
-/// Initialise once. Subsequent calls return the existing state.
+/// Whether this process writes the local log.
+static LOGGING: AtomicBool = AtomicBool::new(false);
+
+pub fn is_logging() -> bool {
+    LOGGING.load(Ordering::Relaxed)
+}
+
+fn start_logging(paths: &AppPaths) {
+    match hds_core::logging::init_file_logging(&paths.log_dir) {
+        Ok(()) => LOGGING.store(true, Ordering::Relaxed),
+        // Logging failure must not stop the app from starting.
+        Err(e) => eprintln!("local logging unavailable: {e}"),
+    }
+}
+
+/// Initialise once. Subsequent calls return the existing state; after a
+/// failure the next call tries again. The steps are recorded in
+/// [`crate::startup`] and a failure in the local log.
 pub fn init(paths: AppPaths) -> Result<&'static AppState> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock();
     if let Some(s) = STATE.get() {
         return Ok(s);
     }
-    paths
+    let result = init_steps(paths);
+    match &result {
+        Ok(_) => startup::enter(Stage::Ready),
+        Err(e) => {
+            startup::enter(Stage::Failed);
+            tracing::error!(error = %format!("{e:#}"), "the engine could not start");
+        }
+    }
+    result
+}
+
+fn init_steps(paths: AppPaths) -> Result<&'static AppState> {
+    startup::enter(Stage::Folders);
+    let folders = paths
         .ensure()
-        .context("creating application data directories")?;
+        .context("creating application data directories");
+    if folders.is_err() {
+        // The log folder may still be usable, for the reason.
+        start_logging(&paths);
+    }
+    folders?;
+    startup::enter(Stage::Logging);
+    start_logging(&paths);
+    startup::enter(Stage::Metadata);
     hds_governance::quality::store::set_approval_key(
         hds_core::paths::load_or_create_key(&paths.approval_key_file())
             .context("reading this computer's approval key")?,
     );
-    // Logging failure must not stop the app from starting.
-    if let Err(e) = hds_core::logging::init_file_logging(&paths.log_dir) {
-        eprintln!("local logging unavailable: {e}");
-    }
     let (store, report) = AppStore::open(&paths.app_database(), &paths.backups_dir())
         .context("opening application metadata")?;
+    startup::enter(Stage::Settings);
     let settings: NetworkSettings = store.get_pref(PREF_NETWORK)?.unwrap_or_default();
     let state = AppState {
         paths,
@@ -221,7 +277,7 @@ pub fn init(paths: AppPaths) -> Result<&'static AppState> {
         workbooks: Mutex::new(HashMap::new()),
         sql_sessions: SqlSessions::default(),
         pending_update: Mutex::new(None),
-        cancel_download: std::sync::atomic::AtomicBool::new(false),
+        cancel_download: AtomicBool::new(false),
         sessions: Mutex::new(HashMap::new()),
         file_vault: Mutex::new(None),
         warehouses: OpenWarehouses::default(),
@@ -237,7 +293,7 @@ pub fn init(paths: AppPaths) -> Result<&'static AppState> {
 impl AppState {
     /// Location of the encrypted credential file.
     pub fn credential_file_path(&self) -> std::path::PathBuf {
-        self.paths.data_dir.join("credentials.vault.json")
+        self.paths.credential_file()
     }
 }
 

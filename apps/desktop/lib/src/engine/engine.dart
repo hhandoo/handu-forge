@@ -32,6 +32,7 @@ import '../rust/api/updates.dart';
 import '../rust/api/updates.dart' as rust;
 import '../rust/api/warehouse.dart';
 import '../rust/api/warehouse.dart' as rust;
+import '../rust/frb_generated.dart' show RustLib;
 
 export '../rust/api/app.dart';
 export '../rust/api/audit.dart';
@@ -60,6 +61,19 @@ const String localDuckDbTarget = 'local-duckdb';
 /// functions, so UI logic can be tested with an in-memory fake and so the
 /// boundary between Flutter and Rust stays explicit.
 abstract interface class Engine {
+  /// Load the native library. Nothing else can be called before; a second
+  /// call does nothing.
+  Future<void> load();
+
+  /// How far [init] is; cheap enough to ask for each frame of the splash.
+  StartupProgressDto startupProgress();
+
+  /// The folders of the engine, also before [init] or after it failed.
+  Future<StartupPathsDto> startupPaths({String? dataDirOverride});
+
+  /// Write the app's start-up times to the local log. An unknown name is
+  /// refused.
+  Future<void> recordStartup(List<StartupStageDto> stages);
   AppInfo appInfo();
 
   /// The versions of the technologies the engine is built with and the
@@ -177,6 +191,10 @@ abstract interface class Engine {
   Future<void> moveConnectionFolder(String id, String? parentId);
   Future<void> deleteConnectionFolder(String id);
   Future<TestResultDto> testConnection(ConnectionSettingsDto settings, {String? password, String? profileId});
+
+  /// Whether both settings send a password to the same place, as safely:
+  /// the engine tests with a saved password only then.
+  bool sameCredentialEndpoint(ConnectionSettingsDto a, ConnectionSettingsDto b);
   Future<ConnectResultDto> connect(String id, {String? password, bool savePassword = false, String passwordStore = 'os'});
   Future<void> disconnect(String id);
   Future<SessionInfoDto> reconnect(String id);
@@ -192,7 +210,7 @@ abstract interface class Engine {
   /// empty or change data or structure, read with the lexical rules of every
   /// engine: a statement the editor takes for a comment or a string is found
   /// too.
-  Future<List<String>> destructiveStatementKinds(String sql);
+  Future<List<String>> destructiveStatementKinds(String sql, {String? driver});
   Future<void> cancelConnectionWork(String id);
   Future<ConnectionsExportResultDto> exportConnectionsFile(String dest, List<String> ids, {String? passphrase, required bool overwrite});
   Future<ConnectionsFileSummaryDto> inspectConnectionsFile(String path);
@@ -392,7 +410,12 @@ abstract interface class Engine {
   /// Returns whether the notebook is (still) trusted, and its fingerprint for
   /// the next save: trust is kept only when the notebook's fingerprint (as
   /// last opened or saved) is the trusted file's.
-  Future<NotebookSavedDto> notebookSave(NotebookDocDto notebook);
+  ///
+  /// When something else changed the file since the app last read or wrote
+  /// it, nothing is saved and the result says `conflict`. With [overwrite]
+  /// it is saved after a copy of the other version went to the notebooks'
+  /// history folder.
+  Future<NotebookSavedDto> notebookSave(NotebookDocDto notebook, {bool overwrite = false});
 
   /// Trusts the notebook on disk if its code and parameters are those of
   /// [notebook], the document that was shown.
@@ -418,6 +441,14 @@ abstract interface class Engine {
   Future<void> kernelInputReply(int id, String value);
   Stream<CellEventDto> kernelExecute(int id, String code, {String? warehouse, String paramsJson = '{}'});
   Future<SqlCellResultDto> notebookRunSql(String notebook, String? warehouse, String sql);
+
+  /// Stops the SQL cell that runs in [warehouse]; it ends with an error that
+  /// says so.
+  Future<void> notebookCancelSql(String warehouse);
+
+  /// Compares the Python that came with the app with what was packaged.
+  /// [full] reads every file, which takes a while.
+  Future<PythonIntegrityDto> pythonIntegrity({required bool full});
 
   // Schedules: triggers that run a pinned version of a pipeline while the
   // app is open. Definitions cross as JSON (see `hds_scheduler::TriggerDefinition`).
@@ -629,6 +660,23 @@ class BridgeEngine implements Engine {
   const BridgeEngine();
 
   @override
+  Future<void> load() async {
+    // The only way to ask: a second init throws, and the integration tests
+    // load the library themselves first.
+    // ignore: invalid_use_of_internal_member
+    if (!RustLib.instance.initialized) {
+      await RustLib.init();
+    }
+  }
+
+  @override
+  StartupProgressDto startupProgress() => rust.startupProgress();
+  @override
+  Future<StartupPathsDto> startupPaths({String? dataDirOverride}) => rust.startupPaths(dataDirOverride: dataDirOverride);
+  @override
+  Future<void> recordStartup(List<StartupStageDto> stages) => rust.recordStartup(stages: stages);
+
+  @override
   AppInfo appInfo() => rust.appInfo();
   @override
   Future<List<ComponentVersion>> componentVersions() => rust.componentVersions();
@@ -817,6 +865,8 @@ class BridgeEngine implements Engine {
   Future<TestResultDto> testConnection(ConnectionSettingsDto settings, {String? password, String? profileId}) =>
       rust.testConnection(settings: settings, password: password, profileId: profileId);
   @override
+  bool sameCredentialEndpoint(ConnectionSettingsDto a, ConnectionSettingsDto b) => rust.sameCredentialEndpoint(a: a, b: b);
+  @override
   Future<ConnectResultDto> connect(String id, {String? password, bool savePassword = false, String passwordStore = 'os'}) =>
       rust.connect(id: id, password: password, savePassword: savePassword, passwordStore: passwordStore);
   @override
@@ -842,7 +892,7 @@ class BridgeEngine implements Engine {
   Future<QueryResultDto> executeOnConnection(String id, String? database, String sql, int maxRows) =>
       rust.executeOnConnection(id: id, database: database, sql: sql, maxRows: maxRows);
   @override
-  Future<List<String>> destructiveStatementKinds(String sql) => rust.destructiveStatementKinds(sql: sql);
+  Future<List<String>> destructiveStatementKinds(String sql, {String? driver}) => rust.destructiveStatementKinds(sql: sql, driver: driver);
   @override
   Future<void> cancelConnectionWork(String id) => rust.cancelConnectionWork(id: id);
   @override
@@ -1196,7 +1246,12 @@ class BridgeEngine implements Engine {
   @override
   Future<NotebookDocDto> notebookOpen(String path) => rust.notebookOpen(path: path);
   @override
-  Future<NotebookSavedDto> notebookSave(NotebookDocDto notebook) => rust.notebookSave(notebook: notebook);
+  Future<NotebookSavedDto> notebookSave(NotebookDocDto notebook, {bool overwrite = false}) =>
+      rust.notebookSave(notebook: notebook, overwrite: overwrite);
+  @override
+  Future<void> notebookCancelSql(String warehouse) => rust.notebookCancelSql(warehouse: warehouse);
+  @override
+  Future<PythonIntegrityDto> pythonIntegrity({required bool full}) => rust.pythonIntegrity(full: full);
   @override
   Future<void> notebookTrust(NotebookDocDto notebook) => rust.notebookTrust(notebook: notebook);
 

@@ -84,14 +84,14 @@ class SaveEngine extends FakeEngine {
   }
 
   @override
-  Future<NotebookSavedDto> notebookSave(NotebookDocDto notebook) async {
+  Future<NotebookSavedDto> notebookSave(NotebookDocDto notebook, {bool overwrite = false}) async {
     savedIn.add((_project, notebook.path));
     await saveGate?.future;
     if (saveFailure != null && failPath(notebook.path)) {
       calls.add('notebookSaveFailed:${notebook.path}');
       throw Exception(saveFailure);
     }
-    return super.notebookSave(notebook);
+    return super.notebookSave(notebook, overwrite: overwrite);
   }
 
   @override
@@ -290,7 +290,7 @@ void main() {
     expect(engine.notebookFiles['notebooks/analysis.ipynb']!.trusted, isTrue);
 
     // The file is replaced by a trusted version the editor never showed (a
-    // branch switch): the content the editor holds is not trusted by saving.
+    // branch switch). It is not replaced, and the edit stays unsaved.
     final other = <NotebookCellDto>[code('a', 'print("other branch")')];
     engine.notebookFiles['notebooks/analysis.ipynb'] = NotebookDocDto(
       path: 'notebooks/analysis.ipynb',
@@ -301,8 +301,19 @@ void main() {
     );
     await tester.enterText(find.byKey(key('nb-editor-a')), 'print(4)');
     await settle(tester);
+    expect(noticed(scope, 'changed on disk'), isTrue);
+    expect(scope.notebooks.saveError, contains('changed on disk'));
+    expect(scope.notebooks.dirty, isTrue);
+    expect(scope.notebooks.cells.single.source, 'print(4)');
+    expect(engine.notebookFiles['notebooks/analysis.ipynb']!.cells, other);
+
+    // What the editor holds can go to a new notebook, which is not trusted.
+    await scope.notebooks.saveCopy();
+    await settle(tester);
+    expect(scope.notebooks.path, isNot('notebooks/analysis.ipynb'));
+    expect(engine.notebookFiles[scope.notebooks.path]!.cells.single.source, 'print(4)');
+    expect(engine.notebookFiles['notebooks/analysis.ipynb']!.cells, other);
     expect(scope.notebooks.trusted, isFalse);
-    expect(engine.notebookFiles['notebooks/analysis.ipynb']!.trusted, isFalse);
     expect(find.byKey(key('nb-trust-banner')), findsOneWidget);
   });
 
@@ -909,6 +920,27 @@ void main() {
     await tapKey(tester, 'nb-save-discard');
     expect(nb.path, 'notebooks/other.ipynb');
     expect(engine.sourceOf('analysis'), 'saved');
+  });
+
+  testWidgets('typing while a copy is saved goes into the copy too', (WidgetTester tester) async {
+    final engine = twoNotebooks()
+      ..saveFailure = 'the file is read-only'
+      ..failPath = ((String p) => p == 'notebooks/analysis.ipynb');
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks..setSource('a', 'one');
+    await settle(tester);
+    engine.saveGate = Completer<void>();
+    final copy = nb.saveCopy();
+    await settle(tester);
+    nb.setSource('a', 'two');
+    engine.saveGate!.complete();
+    await copy;
+    await settle(tester);
+    // The second save starts from the first, so it is no conflict.
+    expect(engine.sourceOf('analysis copy'), 'two');
+    expect(nb.path, 'notebooks/analysis copy.ipynb');
+    expect(engine.notebookHistory, isEmpty);
   });
 
   testWidgets('without leaving, a copy becomes the open notebook and discard reads the file again', (WidgetTester tester) async {

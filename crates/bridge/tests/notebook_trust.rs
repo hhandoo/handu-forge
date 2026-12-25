@@ -16,6 +16,7 @@ fn code(doc: &mut NotebookDocDto, source: &str) {
         execution_count: None,
         outputs_json: "[]".into(),
         metadata_json: "{}".into(),
+        edited_since_run: None,
     });
 }
 
@@ -33,6 +34,7 @@ fn dup(d: &NotebookDocDto) -> NotebookDocDto {
                 execution_count: c.execution_count,
                 outputs_json: c.outputs_json.clone(),
                 metadata_json: c.metadata_json.clone(),
+                edited_since_run: c.edited_since_run,
             })
             .collect(),
         metadata_json: d.metadata_json.clone(),
@@ -57,11 +59,11 @@ fn saving_keeps_trust_only_for_what_grew_out_of_trusted_content() {
     // The person edits the trusted notebook: it stays trusted, save after save.
     let mut mine = nb::notebook_open(created.path.clone()).expect("open");
     code(&mut mine, "x = 1");
-    let saved = nb::notebook_save(dup(&mine)).expect("save");
+    let saved = nb::notebook_save(dup(&mine), false).expect("save");
     assert!(saved.trusted);
     mine.fingerprint = saved.fingerprint;
     code(&mut mine, "y = 2");
-    let saved = nb::notebook_save(dup(&mine)).expect("save");
+    let saved = nb::notebook_save(dup(&mine), false).expect("save");
     assert!(saved.trusted);
     mine.fingerprint = saved.fingerprint;
     let trusted_text = std::fs::read_to_string(&file).expect("read");
@@ -96,7 +98,15 @@ fn saving_keeps_trust_only_for_what_grew_out_of_trusted_content() {
     // to it: its fingerprint is not the trusted file's.
     let mut claimed = dup(&untrusted);
     claimed.trusted = true;
-    assert!(!nb::notebook_save(claimed).expect("save").trusted);
+    let refused = nb::notebook_save(dup(&claimed), false).expect("save");
+    assert!(refused.conflict, "the file holds other code by now");
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("read"),
+        trusted_text,
+        "nothing was written"
+    );
+    let saved = nb::notebook_save(claimed, true).expect("save");
+    assert!(!saved.conflict && !saved.trusted);
     std::fs::write(&file, &trusted_text).expect("switch back again");
     let mut stale = dup(&untrusted);
     stale.cells.push(NotebookCellDto {
@@ -106,8 +116,9 @@ fn saving_keeps_trust_only_for_what_grew_out_of_trusted_content() {
         execution_count: None,
         outputs_json: "[]".into(),
         metadata_json: "{}".into(),
+        edited_since_run: None,
     });
-    let kept = nb::notebook_save(stale).expect("save").trusted;
+    let kept = nb::notebook_save(stale, true).expect("save").trusted;
     assert!(!kept, "saving content opened untrusted does not trust it");
     let now = nb::notebook_open(created.path.clone()).expect("open");
     assert!(!now.trusted, "the untrusted code was not trusted by saving");

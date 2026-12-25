@@ -1,22 +1,25 @@
 //! Application lifecycle, identity and settings.
 
+use crate::startup;
 use crate::state::{self, PREF_LAYOUT, PREF_NETWORK, PREF_OPEN_TABS, PREF_THEME};
 use anyhow::Result;
 use flutter_rust_bridge::frb;
-use hds_core::network::NetworkSettings;
 use hds_core::AppPaths;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+/// Only backtraces. The console logger that comes with
+/// `setup_default_user_utils` would, on macOS, write what the database
+/// libraries say while they work (SQL text included) to the system log, and
+/// take the place of the app's own log file.
 #[frb(init)]
 pub fn init_app() {
-    flutter_rust_bridge::setup_default_user_utils();
+    flutter_rust_bridge::setup_backtrace();
 }
 
 pub struct AppInfo {
     pub name: String,
-    pub company: String,
     pub tagline: String,
     pub version: String,
     pub os: String,
@@ -32,6 +35,30 @@ pub struct EngineStatus {
     /// Non-empty when the application database was migrated on this launch.
     pub migration_summary: String,
     pub migration_backup: Option<String>,
+    /// How long each step of [`init_engine`] took, in order.
+    pub startup_stages: Vec<StartupStageDto>,
+}
+
+pub struct StartupProgressDto {
+    /// `idle`, `folders`, `logging`, `metadata`, `settings`, `ready` or
+    /// `failed`.
+    pub stage: String,
+    /// Since [`init_engine`] began.
+    pub elapsed_ms: i64,
+}
+
+pub struct StartupStageDto {
+    pub name: String,
+    pub micros: i64,
+}
+
+/// Where the app keeps its files, for a screen shown before, or instead of,
+/// a started engine.
+pub struct StartupPathsDto {
+    pub data_dir: String,
+    pub log_dir: String,
+    /// This process writes the local log.
+    pub logging: bool,
 }
 
 pub struct NetworkSettingsDto {
@@ -44,23 +71,34 @@ pub struct NetworkSettingsDto {
 pub fn app_info() -> AppInfo {
     AppInfo {
         name: hds_core::APP_NAME.into(),
-        company: hds_core::COMPANY.into(),
         tagline: hds_core::TAGLINE.into(),
         version: hds_core::APP_VERSION.into(),
         os: hds_core::identity::current_os().into(),
         arch: hds_core::identity::current_arch().into(),
-        duckdb_version: duckdb_version(),
+        duckdb_version: linked_duckdb_version(),
     }
 }
 
-/// `app_info` is a sync call made from widget builds, so the DuckDB instance
-/// needed to read the version must be opened at most once per process.
+/// The version compiled into the linked library. No database is opened:
+/// `app_info` is called on the drawing thread (HDS-154).
+fn linked_duckdb_version() -> String {
+    // SAFETY: takes nothing, and returns null or a pointer to a constant,
+    // NUL-terminated string of the linked library.
+    let version = unsafe {
+        let p = duckdb::ffi::duckdb_library_version();
+        (!p.is_null()).then(|| std::ffi::CStr::from_ptr(p))
+    };
+    version.map_or_else(|| "unknown".into(), |v| v.to_string_lossy().into_owned())
+}
+
+/// The version DuckDB itself answers with. Opens a database, once per
+/// process, so only [`component_versions`] asks.
 fn duckdb_version() -> String {
     static VERSION: OnceLock<String> = OnceLock::new();
     VERSION
         .get_or_init(|| {
             #[cfg(test)]
-            tests::DUCKDB_OPENS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tests::duckdb_opened();
             hds_file_engine::analytics::open_engine()
                 .ok()
                 .and_then(|c| {
@@ -298,13 +336,79 @@ fn bundled_runtimes(dir: Option<&Path>, group: &str) -> Vec<ComponentVersion> {
     out
 }
 
+fn paths_for(data_dir_override: Option<String>) -> Result<AppPaths> {
+    Ok(match data_dir_override {
+        Some(dir) if !dir.trim().is_empty() => AppPaths::rooted_at(dir),
+        _ => AppPaths::resolve()?,
+    })
+}
+
+/// How far [`init_engine`] is. Trivially cheap: the splash polls it.
+#[frb(sync)]
+pub fn startup_progress() -> StartupProgressDto {
+    let p = startup::progress();
+    StartupProgressDto {
+        stage: p.stage.name().into(),
+        elapsed_ms: i64::try_from(p.elapsed.as_millis()).unwrap_or(i64::MAX),
+    }
+}
+
+/// The folders of a started engine, or those [`init_engine`] would use.
+pub fn startup_paths(data_dir_override: Option<String>) -> Result<StartupPathsDto> {
+    let paths = match state::get() {
+        Ok(s) => s.paths.clone(),
+        Err(_) => paths_for(data_dir_override)?,
+    };
+    Ok(StartupPathsDto {
+        data_dir: paths.data_dir.display().to_string(),
+        log_dir: paths.log_dir.display().to_string(),
+        logging: state::is_logging(),
+    })
+}
+
+/// The marks of the app's start-up trace, and the engine's own stages.
+const STARTUP_MARKS: &[&str] = &[
+    "dart_main",
+    "window_ready",
+    "run_app",
+    "first_frame",
+    "library_loaded",
+    "engine_ready",
+    "preferences_ready",
+    "workbench_frame",
+    startup::Stage::Folders.name(),
+    startup::Stage::Logging.name(),
+    startup::Stage::Metadata.name(),
+    startup::Stage::Settings.name(),
+];
+
+/// Write the app's start-up times to the local log, as one line. Only the
+/// known marks: nothing else can reach the log this way.
+pub fn record_startup(stages: Vec<StartupStageDto>) -> Result<()> {
+    let times = startup_line(&stages)?;
+    tracing::info!(times, "start-up in microseconds");
+    Ok(())
+}
+
+fn startup_line(stages: &[StartupStageDto]) -> Result<String> {
+    if stages
+        .iter()
+        .any(|s| !STARTUP_MARKS.contains(&s.name.as_str()))
+    {
+        anyhow::bail!("an unknown start-up mark was not logged");
+    }
+    Ok(stages
+        .iter()
+        .map(|s| format!("{}={}", s.name, s.micros))
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
 /// Initialise the engine. `data_dir_override` supports portable mode and the
 /// sandboxed data directories of mobile platforms.
 pub fn init_engine(data_dir_override: Option<String>) -> Result<EngineStatus> {
-    let paths = match data_dir_override {
-        Some(dir) if !dir.trim().is_empty() => AppPaths::rooted_at(dir),
-        _ => AppPaths::resolve()?,
-    };
+    let paths =
+        paths_for(data_dir_override).inspect_err(|_| startup::enter(startup::Stage::Failed))?;
     let s = state::init(paths)?;
     let m = &s.app_migration;
     Ok(EngineStatus {
@@ -321,6 +425,13 @@ pub fn init_engine(data_dir_override: Option<String>) -> Result<EngineStatus> {
             )
         },
         migration_backup: m.backup_path.as_ref().map(|p| p.display().to_string()),
+        startup_stages: startup::finished()
+            .into_iter()
+            .map(|(stage, took)| StartupStageDto {
+                name: stage.name().into(),
+                micros: i64::try_from(took.as_micros()).unwrap_or(i64::MAX),
+            })
+            .collect(),
     })
 }
 
@@ -359,12 +470,20 @@ pub fn set_network_settings(settings: NetworkSettingsDto) -> Result<()> {
 
 fn set_network_settings_unaudited(settings: NetworkSettingsDto) -> Result<()> {
     let st = state::get()?;
-    let s = NetworkSettings {
-        offline_mode: settings.offline_mode,
-        block_database_connections: settings.block_database_connections,
-        update_checks_enabled: settings.update_checks_enabled,
-    };
-    st.store.lock().set_pref(PREF_NETWORK, &s)?;
+    // Settings the form does not show stay as they are.
+    let mut s = st.policy.settings();
+    s.offline_mode = settings.offline_mode;
+    s.block_database_connections = settings.block_database_connections;
+    s.update_checks_enabled = settings.update_checks_enabled;
+    let store = st.store.lock();
+    // So does what a newer version saved and this one does not know.
+    let mut saved = store
+        .get_pref::<serde_json::Map<String, serde_json::Value>>(PREF_NETWORK)?
+        .unwrap_or_default();
+    if let serde_json::Value::Object(known) = serde_json::to_value(s)? {
+        saved.extend(known);
+    }
+    store.set_pref(PREF_NETWORK, &saved)?;
     st.policy.update(s);
     Ok(())
 }
@@ -437,24 +556,41 @@ fn parse_ui_object(json: &str, max_bytes: usize, what: &str) -> Result<serde_jso
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// How many times `app_info` opened a DuckDB instance to read the version.
-    pub(super) static DUCKDB_OPENS: AtomicUsize = AtomicUsize::new(0);
+    /// How many times a DuckDB instance was opened to read its version, by
+    /// the thread that asked.
+    pub(super) fn duckdb_opened() {
+        DUCKDB_OPENS.with(|n| n.set(n.get() + 1));
+    }
 
-    /// HDS-002: `app_info` is a sync call made from widget builds (status bar,
-    /// home, settings); it must not open a DuckDB instance on every call.
+    thread_local! {
+        static DUCKDB_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// HDS-154: `app_info` is a sync call made from widget builds (status
+    /// bar, home, settings), so it never opens a DuckDB instance.
     #[test]
-    fn app_info_opens_duckdb_at_most_once_per_process() {
-        let first = app_info();
-        for _ in 0..20 {
-            assert_eq!(app_info().duckdb_version, first.duckdb_version);
-        }
-        assert_ne!(
-            first.duckdb_version, "unknown",
-            "the bundled DuckDB reports its version"
+    fn app_info_opens_no_duckdb_and_names_the_version_duckdb_answers() {
+        let before = DUCKDB_OPENS.with(std::cell::Cell::get);
+        let info = app_info();
+        assert_eq!(DUCKDB_OPENS.with(std::cell::Cell::get), before);
+        assert_eq!(info.duckdb_version, duckdb_version());
+        assert_ne!(info.duckdb_version, "unknown");
+    }
+
+    #[test]
+    fn only_known_start_up_marks_reach_the_log() {
+        let mark = |name: &str, micros| StartupStageDto {
+            name: name.into(),
+            micros,
+        };
+        assert_eq!(
+            startup_line(&[mark("dart_main", 0), mark("metadata", 1200)]).expect("line"),
+            "dart_main=0 metadata=1200"
         );
-        assert_eq!(DUCKDB_OPENS.load(Ordering::SeqCst), 1);
+        let e =
+            startup_line(&[mark("dart_main", 0), mark("/home/me/secret", 1)]).expect_err("unknown");
+        assert!(!e.to_string().contains("secret"), "{e}");
     }
 
     fn version_of(rows: &[ComponentVersion], name: &str) -> Option<String> {

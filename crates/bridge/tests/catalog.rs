@@ -76,6 +76,8 @@ fn save_sqlite(name: &str, file: &Path) -> String {
             read_only: true,
             connect_timeout_secs: 15,
             query_timeout_secs: 0,
+            auth: String::new(),
+            options: vec![],
         },
         color: None,
         favorite: false,

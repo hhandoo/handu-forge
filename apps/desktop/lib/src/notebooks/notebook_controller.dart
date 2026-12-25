@@ -113,6 +113,10 @@ String _newCellId() {
   return List<String>.generate(12, (_) => r.nextInt(16).toRadixString(16)).join();
 }
 
+/// Why a save did not replace a file that something else changed; what the
+/// editor holds stays unsaved.
+const String _changedOnDisk = 'the file changed on disk since it was opened, so it was not replaced';
+
 /// What the person chose after a failed save, while something waits to
 /// leave the notebook.
 enum _Leave {
@@ -647,6 +651,9 @@ class NotebookController extends ChangeNotifier {
     var ok = false;
     try {
       final saved = await engine.notebookSave(doc);
+      if (saved.conflict) {
+        throw Exception(_changedOnDisk);
+      }
       ok = true;
       if (s == _session) {
         trusted = saved.trusted;
@@ -859,6 +866,7 @@ class NotebookController extends ChangeNotifier {
     try {
       made = await engine.notebookCreate(await _copyName());
       NotebookSavedDto saved;
+      var from = made.fingerprint;
       int written;
       do {
         if (_disposed || s != _session) {
@@ -873,9 +881,13 @@ class NotebookController extends ChangeNotifier {
             trusted: false,
             warehouse: warehouse,
             environment: environment,
-            fingerprint: made.fingerprint,
+            fingerprint: from,
           ),
         );
+        if (saved.conflict) {
+          throw Exception(_changedOnDisk);
+        }
+        from = saved.fingerprint;
       } while (written != _revision);
       if (_disposed || s != _session) {
         return;

@@ -40,7 +40,11 @@ hds-service.workspace = true
 hds-governance.workspace = true
 serde.workspace = true
 tempfile.workspace = true
-# Only to report the linked SQLite and libgit2 versions (Settings > About).
+sha2.workspace = true
+hex.workspace = true
+# Only to report the linked DuckDB, SQLite and libgit2 versions (Settings >
+# About).
+duckdb.workspace = true
 rusqlite.workspace = true
 git2.workspace = true
 

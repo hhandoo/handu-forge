@@ -18,11 +18,12 @@ use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
 use hds_connectors::ConnectionConfig;
 use hds_file_engine::sql_refs::SqlDialect;
+use hds_file_engine::sql_traits::SqlTraits;
 use hds_governance::catalog::{name_from_key, Annotation, CatalogFiles};
 use hds_governance::quality::{
-    self, check_rules, dialect_of, mask_sample, store, Check, ConnectionSource, ExpectedColumn,
-    Location, PythonFound, QualityFiles, QualitySource, Rule, Sample, Severity, Sources,
-    StoredResult, Threshold, ValueType, WarehouseSource,
+    self, check_rules, mask_sample, store, Check, ConnectionSource, ExpectedColumn, Location,
+    PythonFound, QualityFiles, QualitySource, Rule, Sample, Severity, Sources, StoredResult,
+    Threshold, ValueType, WarehouseSource,
 };
 use hds_project::Project;
 
@@ -398,11 +399,11 @@ pub(crate) fn profiles_named(name: &str) -> Result<Vec<(String, ConnectionConfig
 /// when that is known here.
 fn dialect_for(asset: &str) -> Result<SqlDialect> {
     Ok(match Location::of(asset).map_err(|e| anyhow!(e))? {
-        Location::Warehouse { .. } => SqlDialect::Duckdb,
+        Location::Warehouse { .. } => SqlTraits::DUCKDB.parser,
         Location::Connection { connection, .. } => {
             let found = profiles_named(&connection)?;
             match found.as_slice() {
-                [(_, cfg)] => dialect_of(cfg.driver),
+                [(_, cfg)] => cfg.driver.sql().parser,
                 _ => SqlDialect::Generic,
             }
         }
@@ -462,8 +463,8 @@ impl AppWarehouse {
 }
 
 impl QualitySource for AppWarehouse {
-    fn dialect(&self) -> SqlDialect {
-        SqlDialect::Duckdb
+    fn sql(&self) -> SqlTraits {
+        SqlTraits::DUCKDB
     }
 
     fn read(
@@ -508,8 +509,8 @@ impl AppSession {
 }
 
 impl QualitySource for AppSession {
-    fn dialect(&self) -> SqlDialect {
-        dialect_of(self.session.config.driver)
+    fn sql(&self) -> SqlTraits {
+        self.session.config.driver.sql()
     }
 
     fn read(

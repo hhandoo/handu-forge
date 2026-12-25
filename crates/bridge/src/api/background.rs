@@ -164,11 +164,10 @@ fn writable_by_others(_bin: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Copy `src` to `<data_dir>/bin/hds-runtime` (folder and program owner
-/// only), through a file created exclusively there, and check that the copy
+/// Copy `src` to `hds-runtime` in `dir`, the app's own folder for it
+/// (`AppPaths::runtime_copy_dir`; folder and program owner only), through a file created exclusively there, and check that the copy
 /// has the digest the original had before copying. Returns the copy.
-fn private_runtime_copy(src: &Path, data_dir: &Path) -> Result<PathBuf> {
-    let dir = data_dir.join("bin");
+fn private_runtime_copy(src: &Path, dir: &Path) -> Result<PathBuf> {
     let mut b = std::fs::DirBuilder::new();
     b.recursive(true);
     #[cfg(unix)]
@@ -176,9 +175,9 @@ fn private_runtime_copy(src: &Path, data_dir: &Path) -> Result<PathBuf> {
         use std::os::unix::fs::DirBuilderExt;
         b.mode(0o700);
     }
-    b.create(&dir)
+    b.create(dir)
         .with_context(|| format!("creating {}", dir.display()))?;
-    let meta = std::fs::symlink_metadata(&dir).with_context(|| dir.display().to_string())?;
+    let meta = std::fs::symlink_metadata(dir).with_context(|| dir.display().to_string())?;
     if !meta.is_dir() {
         bail!(
             "{} is not a folder; the background runtime was not installed",
@@ -188,10 +187,10 @@ fn private_runtime_copy(src: &Path, data_dir: &Path) -> Result<PathBuf> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
             .with_context(|| dir.display().to_string())?;
     }
-    if let Some(open) = writable_by_others(&dir) {
+    if let Some(open) = writable_by_others(dir) {
         bail!(
             "the background runtime was not installed: its copy in the data folder ({}) would \
              still be in a folder other users can change ({}); move the data folder to a \
@@ -209,7 +208,7 @@ fn private_runtime_copy(src: &Path, data_dir: &Path) -> Result<PathBuf> {
         tb.permissions(std::fs::Permissions::from_mode(0o700));
     }
     let mut tmp = tb
-        .tempfile_in(&dir)
+        .tempfile_in(dir)
         .with_context(|| format!("writing in {}", dir.display()))?;
     let mut from = std::fs::File::open(src).with_context(|| src.display().to_string())?;
     std::io::copy(&mut from, &mut tmp).with_context(|| format!("copying {}", src.display()))?;
@@ -231,10 +230,10 @@ fn private_runtime_copy(src: &Path, data_dir: &Path) -> Result<PathBuf> {
 
 /// The program the start-up unit names: `bin` itself when it sits in a
 /// place only this user (or root) can change, otherwise a checked private
-/// copy in the data folder.
+/// copy in `copy_dir`.
 fn runtime_for_unit(
     bin: &Path,
-    data_dir: &Path,
+    copy_dir: &Path,
     appimage: Option<&std::ffi::OsStr>,
 ) -> Result<PathBuf> {
     let reason = temporary_location(bin, appimage).or_else(|| {
@@ -244,7 +243,7 @@ fn runtime_for_unit(
         None => Ok(bin.to_path_buf()),
         Some(why) => {
             tracing::info!("copying the background runtime into the data folder: {why}");
-            private_runtime_copy(bin, data_dir)
+            private_runtime_copy(bin, copy_dir)
         }
     }
 }
@@ -365,7 +364,7 @@ fn install_background_runtime_unaudited() -> Result<BackgroundRuntimeDto> {
     })?;
     let st = state::get()?;
     let appimage = std::env::var_os("APPIMAGE");
-    let bin = runtime_for_unit(&bin, &st.paths.data_dir, appimage.as_deref())?;
+    let bin = runtime_for_unit(&bin, &st.paths.runtime_copy_dir(), appimage.as_deref())?;
     a.install(&bin, &st.paths)?;
     tracing::info!("background runtime start-up entry installed");
     wait_for(true);
@@ -527,7 +526,8 @@ mod tests {
 
         let data = dir.path().join("data");
         std::fs::create_dir(&data).expect("data");
-        let chosen = runtime_for_unit(&bin, &data, None).expect("copy");
+        let copies = data.join("bin");
+        let chosen = runtime_for_unit(&bin, &copies, None).expect("copy");
         assert_eq!(chosen, data.join("bin").join(BINARY_NAME));
         assert_eq!(
             std::fs::read(&chosen).expect("read"),
@@ -544,11 +544,11 @@ mod tests {
         std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let bin2 = own.join(BINARY_NAME);
         std::fs::write(&bin2, b"x").expect("write");
-        assert_eq!(runtime_for_unit(&bin2, &data, None).expect("as is"), bin2);
+        assert_eq!(runtime_for_unit(&bin2, &copies, None).expect("as is"), bin2);
         // From an AppImage it is always copied.
         let set = std::ffi::OsString::from("/x.AppImage");
         assert_eq!(
-            runtime_for_unit(&bin2, &data, Some(&set)).expect("copy"),
+            runtime_for_unit(&bin2, &copies, Some(&set)).expect("copy"),
             data.join("bin").join(BINARY_NAME)
         );
         assert_eq!(
@@ -559,11 +559,11 @@ mod tests {
         let data2 = dir.path().join("data2");
         std::fs::create_dir(&data2).expect("data");
         std::os::unix::fs::symlink(&shared, data2.join("bin")).expect("link");
-        assert!(runtime_for_unit(&bin2, &data2, Some(&set)).is_err());
+        assert!(runtime_for_unit(&bin2, &data2.join("bin"), Some(&set)).is_err());
         // A data folder other users can change is refused, not used.
         let open = shared.join("data");
         std::fs::create_dir(&open).expect("data");
-        let e = runtime_for_unit(&bin2, &open, Some(&set)).expect_err("refused");
+        let e = runtime_for_unit(&bin2, &open.join("bin"), Some(&set)).expect_err("refused");
         assert!(e.to_string().contains("other users can change"), "{e}");
     }
 }

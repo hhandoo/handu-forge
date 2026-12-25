@@ -296,6 +296,12 @@ pub fn diff_model_with_connection(
     let model = parse(&model_json)?;
     let live = with_conn(&connection_id, |c, _| {
         let dialect = Dialect::from_driver(c.driver());
+        let Some(dialect) = dialect else {
+            return Ok(Err(anyhow::anyhow!(
+                "models cannot be compared with {} yet",
+                c.driver().label()
+            )));
+        };
         if dialect != model.dialect {
             return Ok(Err(anyhow::anyhow!(
                 "this model is for {} but the connection is {}; change the model's dialect first",
@@ -314,33 +320,26 @@ fn plan_dto(
     drop_missing_tables: bool,
 ) -> Result<MigrationPlanDto> {
     let opts = hds_modeler::DiffOptions {
-        // Without the whole catalogue, a table missing from the import is not
-        // proof that the model dropped it.
-        drop_missing_tables: drop_missing_tables && live.truncated == 0,
+        drop_missing_tables,
+        // The plan then neither drops nor creates a table that may only be
+        // missing from the import, and says so (HDS-157).
+        live_tables_not_read: live.truncated,
     };
     match hds_modeler::diff(model, &live.model, opts) {
-        Ok(mut plan) => {
-            if drop_missing_tables && live.truncated > 0 {
-                plan.manual.push(format!(
-                    "{} tables were not read (import limit), so no table is dropped",
-                    live.truncated
-                ));
-            }
-            Ok(MigrationPlanDto {
-                script: plan.script(),
-                steps: plan
-                    .steps
-                    .into_iter()
-                    .map(|s| MigrationStepDto {
-                        sql: s.sql,
-                        summary: s.summary,
-                        destructive: s.destructive,
-                    })
-                    .collect(),
-                manual: plan.manual,
-                issues: Vec::new(),
-            })
-        }
+        Ok(plan) => Ok(MigrationPlanDto {
+            script: plan.script(),
+            steps: plan
+                .steps
+                .into_iter()
+                .map(|s| MigrationStepDto {
+                    sql: s.sql,
+                    summary: s.summary,
+                    destructive: s.destructive,
+                })
+                .collect(),
+            manual: plan.manual,
+            issues: Vec::new(),
+        }),
         Err(issues) => Ok(MigrationPlanDto {
             steps: Vec::new(),
             manual: Vec::new(),
@@ -388,7 +387,7 @@ mod tests {
     }
 
     #[test]
-    fn plans_report_blocking_issues_and_never_drop_on_a_partial_import() {
+    fn plans_report_blocking_issues_and_need_every_table_to_create_or_drop() {
         let mut m = DataModel::new("m1", "x", Dialect::Sqlite);
         m.entities.push(hds_modeler::Entity {
             id: "e1".into(),
@@ -405,23 +404,32 @@ mod tests {
         });
         let mut extra = m.clone();
         extra.entities[0].name = "old".into();
-        let live = hds_modeler::ReverseResult {
+        let mut live = hds_modeler::ReverseResult {
             model: extra,
             truncated: 3,
             unresolved_foreign_keys: Vec::new(),
         };
         let plan = plan_dto(&m, &live, true).expect("plan");
-        assert!(plan.steps.iter().all(|s| !s.sql.starts_with("DROP TABLE")));
         assert!(
-            plan.manual.iter().any(|x| x.contains("import limit")),
+            plan.steps.is_empty(),
+            "either table may be one of those not read (HDS-157): {}",
+            plan.script
+        );
+        let limit = |x: &&String| x.contains("import limit");
+        assert_eq!(
+            plan.manual.iter().filter(limit).count(),
+            1,
             "{:?}",
             plan.manual
         );
-        assert!(
-            plan.script.contains("CREATE TABLE \"t\""),
-            "{}",
-            plan.script
-        );
+
+        live.truncated = 0;
+        let plan = plan_dto(&m, &live, true).expect("plan");
+        for sql in ["CREATE TABLE \"t\"", "DROP TABLE \"old\""] {
+            assert!(plan.script.contains(sql), "{sql}: {}", plan.script);
+        }
+        let plan = plan_dto(&m, &live, false).expect("plan");
+        assert!(!plan.script.contains("DROP TABLE"), "{}", plan.script);
 
         m.entities[0].columns[0].data_type = "int; drop".into();
         let plan = plan_dto(&m, &live, false).expect("plan");

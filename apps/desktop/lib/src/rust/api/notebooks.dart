@@ -7,10 +7,16 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `base_python`, `doc`, `emit_outputs`, `entry`, `env_dto`, `env_store`, `from_doc`, `handle`, `hds_meta`, `keeps_trust`, `kernel_dto`, `kernel_spec`, `kernels`, `network_block_setting`, `notebook_delete_unaudited`, `notebook_import_unaudited`, `notebook_setup`, `notebook_trust_unaudited`, `notebook_trusted`, `observe_sql`, `parse_object`, `project_root`, `python_env_install_unaudited`, `python_env_uninstall_unaudited`, `python_set_block_network_unaudited`, `python_set_limits_unaudited`, `relative`, `require_base_python`, `resolve`, `script_trust_unaudited`, `split_name`, `stage_file`, `start_error`, `table_text`, `trust_store`, `validate_notebook_name`, `warehouse`
+// These functions are ignored because they are not marked as `pub`: `base_python`, `doc`, `edited_since_run`, `emit_outputs`, `entry`, `env_dto`, `env_store`, `from_doc`, `handle`, `hds_meta`, `history_dir`, `history_name`, `integrity_of`, `keep_version`, `keeps_trust`, `kernel_dto`, `kernel_spec`, `kernels`, `network_block_setting`, `notebook_delete_unaudited`, `notebook_import_unaudited`, `notebook_setup`, `notebook_trust_unaudited`, `notebook_trusted`, `observe_sql`, `parse_notebook`, `parse_object`, `project_root`, `protected_python`, `python_env_install_unaudited`, `python_env_uninstall_unaudited`, `python_set_block_network_unaudited`, `python_set_limits_unaudited`, `read_file`, `read_for_editor`, `relative`, `require_base_python`, `resolve`, `script_trust_unaudited`, `seen`, `sha256_hex`, `split_name`, `stage_file`, `start_error`, `stop`, `table_text`, `trust_store`, `validate_notebook_name`, `warehouse`, `write_for_editor`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `CellRun`, `KernelEntry`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `input`, `output`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `kernel_execute_with`
+
+/// Compare the bundled Python with the manifest made when it was packaged.
+/// `full` reads every file (hundreds of megabytes); otherwise names, sizes
+/// and the contents of the files that matter most.
+Future<PythonIntegrityDto> pythonIntegrity({required bool full}) =>
+    RustLib.instance.api.crateApiNotebooksPythonIntegrity(full: full);
 
 Future<PythonStatusDto> pythonStatus() =>
     RustLib.instance.api.crateApiNotebooksPythonStatus();
@@ -102,8 +108,17 @@ Future<NotebookDocDto> notebookOpen({required String path}) =>
 /// untrusted notebook, or content the editor still holds from a version
 /// that was not trusted (say, before a branch switch), does not make it
 /// trusted; the person reviews it and chooses Trust.
-Future<NotebookSavedDto> notebookSave({required NotebookDocDto notebook}) =>
-    RustLib.instance.api.crateApiNotebooksNotebookSave(notebook: notebook);
+///
+/// A file that something else wrote since the app last read or wrote it is
+/// not replaced ([`NotebookSavedDto::conflict`]) unless `overwrite` is set;
+/// then that version is first copied to `notebooks/.history/` (HDS-153).
+Future<NotebookSavedDto> notebookSave({
+  required NotebookDocDto notebook,
+  required bool overwrite,
+}) => RustLib.instance.api.crateApiNotebooksNotebookSave(
+  notebook: notebook,
+  overwrite: overwrite,
+);
 
 /// The user reviewed the notebook's code and allows it to run. `notebook`
 /// is what was shown to them: the file on disk is trusted only if its code
@@ -179,6 +194,15 @@ Future<SqlCellResultDto> notebookRunSql({
   sql: sql,
 );
 
+/// Stop the SQL cell that runs in `warehouse`; it ends with an error that
+/// says so. Nothing happens when none runs. Like
+/// [`crate::api::warehouse::warehouse_cancel`], it stops whatever the
+/// warehouse is doing.
+Future<void> notebookCancelSql({required String warehouse}) => RustLib
+    .instance
+    .api
+    .crateApiNotebooksNotebookCancelSql(warehouse: warehouse);
+
 /// The project's Python scripts (`scripts/…/*.py`), hidden folders left out.
 Future<List<ScriptSummaryDto>> scriptsList() =>
     RustLib.instance.api.crateApiNotebooksScriptsList();
@@ -211,6 +235,10 @@ class CellEventDto {
   /// For `done`: why the run stopped, when the kernel failed.
   final String? message;
 
+  /// For `done`: the SHA-256 of the source that ran, for the cell's
+  /// metadata (see [`NotebookCellDto::edited_since_run`]).
+  final String? sourceHash;
+
   const CellEventDto({
     required this.kind,
     this.outputsJson,
@@ -221,6 +249,7 @@ class CellEventDto {
     this.elapsedMs,
     this.runOutputsJson,
     this.message,
+    this.sourceHash,
   });
 
   @override
@@ -233,7 +262,8 @@ class CellEventDto {
       executionCount.hashCode ^
       elapsedMs.hashCode ^
       runOutputsJson.hashCode ^
-      message.hashCode;
+      message.hashCode ^
+      sourceHash.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -248,7 +278,8 @@ class CellEventDto {
           executionCount == other.executionCount &&
           elapsedMs == other.elapsedMs &&
           runOutputsJson == other.runOutputsJson &&
-          message == other.message;
+          message == other.message &&
+          sourceHash == other.sourceHash;
 }
 
 class KernelDto {
@@ -304,6 +335,13 @@ class NotebookCellDto {
   /// The cell's metadata, as a JSON object, kept as it was.
   final String metadataJson;
 
+  /// Whether the source differs from what last ran: compared with the
+  /// hash in the cell's metadata (`hds.run.source_sha256`, which the
+  /// editor writes from [`CellEventDto::source_hash`]) or in a SQL cell's
+  /// result. `None` when there is none, as after a run in Jupyter. Ignored
+  /// when saving.
+  final bool? editedSinceRun;
+
   const NotebookCellDto({
     required this.id,
     required this.cellType,
@@ -311,6 +349,7 @@ class NotebookCellDto {
     this.executionCount,
     required this.outputsJson,
     required this.metadataJson,
+    this.editedSinceRun,
   });
 
   @override
@@ -320,7 +359,8 @@ class NotebookCellDto {
       source.hashCode ^
       executionCount.hashCode ^
       outputsJson.hashCode ^
-      metadataJson.hashCode;
+      metadataJson.hashCode ^
+      editedSinceRun.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -332,7 +372,8 @@ class NotebookCellDto {
           source == other.source &&
           executionCount == other.executionCount &&
           outputsJson == other.outputsJson &&
-          metadataJson == other.metadataJson;
+          metadataJson == other.metadataJson &&
+          editedSinceRun == other.editedSinceRun;
 }
 
 class NotebookDocDto {
@@ -401,10 +442,20 @@ class NotebookSavedDto {
   /// [`NotebookDocDto::fingerprint`] from now on.
   final String fingerprint;
 
-  const NotebookSavedDto({required this.trusted, required this.fingerprint});
+  /// Nothing was saved: the file is not the version the editor started
+  /// from (a Git pull, Jupyter). The other fields are the editor's own,
+  /// unchanged. Open it again, or save with `overwrite`.
+  final bool conflict;
+
+  const NotebookSavedDto({
+    required this.trusted,
+    required this.fingerprint,
+    required this.conflict,
+  });
 
   @override
-  int get hashCode => trusted.hashCode ^ fingerprint.hashCode;
+  int get hashCode =>
+      trusted.hashCode ^ fingerprint.hashCode ^ conflict.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -412,7 +463,8 @@ class NotebookSavedDto {
       other is NotebookSavedDto &&
           runtimeType == other.runtimeType &&
           trusted == other.trusted &&
-          fingerprint == other.fingerprint;
+          fingerprint == other.fingerprint &&
+          conflict == other.conflict;
 }
 
 class NotebookSummaryDto {
@@ -484,6 +536,70 @@ class PythonEnvDto {
           version == other.version &&
           ipykernel == other.ipykernel &&
           problem == other.problem;
+}
+
+/// Whether the Python that came with the app is as it was packaged. This
+/// finds damage and accidental changes; it says nothing about security.
+class PythonIntegrityDto {
+  /// `ok`, `changed`, `no_manifest` (this build has nothing to compare
+  /// with) or `not_bundled`.
+  final String state;
+
+  /// Names relative to its folder, at most 50 of each kind.
+  final List<String> missing;
+  final List<String> changed;
+
+  /// Files that were not packaged.
+  final List<String> added;
+
+  /// Every file's contents were read, not only the most important ones'.
+  final bool checkedFull;
+  final int missingTotal;
+  final int changedTotal;
+  final int addedTotal;
+
+  /// Kernels do not start on it. Otherwise the differences are only worth
+  /// a warning.
+  final bool blocksKernels;
+
+  const PythonIntegrityDto({
+    required this.state,
+    required this.missing,
+    required this.changed,
+    required this.added,
+    required this.checkedFull,
+    required this.missingTotal,
+    required this.changedTotal,
+    required this.addedTotal,
+    required this.blocksKernels,
+  });
+
+  @override
+  int get hashCode =>
+      state.hashCode ^
+      missing.hashCode ^
+      changed.hashCode ^
+      added.hashCode ^
+      checkedFull.hashCode ^
+      missingTotal.hashCode ^
+      changedTotal.hashCode ^
+      addedTotal.hashCode ^
+      blocksKernels.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PythonIntegrityDto &&
+          runtimeType == other.runtimeType &&
+          state == other.state &&
+          missing == other.missing &&
+          changed == other.changed &&
+          added == other.added &&
+          checkedFull == other.checkedFull &&
+          missingTotal == other.missingTotal &&
+          changedTotal == other.changedTotal &&
+          addedTotal == other.addedTotal &&
+          blocksKernels == other.blocksKernels;
 }
 
 class PythonPackageDto {

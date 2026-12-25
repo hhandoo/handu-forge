@@ -8,9 +8,9 @@ import 'explorer.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `caps`, `close_if_changed`, `delete_connection_folder_unaudited`, `delete_connection_unaudited`, `error_kind`, `execute_on_connection_unaudited`, `export_connections_file_unaudited`, `failed`, `file_vault`, `forget_password`, `import_connections_file_unaudited`, `kind_token`, `now`, `path`, `profile_dto`, `put_password`, `read_bundle`, `same_endpoint`, `save_connection_unaudited`, `saved_password`, `session_info`, `session`, `settings_dto`, `settings_from_dto`, `status_of`, `store_for`, `tls_mode_dto`, `with_conn`, `write_file_atomic`
+// These functions are ignored because they are not marked as `pub`: `auth_dto`, `caps`, `close_if_changed`, `delete_connection_folder_unaudited`, `delete_connection_unaudited`, `driver_dto`, `error_kind`, `execute_on_connection_unaudited`, `export_connections_file_unaudited`, `failed`, `field_dto`, `file_vault`, `forget_password`, `import_connections_file_unaudited`, `kind_token`, `now`, `owned`, `path`, `profile_dto`, `put_password`, `read_bundle`, `read_only_level`, `save_connection_unaudited`, `saved_password`, `session_info`, `session`, `settings_dto`, `settings_from_dto`, `status_of`, `store_for`, `support_level`, `tls_mode_dto`, `with_conn`, `write_file_atomic`
 
-/// Database types this build can connect to.
+/// Database types this build can connect to, in the order to list them.
 Future<List<DriverInfoDto>> listDrivers() =>
     RustLib.instance.api.crateApiConnectionsListDrivers();
 
@@ -96,6 +96,15 @@ Future<void> moveConnectionFolder({required String id, String? parentId}) =>
 /// Delete a folder; its connections and sub-folders move to its parent.
 Future<void> deleteConnectionFolder({required String id}) =>
     RustLib.instance.api.crateApiConnectionsDeleteConnectionFolder(id: id);
+
+/// Whether `a` and `b` send a password to the same place, as safely: a
+/// saved password is only used for settings where it is so. The engine's
+/// rule, for the form; [`test_connection`] checks it again.
+bool sameCredentialEndpoint({
+  required ConnectionSettingsDto a,
+  required ConnectionSettingsDto b,
+}) =>
+    RustLib.instance.api.crateApiConnectionsSameCredentialEndpoint(a: a, b: b);
 
 /// Try settings without saving them. With no `password`, the profile's saved
 /// password is used when `profile_id` is given.
@@ -242,10 +251,16 @@ String? explainSql({required String driver, required String statement}) =>
 /// The kinds (`DROP`, `DELETE`, …) of the statements in `sql` that drop,
 /// empty or change data or structure, read with the lexical rules of every
 /// engine, so none hides behind a comment or a quote that one reading sees
-/// and another does not. SQL Studio confirms them before they run on a
-/// writable connection.
-Future<List<String>> destructiveStatementKinds({required String sql}) =>
-    RustLib.instance.api.crateApiConnectionsDestructiveStatementKinds(sql: sql);
+/// and another does not. `driver` (a token) adds the rules of the database
+/// that will run it, when they are not among those. SQL Studio confirms them
+/// before they run on a writable connection.
+Future<List<String>> destructiveStatementKinds({
+  required String sql,
+  String? driver,
+}) => RustLib.instance.api.crateApiConnectionsDestructiveStatementKinds(
+  sql: sql,
+  driver: driver,
+);
 
 /// Cancel whatever the session is running.
 Future<void> cancelConnectionWork({required String id}) =>
@@ -286,6 +301,54 @@ Future<ImportReportDto> importConnectionsFile({
   passwordStore: passwordStore,
   acceptUnboundPasswords: acceptUnboundPasswords,
 );
+
+class AuthMethodDto {
+  /// Stored in [`ConnectionSettingsDto::auth`].
+  final String token;
+  final String label;
+  final String help;
+
+  /// `None` hides the user field.
+  final String? usernameLabel;
+
+  /// `None`: nothing secret to type.
+  final String? secretLabel;
+  final bool secretRequired;
+  final SupportLevelDto support;
+
+  const AuthMethodDto({
+    required this.token,
+    required this.label,
+    required this.help,
+    this.usernameLabel,
+    this.secretLabel,
+    required this.secretRequired,
+    required this.support,
+  });
+
+  @override
+  int get hashCode =>
+      token.hashCode ^
+      label.hashCode ^
+      help.hashCode ^
+      usernameLabel.hashCode ^
+      secretLabel.hashCode ^
+      secretRequired.hashCode ^
+      support.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AuthMethodDto &&
+          runtimeType == other.runtimeType &&
+          token == other.token &&
+          label == other.label &&
+          help == other.help &&
+          usernameLabel == other.usernameLabel &&
+          secretLabel == other.secretLabel &&
+          secretRequired == other.secretRequired &&
+          support == other.support;
+}
 
 class CapabilitiesDto {
   final bool multipleDatabases;
@@ -360,6 +423,24 @@ class CapabilitiesDto {
           tlsPrefer == other.tlsPrefer &&
           cancel == other.cancel &&
           readOnly == other.readOnly;
+}
+
+class ChoiceDto {
+  final String value;
+  final String label;
+
+  const ChoiceDto({required this.value, required this.label});
+
+  @override
+  int get hashCode => value.hashCode ^ label.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChoiceDto &&
+          runtimeType == other.runtimeType &&
+          value == other.value &&
+          label == other.label;
 }
 
 class ColumnInfoDto {
@@ -549,6 +630,12 @@ class ConnectionSettingsDto {
   final int connectTimeoutSecs;
   final int queryTimeoutSecs;
 
+  /// Token of the sign-in method; empty means the default.
+  final String auth;
+
+  /// The settings only this database has, sorted by key. Never a secret.
+  final List<OptionDto> options;
+
   const ConnectionSettingsDto({
     required this.driver,
     required this.host,
@@ -563,6 +650,8 @@ class ConnectionSettingsDto {
     required this.readOnly,
     required this.connectTimeoutSecs,
     required this.queryTimeoutSecs,
+    required this.auth,
+    required this.options,
   });
 
   @override
@@ -579,7 +668,9 @@ class ConnectionSettingsDto {
       clientKeyPath.hashCode ^
       readOnly.hashCode ^
       connectTimeoutSecs.hashCode ^
-      queryTimeoutSecs.hashCode;
+      queryTimeoutSecs.hashCode ^
+      auth.hashCode ^
+      options.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -598,7 +689,9 @@ class ConnectionSettingsDto {
           clientKeyPath == other.clientKeyPath &&
           readOnly == other.readOnly &&
           connectTimeoutSecs == other.connectTimeoutSecs &&
-          queryTimeoutSecs == other.queryTimeoutSecs;
+          queryTimeoutSecs == other.queryTimeoutSecs &&
+          auth == other.auth &&
+          options == other.options;
 }
 
 class ConnectionTreeDto {
@@ -855,6 +948,106 @@ class DbObjectInfoDto {
           isRelation == other.isRelation;
 }
 
+enum DriverCategoryDto {
+  localFile,
+  relational,
+  analytical,
+  cloudWarehouse,
+  other,
+}
+
+/// One field of a database's connection form. A password is never one: see
+/// [`AuthMethodDto::secret_label`].
+class DriverFieldDto {
+  /// `host`, `port`, `database`, `username` and `file_path` are the settings
+  /// of that name; any other key is one of
+  /// [`ConnectionSettingsDto::options`].
+  final String key;
+  final String label;
+  final String hint;
+  final String help;
+  final FieldKindDto kind;
+  final FieldGroupDto group;
+  final bool required_;
+  final String defaultValue;
+
+  /// For [`FieldKindDto::Choice`].
+  final List<ChoiceDto> choices;
+
+  /// The range of a [`FieldKindDto::Number`].
+  final PlatformInt64? min;
+  final PlatformInt64? max;
+  final List<String> fileExtensions;
+
+  /// Shown only for these sign-in methods; empty: for all.
+  final List<String> onlyAuth;
+
+  /// Shown only when another field has one of these values.
+  final FieldConditionDto? visibleWhen;
+
+  /// Changing it changes where, or how safely, the password is sent.
+  final bool endpoint;
+
+  const DriverFieldDto({
+    required this.key,
+    required this.label,
+    required this.hint,
+    required this.help,
+    required this.kind,
+    required this.group,
+    required this.required_,
+    required this.defaultValue,
+    required this.choices,
+    this.min,
+    this.max,
+    required this.fileExtensions,
+    required this.onlyAuth,
+    this.visibleWhen,
+    required this.endpoint,
+  });
+
+  @override
+  int get hashCode =>
+      key.hashCode ^
+      label.hashCode ^
+      hint.hashCode ^
+      help.hashCode ^
+      kind.hashCode ^
+      group.hashCode ^
+      required_.hashCode ^
+      defaultValue.hashCode ^
+      choices.hashCode ^
+      min.hashCode ^
+      max.hashCode ^
+      fileExtensions.hashCode ^
+      onlyAuth.hashCode ^
+      visibleWhen.hashCode ^
+      endpoint.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DriverFieldDto &&
+          runtimeType == other.runtimeType &&
+          key == other.key &&
+          label == other.label &&
+          hint == other.hint &&
+          help == other.help &&
+          kind == other.kind &&
+          group == other.group &&
+          required_ == other.required_ &&
+          defaultValue == other.defaultValue &&
+          choices == other.choices &&
+          min == other.min &&
+          max == other.max &&
+          fileExtensions == other.fileExtensions &&
+          onlyAuth == other.onlyAuth &&
+          visibleWhen == other.visibleWhen &&
+          endpoint == other.endpoint;
+}
+
+/// A database type, as the engine's registry describes it. The app shows
+/// these facts and keeps no list of databases of its own.
 class DriverInfoDto {
   /// Stable identifier stored in profiles (`postgres`, `mysql`, ...).
   final String token;
@@ -862,6 +1055,26 @@ class DriverInfoDto {
   final bool fileBased;
   final int defaultPort;
   final CapabilitiesDto capabilities;
+  final DriverCategoryDto category;
+
+  /// Other words a person may search for.
+  final List<String> aliases;
+  final String summary;
+  final List<DriverFieldDto> fields;
+
+  /// The default first; empty when there is no sign-in (database files).
+  final List<AuthMethodDto> authMethods;
+
+  /// Empty when the database has no TLS.
+  final List<TlsModeDto> tlsModes;
+
+  /// Which certificates are trusted when no CA file is given.
+  final String caHint;
+  final DriverSqlDto sql;
+  final DriverModelingDto modeling;
+  final ReadOnlyLevelDto readOnly;
+  final DriverSupportDto support;
+  final List<String> notes;
 
   const DriverInfoDto({
     required this.token,
@@ -869,6 +1082,18 @@ class DriverInfoDto {
     required this.fileBased,
     required this.defaultPort,
     required this.capabilities,
+    required this.category,
+    required this.aliases,
+    required this.summary,
+    required this.fields,
+    required this.authMethods,
+    required this.tlsModes,
+    required this.caHint,
+    required this.sql,
+    required this.modeling,
+    required this.readOnly,
+    required this.support,
+    required this.notes,
   });
 
   @override
@@ -877,7 +1102,19 @@ class DriverInfoDto {
       label.hashCode ^
       fileBased.hashCode ^
       defaultPort.hashCode ^
-      capabilities.hashCode;
+      capabilities.hashCode ^
+      category.hashCode ^
+      aliases.hashCode ^
+      summary.hashCode ^
+      fields.hashCode ^
+      authMethods.hashCode ^
+      tlsModes.hashCode ^
+      caHint.hashCode ^
+      sql.hashCode ^
+      modeling.hashCode ^
+      readOnly.hashCode ^
+      support.hashCode ^
+      notes.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -888,7 +1125,149 @@ class DriverInfoDto {
           label == other.label &&
           fileBased == other.fileBased &&
           defaultPort == other.defaultPort &&
-          capabilities == other.capabilities;
+          capabilities == other.capabilities &&
+          category == other.category &&
+          aliases == other.aliases &&
+          summary == other.summary &&
+          fields == other.fields &&
+          authMethods == other.authMethods &&
+          tlsModes == other.tlsModes &&
+          caHint == other.caHint &&
+          sql == other.sql &&
+          modeling == other.modeling &&
+          readOnly == other.readOnly &&
+          support == other.support &&
+          notes == other.notes;
+}
+
+class DriverModelingDto {
+  /// Token of the data modeler's dialect; `None`: no import, DDL or
+  /// comparison.
+  final String? dialect;
+  final bool importTested;
+  final bool ddlTested;
+
+  const DriverModelingDto({
+    this.dialect,
+    required this.importTested,
+    required this.ddlTested,
+  });
+
+  @override
+  int get hashCode =>
+      dialect.hashCode ^ importTested.hashCode ^ ddlTested.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DriverModelingDto &&
+          runtimeType == other.runtimeType &&
+          dialect == other.dialect &&
+          importTested == other.importTested &&
+          ddlTested == other.ddlTested;
+}
+
+/// How the editor reads and writes a database's SQL.
+class DriverSqlDto {
+  /// Lexical rules: `postgres`, `mysql`, `sqlite` or `duckdb`.
+  final String lexer;
+
+  /// What opens and closes a quoted name; the closing one is doubled
+  /// inside it.
+  final String identOpen;
+  final String identClose;
+
+  /// Plans can be shown ([`explain_sql`]).
+  final bool explain;
+
+  /// The detail of a routine is its argument list.
+  final bool routineArguments;
+
+  const DriverSqlDto({
+    required this.lexer,
+    required this.identOpen,
+    required this.identClose,
+    required this.explain,
+    required this.routineArguments,
+  });
+
+  @override
+  int get hashCode =>
+      lexer.hashCode ^
+      identOpen.hashCode ^
+      identClose.hashCode ^
+      explain.hashCode ^
+      routineArguments.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DriverSqlDto &&
+          runtimeType == other.runtimeType &&
+          lexer == other.lexer &&
+          identOpen == other.identOpen &&
+          identClose == other.identClose &&
+          explain == other.explain &&
+          routineArguments == other.routineArguments;
+}
+
+class DriverSupportDto {
+  final SupportLevelDto level;
+
+  /// The versions a test ran against.
+  final List<String> versions;
+
+  /// What is known not to work or was not tested.
+  final List<String> limits;
+
+  const DriverSupportDto({
+    required this.level,
+    required this.versions,
+    required this.limits,
+  });
+
+  @override
+  int get hashCode => level.hashCode ^ versions.hashCode ^ limits.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DriverSupportDto &&
+          runtimeType == other.runtimeType &&
+          level == other.level &&
+          versions == other.versions &&
+          limits == other.limits;
+}
+
+class FieldConditionDto {
+  final String key;
+  final List<String> values;
+
+  const FieldConditionDto({required this.key, required this.values});
+
+  @override
+  int get hashCode => key.hashCode ^ values.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FieldConditionDto &&
+          runtimeType == other.runtimeType &&
+          key == other.key &&
+          values == other.values;
+}
+
+enum FieldGroupDto { server, signIn, tls, advanced }
+
+enum FieldKindDto {
+  text,
+  number,
+
+  /// `true` or `false`.
+  bool,
+  choice,
+  file,
+  folder,
 }
 
 class ImportReportDto {
@@ -951,6 +1330,24 @@ class IndexInfoDto {
           definition == other.definition;
 }
 
+class OptionDto {
+  final String key;
+  final String value;
+
+  const OptionDto({required this.key, required this.value});
+
+  @override
+  int get hashCode => key.hashCode ^ value.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is OptionDto &&
+          runtimeType == other.runtimeType &&
+          key == other.key &&
+          value == other.value;
+}
+
 enum PasswordAction {
   /// Leave the saved password (if any) unchanged.
   keep,
@@ -995,6 +1392,19 @@ class QueryResultDto {
           statementsExecuted == other.statementsExecuted &&
           rowsAffected == other.rowsAffected &&
           elapsedMs == other.elapsedMs;
+}
+
+/// What keeps a read-only connection from changing data, next to the app's
+/// own check of each statement.
+enum ReadOnlyLevelDto {
+  /// The server or engine refuses changes itself.
+  serverEnforced,
+
+  /// The server says what a statement does before it runs.
+  serverChecked,
+
+  /// Only the app's check.
+  clientOnly,
 }
 
 class SaveConnectionRequest {
@@ -1068,6 +1478,12 @@ class SessionInfoDto {
   final String connectedAt;
   final CapabilitiesDto capabilities;
 
+  /// As the server that answered offers it.
+  final ReadOnlyLevelDto readOnlyLevel;
+
+  /// Set when the server is not the kind the settings name.
+  final String? engineNote;
+
   const SessionInfoDto({
     required this.profileId,
     required this.driver,
@@ -1076,6 +1492,8 @@ class SessionInfoDto {
     required this.readOnly,
     required this.connectedAt,
     required this.capabilities,
+    required this.readOnlyLevel,
+    this.engineNote,
   });
 
   @override
@@ -1086,7 +1504,9 @@ class SessionInfoDto {
       currentDatabase.hashCode ^
       readOnly.hashCode ^
       connectedAt.hashCode ^
-      capabilities.hashCode;
+      capabilities.hashCode ^
+      readOnlyLevel.hashCode ^
+      engineNote.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1099,7 +1519,9 @@ class SessionInfoDto {
           currentDatabase == other.currentDatabase &&
           readOnly == other.readOnly &&
           connectedAt == other.connectedAt &&
-          capabilities == other.capabilities;
+          capabilities == other.capabilities &&
+          readOnlyLevel == other.readOnlyLevel &&
+          engineNote == other.engineNote;
 }
 
 class SessionStatusDto {
@@ -1146,6 +1568,9 @@ class SessionStatusDto {
           lastCheckedAt == other.lastCheckedAt &&
           lastError == other.lastError;
 }
+
+/// What was tested against a real server or file.
+enum SupportLevelDto { tested, partlyTested, untested }
 
 class TableDetailsDto {
   final List<ColumnInfoDto> columns;
