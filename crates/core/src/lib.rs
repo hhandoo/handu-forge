@@ -18,4 +18,4 @@ pub mod paths;
 pub use error::{CoreError, CoreResult};
 pub use identity::{APP_ID, APP_NAME, APP_VERSION, PUBLISHER, TAGLINE};
 pub use network::{NetworkPolicy, NetworkPurpose};
-pub use paths::AppPaths;
+pub use paths::{AppPaths, LegacyInstall, LegacyKind, Resolved};
