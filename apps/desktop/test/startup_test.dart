@@ -306,6 +306,18 @@ void main() {
       expect(engine.count('init'), 3);
     });
 
+    testWidgets('fits the smallest window with a long message and large text', (WidgetTester tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final engine = StartEngine()..initError = Exception('the data folder cannot be opened. ' * 20);
+      await pumpStart(tester, engine, window: _Window(), size: const Size(800, 560));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      await tester.ensureVisible(key('startup-quit'));
+      await tester.pumpAndSettle();
+      expect(key('startup-quit').hitTestable(), findsOneWidget);
+    });
+
     testWidgets('settings that cannot be read are a failed start, not a half one', (WidgetTester tester) async {
       final engine = StartEngine()..networkError = Exception('settings are locked');
       final app = AppController(engine);

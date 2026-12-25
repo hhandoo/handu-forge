@@ -102,6 +102,17 @@ gboolean late_cb(gpointer data) {
   return G_SOURCE_REMOVE;
 }
 
+// Closing asks the app, which can answer only once it runs. When the start is
+// late it may never do so: then the window just goes, and the app with it.
+gboolean delete_cb(GtkWidget* window, GdkEvent* event, gpointer data) {
+  NativeSplash* self = static_cast<NativeSplash*>(data);
+  if (self->drawing == nullptr || !self->late) {
+    return FALSE;
+  }
+  gtk_widget_destroy(window);
+  return TRUE;
+}
+
 // Flutter has drawn: its picture replaces this one.
 void first_frame_cb(NativeSplash* self) {
   if (self->drawing == nullptr) {
@@ -162,6 +173,8 @@ void native_splash_show(GtkWindow* window,
       logo == nullptr ? nullptr : gdk_pixbuf_new_from_file(logo, nullptr);
   g_object_set_data_full(G_OBJECT(window), kKey, self, splash_free);
   g_signal_connect_swapped(window, "destroy", G_CALLBACK(stop), self);
+  // Before the view's own handler.
+  g_signal_connect(window, "delete-event", G_CALLBACK(delete_cb), self);
 
   self->holder = gtk_overlay_new();
   gtk_container_add(GTK_CONTAINER(window), self->holder);
