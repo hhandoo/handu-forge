@@ -1,6 +1,6 @@
 # Master prompt: handover to a new Claude session
 
-_Updated 2026-12-25 for a new Claude Code session on a new machine. It records what was done, what is left, how the owner wants work done, and how to test locally. Everything needed is in the repository; nothing has to be copied from the old machine. Check the live state before acting on anything that may have moved._
+_Updated 2026-12-26. **After 0.2.1, `dev` holds round A of the next version, which is not pushed or released: read ["Unreleased: round A" in DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md#unreleased-round-a-2026-12-25-and-26-adr-0061-0063-to-0065) for what it is and what comes next.** This file is for a new Claude Code session, also on a new machine. It records what was done, what is left, how the owner wants work done, and how to test locally. Everything that was pushed is in the repository on GitHub. Commits on `dev` that were not pushed are only on the computer where they were made: compare `git log origin/dev..dev` there before you change machines. Check the live state before acting on anything that may have moved._
 
 ---
 
@@ -14,7 +14,7 @@ git clone -b dev https://github.com/hhandoo/handu-forge.git
 
 Then start Claude Code in that folder and paste:
 
-> You are continuing development of handuFORGE in this repository, on a new machine. Read, in order: CLAUDE.md, MASTER_PROMPT.md (all of it), and the "Starting a new session" and "Next steps" sections at the top of DEVELOPMENT_STATUS.md. Then check the live state: `git log --oneline -15`, the latest release (0.2.1 when this was written), and whether a dev → main pull request is open. Check which tools from MASTER_PROMPT.md section 8 are missing here and ask me before installing any. Report what you find in a few lines, then continue with the first unfinished item in section 5. Work and test locally first. Do not push, open or merge pull requests, or publish anything without asking me. Follow CLAUDE.md's rules exactly: never fabricate, never claim a test passed that you did not see pass.
+> You are continuing development of handuFORGE in this repository, on a new machine. Read, in order: CLAUDE.md, MASTER_PROMPT.md (all of it), and the "Starting a new session", "Unreleased: round A" and "Next steps" sections at the top of DEVELOPMENT_STATUS.md. Then check the live state: `git log --oneline -15`, the latest release (0.2.1 when this was written), and whether a dev → main pull request is open. Check which tools from MASTER_PROMPT.md section 8 are missing here and ask me before installing any. Report what you find in a few lines, then continue with the first unfinished item in section 5 of MASTER_PROMPT.md. Work and test locally first. Do not push, open or merge pull requests, or publish anything without asking me. Follow CLAUDE.md's rules exactly: never fabricate, never claim a test passed that you did not see pass.
 
 ---
 
@@ -46,7 +46,15 @@ Then start Claude Code in that folder and paste:
 
 **0.2.1 is published** (https://github.com/hhandoo/handu-forge/releases/tag/v0.2.1) and its files were checked (TEST_REPORT.md, "Release 0.2.1"). It took three CI runs. Nobody has yet used the Windows or macOS app by hand.
 
+**The next version** is in work on `dev` and has no number yet. Round A (one title bar on Linux, the new design, edits that are kept, the driver registry, the sealed Python) was built and tested on Linux on 2026-12-25 and 26; nothing of it is pushed, and no GitHub workflow has run on it.
+
 ## 4. Done recently, in short
+
+**2026-12-25 and 26: round A of the next version** (CHANGELOG "Unreleased", ADR-0061 and 0063 to 0065, HDS-148 to 203)
+
+- What was built, and what was not tried: DEVELOPMENT_STATUS.md, "Unreleased: round A". The runs: TEST_REPORT.md, "Round A of the next version".
+- Rules that new code must keep: `docs/DESIGN.md` for everything that is drawn, with a test that finds literal colors, sizes and fonts; `DocumentSaver` for every document that saves itself; and nothing that was asked for in one project may happen in the next (`_checkProject` in the modeler, recipe and pipeline controllers).
+- New tools: `scripts/dev/window-harness.sh` for the Linux window, and `scripts/dev/verify-local.sh` now also checks former names and icons.
 
 **2026-12-24 and 25: 0.2.1** (ADR-0060, CHANGELOG 0.2.1)
 
@@ -82,15 +90,16 @@ Full details are in CHANGELOG.md, TEST_REPORT.md and ISSUE_REGISTER.md.
 
 ## 5. What is left, in order
 
-1. **Try 0.2.1 by hand on Windows and macOS.** CI only installs or opens the app and checks that it runs for 15 seconds. Look at the first start with the system's warning, a connection, a query, an export and a notebook with your own Python.
-2. **Keep the owner's decisions for 0.2.1**; they are final:
+1. **Finish the next version:** round B (move the data folder, the environment manager, the code editor, the modeler rework), then round C (more databases, code help, icons). DEVELOPMENT_STATUS.md, "Unreleased: round A", has the list and the open remainders. The version number, the push and the pull request need the owner's yes.
+2. **Try 0.2.1 by hand on Windows and macOS.** CI only installs or opens the app and checks that it runs for 15 seconds. Look at the first start with the system's warning, a connection, a query, an export and a notebook with your own Python.
+3. **Keep the owner's decisions for 0.2.1**; they are final:
    - No bundled Python, Java or Spark, and no background runtime, on Windows and macOS; they show as "planned".
    - Unsigned Windows installer, ad-hoc signed macOS app.
    - No macOS Intel build.
 
    For the next release: a full CI run took 4 hours 25 minutes. `main` has no rule that enforces green checks, so do not merge before all four jobs pass.
-3. **Android** has never been built. It is a porting project, not a release step: notebooks, Spark, the background runtime and the OS credential vault are desktop-only. Plan it separately with the owner.
-4. **Open issues** (ISSUE_REGISTER.md; none Critical):
+4. **Android** has never been built. It is a porting project, not a release step: notebooks, Spark, the background runtime and the OS credential vault are desktop-only. Plan it separately with the owner.
+5. **Open issues** (ISSUE_REGISTER.md; none Critical; those of round A are HDS-156, 158 to 161, 164, 165 and 191 to 196):
    - **HDS-113 / HDS-114** (window frame and desktop integration): fixed, but not yet seen on a real KDE desktop. The owner can check on their machine.
    - **HDS-117** (release supply chain): partly fixed. Whether to stop using cached builds in release CI is the owner's decision.
    - **Windows-only:** HDS-041 (no cell interrupt) and HDS-125 (unencrypted loopback kernel channel). Not decided yet.
@@ -101,7 +110,7 @@ Full details are in CHANGELOG.md, TEST_REPORT.md and ISSUE_REGISTER.md.
    - **HDS-124 to HDS-134:** Low or Medium remainders of the security fixes, each with its gap described.
    - **HDS-136 to HDS-140:** behaviour changes, by design.
    - **HDS-141:** the bundle, Spark and old-Python tests still skip silently when their variables are unset.
-5. **The owner's own items:**
+6. **The owner's own items:**
    - Check that the `HDS_GITHUB_REPOSITORY` Actions variable names `handu-forge`, if it is set.
    - Branch protection on `main` requiring all four checks: Rust, App, Windows and macOS (ADR-0060).
    - Dependabot pull requests #11 to #18 are open against `dev`.
@@ -167,10 +176,12 @@ Full details are in CHANGELOG.md, TEST_REPORT.md and ISSUE_REGISTER.md.
 - **TEST_REPORT.md:** every verified run.
 - **CHANGELOG.md:** what each release contains.
 - **IMPLEMENTATION_PLAN.md:** the roadmap.
-- **docs/adr/:** decisions 0001–0060. The most relevant now:
+- **docs/adr/:** decisions 0001–0065 (0062 is reserved for the move of the data folder). The most relevant now:
   - 0056: how a release is made (its Linux-only part is replaced by 0060);
-  - 0057: native Linux frame;
-  - 0058: design language;
+  - 0061: one title bar and the start on Linux (replaces parts of 0033 and 0057);
+  - 0063: design language v3 (replaces 0058);
+  - 0064: databases are descriptors;
+  - 0065: protected Python;
   - 0059: confined SQL and paths;
   - 0060: Windows and macOS return.
 - **docs/plans/windows-macos-0.2.1.md:** the plan behind 0.2.1.

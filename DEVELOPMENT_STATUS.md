@@ -8,7 +8,7 @@ Legend: ✅ built and tested · 🟡 partial · ⏳ planned · ❌ not started
 
 A new Claude session knows only what is in this repository. MASTER_PROMPT.md is the full handover; start the session with the message in its section 1.
 
-Where things stand (2026-12-25):
+Where things stand (2026-12-26):
 - 0.2.0, the first stable release (Linux only), was published on 2026-12-24 from pull request #25; the published files were checked (TEST_REPORT.md, "Release 0.2.0").
 - 0.2.1 (Linux, Windows x64 and macOS Apple Silicon, ADR-0060) was published on 2026-12-25 from pull request #26, after its third CI run passed all four jobs; the published files were checked (TEST_REPORT.md, "Release 0.2.1"). Nobody has yet used the Windows or macOS app by hand.
 - After 0.2.1, `dev` holds round A (next section): one title bar, the new design, and edits that are kept. It is not pushed or released.
@@ -23,7 +23,7 @@ Built and tested on Linux; not run on Windows or macOS. The runs are in TEST_REP
 | One title bar on Linux drawn by the app, Settings choice, saved window size, one running copy, window harness (ADR-0061) | ✅ harness on nested KWin 6.3.6, Wayland and X11. ❌ not seen on a real desktop, GNOME, Sway, Hyprland or XFCE |
 | Splash drawn by the runner, failure screen, exit that saves before and after the schedules stop | ✅ widget tests and harness |
 | Design language v3 with handuLINK: tokens, widgets, `docs/DESIGN.md`, every workspace restyled, design guard test, new goldens | ✅ |
-| Edits are kept: notebooks, recipes, pipelines, data models and open tabs share one rule for saves that overlap or fail, for a project change and for exit (HDS-150 to 153, 169 to 173, 188) | ✅ widget tests with the fake engine; the notebook conflict also with the real engine. A failed save was not tried with the real engine |
+| Edits are kept: notebooks, recipes, pipelines, data models and open tabs share one rule for saves that overlap or fail, for a project change and for exit (HDS-150 to 153, 169 to 173, 188, 200 to 202) | ✅ widget tests with the fake engine; the notebook conflict also with the real engine. A failed save was not tried with the real engine |
 | Notebooks: conflict choices, "Edited since last run", Stop for SQL cells, the engine's reason for a refused cell | ✅ ; ⏳ Alt+Enter, cell shortcuts outside an editor, undo for deleted cells, run above and below, live run timer |
 | Driver registry: PostgreSQL, MySQL, MariaDB, SQLite and DuckDB as descriptors; list of types and form drawn from them (ADR-0064) | ✅ ; ❌ MySQL and MariaDB over TLS, PostgreSQL client certificates; ⏳ further databases |
 | Bundled Python sealed and checked, kernels ignore the user's packages (ADR-0065) | ✅ on a sealed copy of the 0.2.1 runtime; ❌ `bundle_python.sh` was not run from start to end |

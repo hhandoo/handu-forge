@@ -2600,6 +2600,22 @@ The Rust checks ran at `11735c4`, the rest at `1e939a5`, which changes no Rust. 
 
 The databases in containers and the check with Rust 1.89 were not repeated.
 
+### After round A: project changes and diagrams, 2026-12-26 (HDS-199 to 203)
+
+Linux, fake engine. Work of round B by others was in the same folder, uncommitted.
+
+| Check | Result |
+| --- | --- |
+| New and changed tests of `prep_test`, `pipelines_test` and `diagram_canvas_test` before the fix | failed, as they should, except "a … made while the project changes opens when the project stays after all", which only guards what worked |
+| "a recipe cannot be edited while the project closes …" and the new `notebook_test` cases | their first run failed for a mistake in the tests. Repaired, they failed with the fix, or the condition they guard, switched off |
+| `prep_test`, `pipelines_test`, `notebook_test`, `modeler_test`, `app_test` at `f8517f1` | pass: 229 |
+| `flutter test`, app, before the commits | pass: 680, goldens unchanged |
+| `flutter test`, design_system, at `f8517f1` | pass: 90 |
+| Format of the changed folders; `flutter analyze`, app and design_system | pass, no issues |
+| `cargo test -p hds-service --lib quality` (wording of one message) | pass: 3 |
+
+Not run: a project change with the real engine, the release build, the UI tour that makes the pictures in `docs/images`, Windows and macOS.
+
 ### Failures on the way
 
 | Run | Result |
