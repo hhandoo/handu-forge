@@ -279,6 +279,34 @@ fn a_rewritten_unit_stays_enabled_and_running_as_it_was() {
     );
 }
 
+/// A unit that is not even text was not written by the app either.
+#[test]
+fn a_unit_that_is_not_text_is_never_replaced_or_removed() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).expect("bin");
+    let sd = SystemdUser {
+        unit_dir: dir.path().join("units"),
+        systemctl: fake_tool(&bin, "systemctl"),
+        loginctl: fake_tool(&bin, "loginctl"),
+        user: None,
+    };
+    std::fs::create_dir_all(&sd.unit_dir).expect("units");
+    let theirs = b"[Unit]\nDescription=caf\xe9\n";
+    std::fs::write(sd.unit_path(), theirs).expect("w");
+    let program = Path::new("/opt/hds/hds-runtime");
+    let paths = AppPaths::rooted_at("/new");
+
+    let was = sd.unit_state().expect("read");
+    assert_eq!(was, UnitState::Foreign);
+    let st = sd.status();
+    assert!(st.installed && !st.ours);
+    assert!(sd.install(program, &paths).is_err());
+    assert!(sd.rewrite_unit(program, &paths, was).is_err());
+    assert!(sd.remove().is_err());
+    assert_eq!(std::fs::read(sd.unit_path()).expect("kept"), theirs);
+}
+
 #[test]
 fn an_unreachable_user_session_is_reported_not_guessed() {
     let dir = tempfile::tempdir().expect("tmp");

@@ -290,12 +290,14 @@ impl Bases {
 /// Pure core of [`AppPaths::locate`], for tests on every OS. An install is
 /// one whose `app.sqlite` is a file: a folder alone can be empty (HDS-149).
 ///
-/// The new layout is used once it holds data. Until then the first candidate
+/// The new layout is used once it holds data, or when it may hold data that
+/// cannot be read at the moment. Until then the first candidate
 /// with data is used where it is, and has to move; without one this is a new
 /// install.
 pub fn choose(target: AppPaths, candidates: Vec<LegacyInstall>) -> Resolved {
     let mut old = candidates.into_iter().filter(|c| c.paths.has_data());
-    let pending = if target.has_data() { None } else { old.next() };
+    let in_use = target.has_data() || target.is_out_of_reach();
+    let pending = if in_use { None } else { old.next() };
     Resolved {
         paths: pending
             .as_ref()
@@ -351,6 +353,23 @@ impl AppPaths {
     /// Whether the app has kept data here.
     fn has_data(&self) -> bool {
         self.app_database().is_file()
+    }
+
+    /// Whether there may be data here that cannot be read now: the folder
+    /// refuses access, or it is a link to a disk that is not there. Opening
+    /// it then fails and says why; older data in its place would look like
+    /// lost work, and changes would go into the wrong copy.
+    fn is_out_of_reach(&self) -> bool {
+        use std::io::ErrorKind::{NotADirectory, NotFound};
+        let gone = |e: &std::io::Error| matches!(e.kind(), NotFound | NotADirectory);
+        match std::fs::metadata(self.app_database()) {
+            Ok(_) => false,
+            Err(e) if gone(&e) => {
+                std::fs::symlink_metadata(&self.data_dir).is_ok_and(|m| m.is_symlink())
+                    && std::fs::metadata(&self.data_dir).is_err()
+            }
+            Err(_) => true,
+        }
     }
 
     /// All directories under a single root (portable mode, mobile sandboxes,
@@ -599,12 +618,32 @@ fn usable_projects_dir(dir: &Path) -> Result<(), String> {
 /// Read the 32-byte secret in `path`, or create it (random, owner-only) when
 /// there is none. It never leaves this computer: what it signs (approvals of
 /// custom SQL) is therefore valid here only, whatever files arrive with a
-/// project.
+/// project. Processes that start at the same moment get the same key: one
+/// creates the file, the others wait until it is written.
 pub fn load_or_create_key(path: &Path) -> CoreResult<[u8; 32]> {
-    use std::io::Write;
-    if let Some(key) = read_key(path)? {
-        return Ok(key);
+    use std::io::ErrorKind::{AlreadyExists, InvalidData};
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        let tried = match read_key(path) {
+            Ok(Some(key)) => Ok(key),
+            Ok(None) => create_key(path),
+            Err(e) => Err(e),
+        };
+        match tried {
+            Err(CoreError::Io { ref source, .. })
+                if matches!(source.kind(), AlreadyExists | InvalidData)
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            done => return done,
+        }
     }
+}
+
+/// Write a new key to `path`, which must not exist.
+fn create_key(path: &Path) -> CoreResult<[u8; 32]> {
+    use std::io::Write;
     let mut key = [0u8; 32];
     getrandom::fill(&mut key).map_err(|e| {
         CoreError::io(
@@ -736,6 +775,35 @@ mod tests {
             r.also_found,
             [company.data_dir.clone(), old.data_dir.clone()]
         );
+    }
+
+    /// After a move the old folder still holds a copy. It must not come back
+    /// into use when the new one only cannot be read at the moment.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_folder_that_cannot_be_read_is_not_taken_for_an_empty_one() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let target = AppPaths::rooted_at(tmp.path().join("new"));
+        let old = AppPaths::rooted_at(tmp.path().join("old"));
+        write_database(&target);
+        write_database(&old);
+        let find = || choose(target.clone(), vec![install(LegacyKind::OldName, &old)]);
+
+        let mode = |m| {
+            std::fs::set_permissions(&target.data_dir, std::fs::Permissions::from_mode(m))
+                .expect("chmod");
+        };
+        mode(0o000);
+        let r = find();
+        mode(0o700);
+        assert_eq!((r.paths, r.pending), (target.clone(), None));
+
+        // The data folder is a link to a disk that is not there.
+        std::fs::rename(&target.data_dir, tmp.path().join("disk")).expect("move");
+        symlink(tmp.path().join("unplugged"), &target.data_dir).expect("link");
+        let r = find();
+        assert_eq!((r.paths, r.pending), (target.clone(), None));
     }
 
     /// The base folders of `os` for a user whose home is `home`.
@@ -1131,6 +1199,32 @@ mod tests {
         std::fs::write(p.approval_key_file(), b"short").expect("write");
         assert!(load_or_create_key(&p.approval_key_file()).is_err());
         assert!(read_key(&p.approval_key_file()).is_err());
+    }
+
+    /// The app and the background runtime can start for the first time at the
+    /// same moment.
+    #[test]
+    fn processes_that_need_the_key_at_once_get_the_same_one() {
+        for _ in 0..50 {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let file = tmp.path().join("approval.key");
+            let start = std::sync::Barrier::new(8);
+            let keys: Vec<_> = std::thread::scope(|s| {
+                let all: Vec<_> = (0..8)
+                    .map(|_| {
+                        s.spawn(|| {
+                            start.wait();
+                            load_or_create_key(&file)
+                        })
+                    })
+                    .collect();
+                all.into_iter().map(|t| t.join().expect("thread")).collect()
+            });
+            let kept = read_key(&file).expect("read").expect("a key");
+            for key in keys {
+                assert_eq!(key.expect("a key"), kept);
+            }
+        }
     }
 
     #[test]

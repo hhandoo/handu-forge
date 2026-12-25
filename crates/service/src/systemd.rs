@@ -191,12 +191,24 @@ impl SystemdUser {
         }
     }
 
+    /// Whether the app wrote the unit file, or none when there is no file.
+    /// One that is not text is someone else's.
+    fn unit_is_ours(&self) -> Result<Option<bool>, ServiceError> {
+        let path = self.unit_path();
+        match std::fs::read(&path) {
+            Ok(b) => Ok(Some(is_ours(&String::from_utf8_lossy(&b)))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(ServiceError::Io(format!("{}: {e}", path.display()))),
+        }
+    }
+
     /// What the OS says now.
     pub fn status(&self) -> ServiceStatus {
         let path = self.unit_path();
-        let text = std::fs::read_to_string(&path).ok();
-        let installed = text.is_some();
-        let ours = text.as_deref().is_some_and(is_ours);
+        let unit = self.unit_is_ours();
+        // A file that cannot be read is there, and not known to be ours.
+        let installed = !matches!(unit, Ok(None));
+        let ours = matches!(unit, Ok(Some(true)));
         let mut problem = None;
         let mut active = false;
         let mut mode = if installed {
@@ -249,9 +261,7 @@ impl SystemdUser {
     /// Write the unit for `binary` and `paths`, then enable and start it.
     /// Refuses to replace a unit the app did not write.
     pub fn install(&self, binary: &Path, paths: &AppPaths) -> Result<ServiceStatus, ServiceError> {
-        if let Ok(existing) = std::fs::read_to_string(self.unit_path())
-            && !is_ours(&existing)
-        {
+        if self.unit_is_ours()? == Some(false) {
             return Err(self.not_ours());
         }
         self.write_unit(binary, paths)?;
@@ -283,15 +293,10 @@ impl SystemdUser {
     /// to give to [`Self::rewrite_unit`]. Fails when the user session of
     /// systemd cannot be asked.
     pub fn unit_state(&self) -> Result<UnitState, ServiceError> {
-        let path = self.unit_path();
-        let text = match std::fs::read_to_string(&path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(UnitState::Absent),
-            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return Ok(UnitState::Foreign),
-            Err(e) => return Err(ServiceError::Io(format!("{}: {e}", path.display()))),
-        };
-        if !is_ours(&text) {
-            return Ok(UnitState::Foreign);
+        match self.unit_is_ours()? {
+            None => return Ok(UnitState::Absent),
+            Some(false) => return Ok(UnitState::Foreign),
+            Some(true) => {}
         }
         Ok(UnitState::Ours {
             enabled: self.ask("is-enabled")? == "enabled",
@@ -316,13 +321,10 @@ impl SystemdUser {
         paths: &AppPaths,
         was: UnitState,
     ) -> Result<(), ServiceError> {
-        let path = self.unit_path();
-        match std::fs::read_to_string(&path) {
-            Ok(t) if is_ours(&t) => {}
-            Ok(_) => return Err(self.not_ours()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return Err(self.not_ours()),
-            Err(e) => return Err(ServiceError::Io(format!("{}: {e}", path.display()))),
+        match self.unit_is_ours()? {
+            None => return Ok(()),
+            Some(false) => return Err(self.not_ours()),
+            Some(true) => {}
         }
         self.write_unit(binary, paths)?;
         self.systemctl(&["daemon-reload"])?;
@@ -342,11 +344,10 @@ impl SystemdUser {
     /// wrote). Removing a unit that is not there does nothing.
     pub fn remove(&self) -> Result<ServiceStatus, ServiceError> {
         let path = self.unit_path();
-        let Ok(existing) = std::fs::read_to_string(&path) else {
-            return Ok(self.status());
-        };
-        if !is_ours(&existing) {
-            return Err(self.not_ours());
+        match self.unit_is_ours()? {
+            None => return Ok(self.status()),
+            Some(false) => return Err(self.not_ours()),
+            Some(true) => {}
         }
         self.systemctl(&["disable", "--now", UNIT])?;
         std::fs::remove_file(&path)
