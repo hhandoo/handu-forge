@@ -102,7 +102,10 @@ class _ConflictDialogState extends State<_ConflictDialog> {
             '${ctl.dirty ? 'Your changes are not saved yet; they are still in the editor.' : 'You have no unsaved changes.'}',
           ),
           if (ctl.dirty) ...<Widget>[
-            option('Save a copy', 'Keeps both: your version goes to a new notebook, and the one on disk stays as it is.'),
+            option(
+              'Save a copy',
+              'Keeps both: your version goes to a new notebook, and the one on disk stays as it is. You review and trust the copy before it runs.',
+            ),
             option(
               'Overwrite',
               'Saves your version. The one on disk is first copied to "notebooks/.history". If its code is different, you '

@@ -82,7 +82,7 @@ class NbCell extends ChangeNotifier {
       {'hds': {'run': final Map<String, Object?> r}} => r,
       _ => null,
     };
-    final overtaken = run != null && run.containsKey('execution_count') && run['execution_count'] != executionCount;
+    final overtaken = run != null && run['execution_count'] != executionCount;
     if (!overtaken) {
       if (run?['status'] case final String v) {
         status = v;
@@ -108,6 +108,26 @@ class NbCell extends ChangeNotifier {
     _runSource = ran;
     _runType = type;
     _writeRun(<String, Object?>{'source_sha256': ?hash, 'status': ?status, 'elapsed_ms': ?elapsedMs, 'execution_count': ?executionCount});
+  }
+
+  /// Remembers the last run and its outputs; the result puts them back, for
+  /// a cell that was not run after all.
+  VoidCallback keepRun() {
+    final (outs, json, meta, count) = (_outputs, _outputsJson, metadataJson, executionCount);
+    final (st, ms, kernel) = (status, elapsedMs, kernelRun);
+    final (source, type, before) = (_runSource, _runType, _editedBefore);
+    return () {
+      _outputs = outs;
+      _outputsJson = json;
+      metadataJson = meta;
+      executionCount = count;
+      status = st;
+      elapsedMs = ms;
+      kernelRun = kernel;
+      _runSource = source;
+      _runType = type;
+      _editedBefore = before;
+    };
   }
 
   /// Forget the last run, together with its outputs.
@@ -310,6 +330,13 @@ class NotebookController extends ChangeNotifier {
 
   final List<String> _queue = <String>[];
   bool _draining = false;
+
+  /// Counts how often the queue was dropped: a cell taken from it that has
+  /// not started yet does not start then.
+  int _drops = 0;
+
+  /// The kernel's restart, while it runs.
+  Future<void>? _restarting;
   Timer? _saveTimer;
 
   /// The running save, if any; true when it succeeded. Saves of one notebook
@@ -648,6 +675,8 @@ class NotebookController extends ChangeNotifier {
     _reread = null;
     _focusId = null;
     _sqlWarehouse = null;
+    // The next notebook has a kernel of its own.
+    _restarting = null;
     pendingInput = null;
     runOutputs = <String, Object?>{};
     _locked = false;
@@ -1048,7 +1077,10 @@ class NotebookController extends ChangeNotifier {
     _notify();
     final s = _session;
     try {
-      await _save;
+      while (_save != null) {
+        // Another save may start as soon as one ends; they never overlap.
+        await _save;
+      }
       if (_disposed || s != _session || _locked || !conflict) {
         return;
       }
@@ -1368,6 +1400,13 @@ class NotebookController extends ChangeNotifier {
   }
 
   Future<bool> _ensureKernel() async {
+    if (_restarting case final r?) {
+      final s = _session;
+      await r;
+      if (_disposed || s != _session) {
+        return false;
+      }
+    }
     if (kernel != null && kernelState != KernelState.dead) {
       return true;
     }
@@ -1377,6 +1416,7 @@ class NotebookController extends ChangeNotifier {
     }
     final s = _session;
     if (kernel != null) {
+      // Dead: a fresh one takes its place.
       await _stopKernel();
       if (_disposed || s != _session) {
         return false;
@@ -1449,6 +1489,7 @@ class NotebookController extends ChangeNotifier {
   }
 
   void _clearQueue() {
+    _drops++;
     for (final id in _queue) {
       cell(id)?.queued = false;
     }
@@ -1485,21 +1526,23 @@ class NotebookController extends ChangeNotifier {
     if (_locked) {
       return false;
     }
+    final drops = _drops;
     if (dirty) {
       await save();
     }
-    if (gone() || _locked || !trusted) {
+    if (gone() || _locked || !trusted || drops != _drops) {
       return false;
     }
-    final before = c.status;
+    final undo = c.keepRun();
+    var ran = false;
     c.running = true;
     c.status = null;
     _notify();
     try {
       if (c.type == 'sql') {
-        final ran = c.source;
+        final source = c.source;
         _sqlWarehouse = warehouse;
-        final r = await engine.notebookRunSql(path!, warehouse, ran);
+        final r = await engine.notebookRunSql(path!, warehouse, source);
         if (gone()) {
           return false;
         }
@@ -1508,26 +1551,27 @@ class NotebookController extends ChangeNotifier {
         c.kernelRun = null;
         c.status = r.ok ? 'ok' : 'error';
         c.elapsedMs = r.elapsedMs;
-        c.recordRun(ran, hash: _sqlHash(c.outputs));
+        c.recordRun(source, hash: _sqlHash(c.outputs));
         return r.ok;
       }
-      if (!await _ensureKernel() || gone()) {
+      if (!await _ensureKernel() || gone() || drops != _drops) {
         if (!gone()) {
-          c.status = before;
+          undo();
         }
         return false;
       }
       final k = kernel!;
       final kernelRun = _kernelRun;
-      final ran = c.source;
+      final source = c.source;
       kernelState = KernelState.busy;
       c.clearRun();
       _notify();
       var ok = false;
-      await for (final ev in engine.kernelExecute(k.id, ran, warehouse: warehouse, paramsJson: parametersJson)) {
+      await for (final ev in engine.kernelExecute(k.id, source, warehouse: warehouse, paramsJson: parametersJson)) {
         if (gone()) {
           return false;
         }
+        ran = true;
         switch (ev.kind) {
           case 'outputs':
             c.readOutputs(ev.outputsJson);
@@ -1542,7 +1586,7 @@ class NotebookController extends ChangeNotifier {
             c.elapsedMs = ev.elapsedMs;
             c.status = ev.status;
             c.kernelRun = kernelRun;
-            c.recordRun(ran, hash: ev.sourceHash);
+            c.recordRun(source, hash: ev.sourceHash);
             ok = ev.status == 'ok';
             try {
               final o = jsonDecode(ev.runOutputsJson ?? '{}');
@@ -1562,21 +1606,34 @@ class NotebookController extends ChangeNotifier {
       if (gone()) {
         return false;
       }
-      if (kernelState == KernelState.busy) {
-        kernelState = KernelState.idle;
+      if (!ran) {
+        // The engine refused the cell. Its reason does not reach the stream,
+        // which only ends.
+        undo();
+        app.notify(
+          'The cell was not run. If something else changed the notebook file, choose which version to keep, then review and trust it.',
+          isError: true,
+        );
       }
       return ok;
     } catch (e) {
       if (gone()) {
         return false;
       }
-      // A SQL cell that was refused did not run: its last result stands.
-      c.status = c.type == 'sql' ? before : 'error';
+      if (ran) {
+        c.status = 'error';
+      } else {
+        // Refused: the last result stands.
+        undo();
+      }
       app.notify(describeError(e), isError: true);
       return false;
     } finally {
       c.running = false;
       if (!gone()) {
+        if (kernelState == KernelState.busy) {
+          kernelState = KernelState.idle;
+        }
         _markDirty();
       }
       _notify();
@@ -1619,7 +1676,8 @@ class NotebookController extends ChangeNotifier {
       }
       return;
     }
-    if (k == null || interruptUnsupported) {
+    // Nothing runs while the notebook is saved before a cell.
+    if (k == null || interruptUnsupported || _runningCell == null) {
       _notify();
       return;
     }
@@ -1642,16 +1700,31 @@ class NotebookController extends ChangeNotifier {
     pendingInput = null;
     kernelState = KernelState.starting;
     _notify();
+    final done = Completer<void>();
+    _restarting = done.future;
     try {
-      kernel = await engine.kernelRestart(k.id);
+      final fresh = await engine.kernelRestart(k.id);
+      if (_disposed || !identical(kernel, k)) {
+        // Shut down, or its notebook left, meanwhile.
+        await engine.kernelShutdown(fresh.id);
+        return;
+      }
+      kernel = fresh;
       _kernelRun++;
       kernelState = KernelState.idle;
       app.notify('Kernel restarted');
     } catch (e) {
-      kernelState = KernelState.dead;
-      app.notify(describeError(e), isError: true);
+      if (!_disposed && identical(kernel, k)) {
+        kernelState = KernelState.dead;
+        app.notify(describeError(e), isError: true);
+      }
+    } finally {
+      if (identical(_restarting, done.future)) {
+        _restarting = null;
+      }
+      done.complete();
+      _notify();
     }
-    _notify();
   }
 
   Future<void> stopKernel() async {

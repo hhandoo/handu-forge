@@ -105,6 +105,23 @@ class SaveEngine extends FakeEngine {
   String sourceOf(String name) => notebookFiles['notebooks/$name.ipynb']!.cells.first.source;
 }
 
+/// An engine whose Python cells can be refused the way the real one does it:
+/// the stream ends without an event. A restart can be held.
+class RefusingEngine extends SaveEngine {
+  bool refuse = false;
+  Completer<void>? restartGate;
+
+  @override
+  Stream<CellEventDto> kernelExecute(int id, String code, {String? warehouse, String paramsJson = '{}'}) =>
+      refuse ? const Stream<CellEventDto>.empty() : super.kernelExecute(id, code, warehouse: warehouse, paramsJson: paramsJson);
+
+  @override
+  Future<KernelDto> kernelRestart(int id) async {
+    await restartGate?.future;
+    return super.kernelRestart(id);
+  }
+}
+
 /// A [SaveEngine] with notebooks "analysis" and "other".
 SaveEngine twoNotebooks() {
   final e = SaveEngine();
@@ -1668,6 +1685,21 @@ void main() {
     expect(read(7).editedSinceRun, isFalse);
     expect(read(7).status, isNull);
     expect(read(7).elapsedMs, isNull);
+
+    // A run ended by a restart has no number; a numbered one came later.
+    final later = NbCell.fromDto(
+      const NotebookCellDto(
+        id: 'a',
+        cellType: 'code',
+        source: 'x',
+        executionCount: 1,
+        outputsJson: '[]',
+        metadataJson: '{"hds":{"run":{"source_sha256":"h","status":"aborted"}}}',
+        editedSinceRun: true,
+      ),
+    );
+    expect(later.editedSinceRun, isFalse);
+    expect(later.status, isNull);
   });
 
   // ---- running --------------------------------------------------------------------------
@@ -1724,6 +1756,94 @@ void main() {
     expect(find.byKey(key('nb-editor-b')).hitTestable(), findsOneWidget);
     expect(editing(tester, 'b'), isTrue);
     expect(scope.notebooks.focusRequest, isNull);
+  });
+
+  testWidgets('a Python cell the engine refuses to run keeps its result, and says so', (WidgetTester tester) async {
+    final engine = RefusingEngine()..addNotebook('analysis', <NotebookCellDto>[code('a', 'print("one")')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    await tapKey(tester, 'nb-run-a');
+    final before = nb.cell('a')!.metadataJson;
+    engine.refuse = true;
+    writeOutside(engine, source: 'theirs');
+    nb.setSource('a', 'print("two")');
+    await settle(tester);
+    expect(nb.conflict, isTrue);
+    await tapKey(tester, 'nb-run-a');
+    expect(noticed(scope, 'The cell was not run'), isTrue);
+    expect(find.text('one'), findsOneWidget);
+    expect(countOf(tester, 'a'), '[1]');
+    expect(nb.cell('a')!.status, 'ok');
+    expect(nb.cell('a')!.metadataJson, before);
+    expect(find.byKey(key('nb-edited-a')), findsOneWidget);
+    expect(badge(tester, 'nb-kernel-state'), 'Idle');
+  });
+
+  testWidgets('Stop pressed while the notebook is still being saved keeps the cell from starting', (WidgetTester tester) async {
+    final engine = RefusingEngine()..addNotebook('analysis', <NotebookCellDto>[code('a', '1'), code('b', '2')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    await tapKey(tester, 'nb-run-a');
+    nb.setSource('b', '3');
+    final gate = engine.saveGate = Completer<void>();
+    unawaited(nb.runAll());
+    await tester.pump();
+    await nb.interrupt();
+    gate.complete();
+    await settle(tester);
+    expect(engine.calls.where((String c) => c.startsWith('kernelExecute')), hasLength(1));
+    expect(engine.calls.where((String c) => c.startsWith('kernelInterrupt')), isEmpty);
+    expect(nb.running, isFalse);
+    await tapKey(tester, 'nb-run-b');
+    expect(countOf(tester, 'b'), '[2]');
+  });
+
+  testWidgets('a cell started during a restart waits for the new kernel', (WidgetTester tester) async {
+    final engine = RefusingEngine()..addNotebook('analysis', <NotebookCellDto>[code('a', '1')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    await tapKey(tester, 'nb-run-a');
+    final gate = engine.restartGate = Completer<void>();
+    unawaited(nb.restart());
+    unawaited(nb.runCell('a'));
+    await tester.pump(const Duration(seconds: 1));
+    expect(engine.calls.where((String c) => c.startsWith('kernelExecute')), hasLength(1));
+    gate.complete();
+    await settle(tester);
+    expect(engine.calls.where((String c) => c.startsWith('kernelExecute')), hasLength(2));
+    expect(find.byTooltip('Ran in a previous kernel; its variables are gone'), findsNothing);
+  });
+
+  testWidgets('a restart that ends after its notebook was left does not give the next one its kernel', (WidgetTester tester) async {
+    final engine = RefusingEngine()..addNotebook('analysis', <NotebookCellDto>[code('a', '1')]);
+    engine.addNotebook('other', <NotebookCellDto>[code('o', '1')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    await tapKey(tester, 'nb-run-a');
+    final gate = engine.restartGate = Completer<void>();
+    unawaited(nb.restart());
+    await tester.pump();
+    await nb.open('notebooks/other.ipynb');
+    gate.complete();
+    await settle(tester);
+    expect(nb.path, 'notebooks/other.ipynb');
+    expect(nb.kernel, isNull);
+    expect(nb.kernelState, KernelState.none);
+    expect(noticed(scope, 'Kernel restarted'), isFalse);
+  });
+
+  testWidgets('an environment that is not on this computer is named, not shown as the base Python', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('a', '1')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    await scope.notebooks.setEnvironment('elsewhere');
+    await settle(tester);
+    expect(find.text('elsewhere (not found)'), findsOneWidget);
+    expect(find.text('Base Python'), findsNothing);
   });
 
   testWidgets('a running SQL cell is stopped through its warehouse, without a kernel', (WidgetTester tester) async {

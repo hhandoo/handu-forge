@@ -972,12 +972,17 @@ class _BarChoice extends StatelessWidget {
     child: Tooltip(
       message: tooltip,
       child: DropdownButton<String?>(
-        value: values.contains(value) ? value : null,
+        value: value,
         isDense: true,
         isExpanded: true,
         underline: const SizedBox.shrink(),
         items: <DropdownMenuItem<String?>>[
           DropdownMenuItem<String?>(child: Text(none, overflow: TextOverflow.ellipsis)),
+          if (value != null && !values.contains(value))
+            DropdownMenuItem<String?>(
+              value: value,
+              child: Text('$value (not found)', overflow: TextOverflow.ellipsis),
+            ),
           for (final v in values)
             DropdownMenuItem<String?>(
               value: v,
