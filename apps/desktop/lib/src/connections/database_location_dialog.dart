@@ -55,66 +55,92 @@ class _DatabaseLocationDialogState extends State<DatabaseLocationDialog> {
   bool _loading = false;
   String? _error;
 
-  Future<void> _pick(String id) async {
+  /// Counts the choices: an answer for an earlier one is dropped, so a
+  /// database is never shown with the schemas or tables of another.
+  int _choice = 0;
+
+  /// Runs [load] for the choice just made in [change].
+  void _ask(VoidCallback change, Future<void> Function(bool Function() current) load) {
+    final mine = ++_choice;
+    bool current() => mounted && mine == _choice;
     setState(() {
-      _id = id;
+      change();
+      _tables = const <String>[];
+      _table = null;
       _loading = true;
       _error = null;
+    });
+    unawaited(() async {
+      try {
+        await load(current);
+      } catch (e) {
+        if (current()) {
+          _error = describeError(e);
+        }
+      } finally {
+        if (current()) {
+          setState(() => _loading = false);
+        }
+      }
+    }());
+  }
+
+  void _pick(String id) => _ask(
+    () {
+      _id = id;
       _databases = const <String>[];
       _database = null;
       _schemas = const <String>[];
       _schema = null;
-      _tables = const <String>[];
-      _table = null;
-    });
-    try {
+    },
+    (bool Function() current) async {
       final dbs = await widget.engine.listDatabases(id);
-      if (!mounted) {
+      if (!current()) {
         return;
       }
-      final current = widget.connections.sessions[id]?.currentDatabase;
+      final open = widget.connections.sessions[id]?.currentDatabase;
       setState(() {
         _databases = dbs;
-        _database = dbs.contains(current) ? current : dbs.firstOrNull;
+        _database = dbs.contains(open) ? open : dbs.firstOrNull;
       });
-      await _loadSchemas();
-    } catch (e) {
-      if (mounted) {
-        setState(() => _error = describeError(e));
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _loading = false);
-      }
-    }
-  }
+      await _loadSchemas(current);
+    },
+  );
 
-  Future<void> _loadSchemas() async {
+  void _pickDatabase(String? database) => _ask(() {
+    _database = database;
+    _schemas = const <String>[];
+    _schema = null;
+  }, _loadSchemas);
+
+  void _pickSchema(String? schema) => _ask(() => _schema = schema, _loadTables);
+
+  Future<void> _loadSchemas(bool Function() current) async {
     final id = _id;
     final db = _database;
     if (!widget.askSchema || id == null || db == null || widget.connections.capabilitiesOf(id)?.schemas != true) {
-      await _loadTables();
+      await _loadTables(current);
       return;
     }
     final schemas = await widget.engine.listSchemas(id, db);
-    if (!mounted) {
+    if (!current()) {
       return;
     }
     setState(() {
       _schemas = schemas;
       _schema = schemas.contains('public') ? 'public' : schemas.firstOrNull;
     });
-    await _loadTables();
+    await _loadTables(current);
   }
 
-  Future<void> _loadTables() async {
+  Future<void> _loadTables(bool Function() current) async {
     final id = _id;
     final db = _database;
     if (!widget.askTable || id == null || db == null) {
       return;
     }
     final objects = await widget.engine.listDbObjects(id, db, _schemas.isEmpty ? null : _schema);
-    if (!mounted) {
+    if (!current()) {
       return;
     }
     setState(() {
@@ -126,20 +152,10 @@ class _DatabaseLocationDialogState extends State<DatabaseLocationDialog> {
     });
   }
 
-  void _guard(Future<void> f) {
-    unawaited(
-      f.catchError((Object e) {
-        if (mounted) {
-          setState(() => _error = describeError(e));
-        }
-      }),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final sessions = widget.connections.sessions;
-    final ready = _id != null && _database != null && !_loading && (!widget.askTable || _table != null);
+    final ready = _id != null && _database != null && !_loading && _error == null && (!widget.askTable || _table != null);
     return HdsDialog(
       title: widget.title,
       actions: <Widget>[
@@ -190,29 +206,23 @@ class _DatabaseLocationDialogState extends State<DatabaseLocationDialog> {
                     },
                   ),
                 ),
-                _choice(
+                _dropdown(
                   label: 'Database',
                   key: 'target-database-${_id ?? ''}-${_databases.length}',
                   values: _databases,
                   value: _database,
-                  onChanged: (String? v) {
-                    setState(() => _database = v);
-                    _guard(_loadSchemas());
-                  },
+                  onChanged: _pickDatabase,
                 ),
                 if (_schemas.isNotEmpty)
-                  _choice(
+                  _dropdown(
                     label: 'Schema',
                     key: 'target-schema-${_database ?? ''}',
                     values: _schemas,
                     value: _schema,
-                    onChanged: (String? v) {
-                      setState(() => _schema = v);
-                      _guard(_loadTables());
-                    },
+                    onChanged: _pickSchema,
                   ),
                 if (widget.askTable)
-                  _choice(
+                  _dropdown(
                     label: 'Table or view',
                     key: 'target-table-${_database ?? ''}-${_schema ?? ''}-${_tables.length}',
                     helper: _id != null && _database != null && !_loading && _tables.isEmpty ? 'There are no tables here' : null,
@@ -227,7 +237,7 @@ class _DatabaseLocationDialogState extends State<DatabaseLocationDialog> {
     );
   }
 
-  Widget _choice({
+  Widget _dropdown({
     required String label,
     required String key,
     required List<String> values,

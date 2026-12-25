@@ -197,6 +197,23 @@ void main() {
     expect(m.errors.keys, <String>[DriverFormModel.keyKey]);
     m.tlsMode = TlsModeDto.disable;
     expect(m.errors, isEmpty);
+    // The engine would refuse the certificate without its key, and the form
+    // shows neither now.
+    expect(m.settings().clientCertPath, isEmpty);
+    m.tlsMode = TlsModeDto.require;
+    expect(m.settings().clientCertPath, '/c.pem', reason: 'the text was kept');
+  });
+
+  test('TLS files saved for a connection without TLS stay with it', () {
+    final server = FakeEngine.drivers.first;
+    final typed = model(server)
+      ..caPath.text = '/ca.pem'
+      ..tlsMode = TlsModeDto.require;
+    final saved = typed.settings();
+    final m = model(server, existing: saved)..tlsMode = TlsModeDto.disable;
+    expect(m.settings().caCertPath, '/ca.pem');
+    m.caPath.text = '/typed.pem';
+    expect(m.settings().caCertPath, '/ca.pem', reason: 'what is hidden is not sent');
   });
 
   testWidgets('the fields are drawn by kind and used with the keyboard', (WidgetTester tester) async {

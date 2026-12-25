@@ -233,6 +233,8 @@ class DriverFormModel extends ChangeNotifier {
         options[f.key] = v;
       }
     }
+    // Without TLS its files are not shown: those saved before stay.
+    String tlsFile(TextEditingController c, String? kept) => _tlsMode == TlsModeDto.disable ? kept ?? '' : c.text.trim();
     final keys = options.keys.toList()..sort();
     final port = fields[SettingKeys.port];
     return ConnectionSettingsDto(
@@ -245,9 +247,9 @@ class DriverFormModel extends ChangeNotifier {
           : (shows(fields[SettingKeys.username]!) ? controller(SettingKeys.username).text : ''),
       filePath: reserved(SettingKeys.filePath, s?.filePath),
       tlsMode: _tlsMode,
-      caCertPath: caPath.text.trim(),
-      clientCertPath: certPath.text.trim(),
-      clientKeyPath: keyPath.text.trim(),
+      caCertPath: tlsFile(caPath, s?.caCertPath),
+      clientCertPath: tlsFile(certPath, s?.clientCertPath),
+      clientKeyPath: tlsFile(keyPath, s?.clientKeyPath),
       readOnly: _readOnly,
       connectTimeoutSecs: _number(connectTimeout.text, _maxSeconds),
       queryTimeoutSecs: _number(queryTimeout.text, _maxSeconds),

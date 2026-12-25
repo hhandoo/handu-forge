@@ -244,6 +244,9 @@ class _ConnectionEditorDialogState extends State<ConnectionEditorDialog> {
   bool testing = false;
   bool saving = false;
 
+  /// Why the engine refused to save. Notifications are behind the dialog.
+  String? _saveError;
+
   /// A saved connection keeps its type, unless its settings cannot be read.
   bool get _typeIsFixed => widget.existing?.settings != null;
 
@@ -364,6 +367,7 @@ class _ConnectionEditorDialogState extends State<ConnectionEditorDialog> {
     if (password.text.isNotEmpty) {
       changePassword = true;
     }
+    _saveError = null;
     if (_tested != null && !_tested!.sameAs(_now)) {
       _tested = null;
       testResult = null;
@@ -449,7 +453,10 @@ class _ConnectionEditorDialogState extends State<ConnectionEditorDialog> {
       name.text = form.suggestedName;
     }
     final action = _passwordAction;
-    setState(() => saving = true);
+    setState(() {
+      saving = true;
+      _saveError = null;
+    });
     final saved = await ctl.save(
       SaveConnectionRequest(
         id: widget.existing?.id,
@@ -471,7 +478,10 @@ class _ConnectionEditorDialogState extends State<ConnectionEditorDialog> {
     if (saved != null) {
       Navigator.of(context).pop(saved);
     } else {
-      setState(() => saving = false);
+      setState(() {
+        saving = false;
+        _saveError = ctl.saveError;
+      });
     }
   }
 
@@ -529,7 +539,8 @@ class _ConnectionEditorDialogState extends State<ConnectionEditorDialog> {
             padding: EdgeInsets.only(top: HdsSpace.lg),
             child: HdsActivityBar(),
           ),
-        if (testResult != null) _TestResultView(result: testResult!),
+        if (testResult != null) _ResultView.test(testResult!),
+        if (_saveError case final String reason) _ResultView(key: const Key('editor.saveError'), ok: false, text: reason),
       ],
     ),
   );
@@ -915,14 +926,28 @@ class _ConnectionEditorDialogState extends State<ConnectionEditorDialog> {
   );
 }
 
-class _TestResultView extends StatelessWidget {
-  const _TestResultView({required this.result});
+/// The answer to a test, or why the settings could not be saved.
+class _ResultView extends StatelessWidget {
+  const _ResultView({super.key, required this.ok, required this.text});
 
-  final TestResultDto result;
+  _ResultView.test(TestResultDto result)
+    : this(
+        ok: result.ok,
+        text: result.ok
+            ? <String>[
+                'Connected in ${result.elapsedMs} ms',
+                result.serverVersion,
+                if (result.currentDatabase.isNotEmpty) 'Database: ${result.currentDatabase}',
+              ].join('\n')
+            : 'Connection failed (${result.errorKind ?? 'error'}): ${result.message ?? ''}',
+      );
+
+  final bool ok;
+  final String text;
 
   @override
   Widget build(BuildContext context) {
-    final color = result.ok ? context.hds.success : context.hds.danger;
+    final color = ok ? context.hds.success : context.hds.danger;
     return Semantics(
       container: true,
       liveRegion: true,
@@ -938,22 +963,9 @@ class _TestResultView extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Icon(result.ok ? Icons.check_circle_outline : Icons.error_outline, size: HdsSize.iconMd, color: color),
+            Icon(ok ? Icons.check_circle_outline : Icons.error_outline, size: HdsSize.iconMd, color: color),
             const SizedBox(width: HdsSpace.md),
-            Expanded(
-              child: SingleChildScrollView(
-                primary: false,
-                child: SelectableText(
-                  result.ok
-                      ? <String>[
-                          'Connected in ${result.elapsedMs} ms',
-                          result.serverVersion,
-                          if (result.currentDatabase.isNotEmpty) 'Database: ${result.currentDatabase}',
-                        ].join('\n')
-                      : 'Connection failed (${result.errorKind ?? 'error'}): ${result.message ?? ''}',
-                ),
-              ),
-            ),
+            Expanded(child: SingleChildScrollView(primary: false, child: SelectableText(text))),
           ],
         ),
       ),

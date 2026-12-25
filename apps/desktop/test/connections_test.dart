@@ -7,6 +7,7 @@ import 'package:handu_forge/src/app/app_controller.dart';
 import 'package:handu_forge/src/app/scope.dart';
 import 'package:handu_forge/src/connections/connection_dialogs.dart';
 import 'package:handu_forge/src/connections/connections_controller.dart';
+import 'package:handu_forge/src/connections/database_location_dialog.dart';
 import 'package:handu_forge/src/engine/engine.dart';
 import 'package:handu_forge/src/platform/file_dialogs.dart';
 import 'package:handu_forge/src/shell/shell.dart';
@@ -35,6 +36,27 @@ class SlowTestEngine extends FakeEngine {
     answers.add(Completer<TestResultDto>());
     return answers.last.future;
   }
+}
+
+/// Refuses to save, like the engine when the credential file is locked.
+class RefusingEngine extends FakeEngine {
+  String? refusal;
+
+  @override
+  Future<ConnectionProfileDto> saveConnection(SaveConnectionRequest r) async =>
+      refusal == null ? await super.saveConnection(r) : throw Exception(refusal);
+}
+
+/// Answers what a server contains when the test says so.
+class SlowListEngine extends FakeEngine {
+  final Map<String, Completer<List<String>>> answers = <String, Completer<List<String>>>{};
+
+  Future<List<String>> _ask(String what) => (answers[what] = Completer<List<String>>()).future;
+
+  @override
+  Future<List<String>> listDatabases(String id) => _ask(id);
+  @override
+  Future<List<String>> listSchemas(String id, String database) => _ask('$id/$database');
 }
 
 Future<AppScope> pumpConnections(WidgetTester tester, FakeEngine engine, {FileDialogs dialogs = const FileDialogs()}) async {
@@ -543,6 +565,95 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('email'), findsOneWidget);
     expect(find.text('PK'), findsOneWidget);
+  });
+
+  testWidgets('a refused save says why inside the dialog and keeps what was typed', (WidgetTester tester) async {
+    final engine = RefusingEngine()..refusal = 'the credential file is locked';
+    await pumpConnections(tester, engine);
+    await openNew(tester);
+    await tester.enterText(find.byKey(const Key('editor.host')), 'db.local');
+    await tester.tap(find.byKey(const Key('editor.save')));
+    await tester.pumpAndSettle();
+    final reason = find.descendant(
+      of: find.byKey(const Key('editor.saveError')),
+      matching: find.textContaining('credential file is locked'),
+    );
+    expect(reason, findsOneWidget);
+    expect(fieldText(tester, 'editor.host'), 'db.local');
+    engine.refusal = null;
+    await tester.tap(find.byKey(const Key('editor.save')));
+    await tester.pumpAndSettle();
+    expect(engine.profiles, hasLength(1));
+  });
+
+  testWidgets('a place in a database never mixes the answers of two choices', (WidgetTester tester) async {
+    final engine = SlowListEngine();
+    final scope = await pumpConnections(tester, engine);
+    for (final name in const <String>['One', 'Two']) {
+      await engine.saveConnection(request(name, password: 'secret'));
+    }
+    await scope.connections.load();
+    await scope.connections.connect('conn-0');
+    await scope.connections.connect('conn-1');
+    await tester.pump();
+    DatabaseLocation? chosen;
+    unawaited(
+      showDialog<DatabaseLocation>(
+        context: tester.element(find.byType(Shell)),
+        builder: (_) => DatabaseLocationDialog(
+          connections: scope.connections,
+          engine: engine,
+          title: 'Where',
+          confirm: 'Use',
+          writable: true,
+          askSchema: true,
+        ),
+      ).then((DatabaseLocation? v) => chosen = v),
+    );
+    // The bar of a running question never settles.
+    Future<void> frames() async {
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    Future<void> choose(Finder field, String text) async {
+      await tester.tap(field);
+      await frames();
+      await tester.tap(find.text(text).last);
+      await frames();
+    }
+
+    final use = find.widgetWithText(FilledButton, 'Use');
+    bool ready() => tester.widget<FilledButton>(use).onPressed != null;
+    await frames();
+    engine.answers.clear();
+    await choose(find.byKey(const ValueKey<String>('target-connection')), 'One');
+    final one = engine.answers['conn-0']!;
+    await choose(find.byKey(const ValueKey<String>('target-connection')), 'Two');
+    engine.answers['conn-1']!.complete(<String>['two_a', 'two_b']);
+    await frames();
+    engine.answers['conn-1/two_a']!.complete(<String>['only_in_a']);
+    await frames();
+    one.complete(<String>['one_a']);
+    await frames();
+    expect(find.text('one_a'), findsNothing, reason: 'a database of the other connection');
+    expect(ready(), isTrue);
+
+    // Another database: its schemas are not known yet.
+    await choose(find.text('two_a'), 'two_b');
+    expect(ready(), isFalse, reason: 'the schema shown would be of the other database');
+    expect(find.text('only_in_a'), findsNothing);
+    engine.answers['conn-1/two_b']!.completeError(Exception('no permission'));
+    await frames();
+    expect(find.textContaining('no permission'), findsOneWidget);
+    expect(ready(), isFalse, reason: 'the schema is not known');
+    await choose(find.text('two_b'), 'two_a');
+    engine.answers['conn-1/two_a']!.complete(<String>['only_in_a']);
+    await frames();
+    await tester.tap(use);
+    await frames();
+    expect((chosen!.connectionId, chosen!.database, chosen!.schema), ('conn-1', 'two_a', 'only_in_a'));
   });
 
   testWidgets('deleting a connection asks for confirmation', (WidgetTester tester) async {

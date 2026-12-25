@@ -222,7 +222,11 @@ class ConnectionsController extends ChangeNotifier {
 
   // ---- profiles and folders --------------------------------------------------
 
+  /// Why the last [save] did not work; null when it did.
+  String? saveError;
+
   Future<ConnectionProfileDto?> save(SaveConnectionRequest request) async {
+    saveError = null;
     try {
       final before = request.id == null ? null : profile(request.id!)?.settings;
       final saved = await engine.saveConnection(request);
@@ -237,7 +241,8 @@ class ConnectionsController extends ChangeNotifier {
       await load();
       return saved;
     } catch (e) {
-      app.notify('Could not save the connection: ${describeError(e)}', isError: true);
+      saveError = 'Could not save the connection: ${describeError(e)}';
+      app.notify(saveError!, isError: true);
       return null;
     }
   }
