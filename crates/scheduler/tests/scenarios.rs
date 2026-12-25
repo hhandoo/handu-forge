@@ -166,7 +166,7 @@ fn downtime_follows_the_missed_run_policy_and_explains_itself() {
     );
     let events = s.ledger().events(Some("skip"), 5).expect("reads");
     assert!(
-        events[0].detail.starts_with("8 missed occurrence(s)"),
+        events[0].detail.starts_with("8 missed occurrences between"),
         "{}",
         events[0].detail
     );

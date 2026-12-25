@@ -172,7 +172,7 @@ fn with_project<T>(f: impl FnOnce(&Project) -> Result<T>) -> Result<T> {
     let guard = st.project.lock();
     let p = guard
         .as_ref()
-        .context("open or create a project to keep a catalogue")?;
+        .context("open or create a project to keep a catalog")?;
     f(p)
 }
 
@@ -423,7 +423,7 @@ fn load_asset(key: &str) -> Result<CatalogAssetDto> {
         let entry = inv.entry(key)?;
         let ann = CatalogFiles::new(p.root()).annotation(key)?;
         if entry.is_none() && ann.is_none() {
-            bail!("the catalogue has nothing about {key}");
+            bail!("the catalog has nothing about {key}");
         }
         let drift = inv.drift(key, 50)?;
         Ok(asset_dto(key, entry, ann.as_ref(), drift))
@@ -499,7 +499,7 @@ pub fn catalog_scan_connection(
     let name = st.store.lock().get_connection(&id)?.name;
     let max = usize::try_from(max_objects.clamp(1, 10_000)).unwrap_or(10_000);
     let session = st.sessions.lock().get(&id).cloned().ok_or_else(|| {
-        anyhow!("connect to {name} first; the catalogue reads only open connections")
+        anyhow!("connect to {name} first; the catalog reads only open connections")
     })?;
     let database = match database.filter(|d| !d.is_empty()) {
         Some(d) => d,

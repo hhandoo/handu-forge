@@ -166,7 +166,7 @@ fn file_source(path: String, sheet: Option<String>) -> Result<Source> {
         return Ok(Source {
             id: String::new(),
             name: if names.len() > 1 {
-                format!("{} · {sheet}", stem(&file))
+                format!("{}, {sheet}", stem(&file))
             } else {
                 stem(&file)
             },

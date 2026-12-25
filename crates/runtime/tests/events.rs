@@ -526,7 +526,12 @@ fn arriving_files_start_runs_once_they_settle() {
             .is_some_and(|w| w <= f.clock.now() + Duration::seconds(5))
     );
     let events = f.svc.events(Some("in"), 10).expect("events");
-    assert!(events.iter().any(|e| e.kind == "watching"));
+    let watching = events.iter().find(|e| e.kind == "watching");
+    let detail = &watching.expect("noted").detail;
+    assert!(
+        detail.ends_with("1 file already there will not start runs"),
+        "{detail}"
+    );
 
     // A new file runs once it has not changed for 10 seconds.
     std::fs::write(dir.join("new.csv"), b"a\n1\n").expect("write");

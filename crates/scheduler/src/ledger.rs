@@ -474,7 +474,10 @@ impl Ledger {
             params![
                 id,
                 at,
-                format!("the trigger was removed; {cancelled} queued run(s) cancelled")
+                format!(
+                    "the trigger was removed; {cancelled} queued run{} cancelled",
+                    if cancelled == 1 { "" } else { "s" }
+                )
             ],
         )?;
         tx.commit()?;
@@ -737,8 +740,9 @@ impl Ledger {
                     trigger_id,
                     detected,
                     format!(
-                        "{} missed occurrence(s) between {} and {} skipped by the missed-run policy",
+                        "{} missed occurrence{} between {} and {} skipped by the missed-run policy",
                         plan.skipped_total,
+                        if plan.skipped_total == 1 { "" } else { "s" },
                         fmt_time(first),
                         fmt_time(last)
                     )

@@ -1521,8 +1521,9 @@ impl JobService {
             return Ok(());
         }
         let detail = format!(
-            "watching {folder} for {pattern}; {} file(s) already there will not start runs",
-            events.len()
+            "watching {folder} for {pattern}; {} file{} already there will not start runs",
+            events.len(),
+            if events.len() == 1 { "" } else { "s" }
         );
         let summary = baseline.then_some(("watching", detail.as_str()));
         if self

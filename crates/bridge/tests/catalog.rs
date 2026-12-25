@@ -98,7 +98,11 @@ fn the_catalogue_lists_annotates_and_follows_a_project() {
 
     // Without a project there is no catalogue.
     let e = failure(cat::catalog_refresh());
-    assert!(e.to_string().contains("open or create a project"), "{e}");
+    assert!(
+        e.to_string()
+            .contains("open or create a project to keep a catalog"),
+        "{e}"
+    );
 
     projects::create_project(dir.path().display().to_string(), "Gov".into()).expect("project");
     let csv = dir.path().join("customers.csv");
@@ -228,7 +232,7 @@ fn the_catalogue_lists_annotates_and_follows_a_project() {
     let orders = "connection:Shop/main//orders".to_string();
     let a = cat::catalog_asset(orders.clone()).expect("asset");
     assert_eq!(a.kind.as_deref(), Some("db_table"));
-    assert_eq!(a.location, "Shop · main");
+    assert_eq!(a.location, "Shop, main");
     let mut f = no_filter();
     f.kinds = vec!["db_view".into()];
     assert_eq!(

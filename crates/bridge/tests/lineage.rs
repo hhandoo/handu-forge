@@ -106,7 +106,7 @@ fn lineage_follows_loads_views_and_what_people_declare() {
     let g = lin::lineage_graph(big.clone(), 1, 1, false).expect("graph");
     let decl = edge(&g, &big, &report);
     assert_eq!(decl.evidence, "declared");
-    assert_eq!(decl.via[0].text, "declared in the catalogue");
+    assert_eq!(decl.via[0].text, "declared in the catalog");
     let rep = g.nodes.iter().find(|n| n.key == report).expect("report");
     assert!(!rep.catalogued);
     let mut note = cat::catalog_asset(big.clone()).expect("asset").annotation;
@@ -125,7 +125,7 @@ fn lineage_follows_loads_views_and_what_people_declare() {
         vec!["oops".into()],
         vec![],
     ));
-    assert!(e.to_string().contains("not a catalogue key"), "{e}");
+    assert!(e.to_string().contains("not a catalog key"), "{e}");
     let e = failure(lin::lineage_declare(big.clone(), vec![big.clone()], vec![]));
     assert!(e.to_string().contains("itself"), "{e}");
     let e = failure(lin::lineage_graph("pipeline:none".into(), 1, 1, false));

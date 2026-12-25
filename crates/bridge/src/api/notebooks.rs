@@ -1618,7 +1618,10 @@ pub fn notebook_run_sql(
                 text.push_str(&format!("\n(first {SQL_CELL_ROWS} rows kept)"));
             }
             if columns.is_empty() {
-                text = format!("{} statement(s) run", q.statements_executed);
+                text = match q.statements_executed {
+                    1 => "1 statement run".to_string(),
+                    n => format!("{n} statements run"),
+                };
             }
             vec![json!({
                 "output_type": "execute_result",

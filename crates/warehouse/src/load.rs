@@ -787,7 +787,8 @@ fn check_unique_keys(c: &Connection, keys: &[String]) -> WarehouseResult<()> {
     )?;
     if nulls > 0 {
         return Err(WarehouseError::Invalid(format!(
-            "{nulls} source row(s) have an empty key ({}); keys must not be NULL",
+            "{nulls} source {} an empty key ({}); keys must not be NULL",
+            if nulls == 1 { "row has" } else { "rows have" },
             keys.join(", ")
         )));
     }
@@ -801,7 +802,12 @@ fn check_unique_keys(c: &Connection, keys: &[String]) -> WarehouseResult<()> {
     )?;
     if dups > 0 {
         return Err(WarehouseError::Invalid(format!(
-            "{dups} key value(s) appear more than once in the source ({}); each key must identify one row",
+            "{dups} key {} more than once in the source ({}); each key must identify one row",
+            if dups == 1 {
+                "value appears"
+            } else {
+                "values appear"
+            },
             keys.join(", ")
         )));
     }
