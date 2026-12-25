@@ -85,6 +85,11 @@ fn sqlite_round_trip() {
         "{:?}",
         first.unresolved_foreign_keys
     );
+    // An engine without schemas has none to keep, whatever the caller names.
+    let named = reverse_engineer(conn.as_mut(), "main", Some("main"), None, "shop", "Shop")
+        .expect("reverse with a schema");
+    assert_eq!(named.model.entities.len(), 5);
+    assert!(named.model.entities.iter().all(|e| e.schema.is_none()));
     let mut model = first.model;
     assert_eq!(model.entities.len(), 5);
     let l = links(&model);

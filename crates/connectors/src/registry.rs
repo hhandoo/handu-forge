@@ -459,17 +459,31 @@ fn one_of(names: &[&str]) -> String {
 }
 
 impl ConnectionConfig {
-    /// The value of an option: what the settings hold, or else the default
-    /// of the engine's field. Empty for an option the engine does not have.
+    /// The value of an option, as [`Self::validate`] checks it: what the
+    /// settings hold, without spaces around it, or else the default of the
+    /// engine's field. An empty choice, number or yes-or-no counts as not
+    /// set; an empty text or file is one the person cleared. Empty for an
+    /// option the engine does not have.
     pub fn option(&self, key: &str) -> &str {
-        if let Some(value) = self.options.get(key) {
-            return value;
-        }
-        self.driver
+        let stored = self.options.get(key).map(|v| v.trim());
+        let field = self
+            .driver
             .fields
             .iter()
-            .find(|f| matches!(f.key, FieldKey::Option(k) if k == key))
-            .map_or("", |f| f.default)
+            .find(|f| matches!(f.key, FieldKey::Option(k) if k == key));
+        match (stored, field) {
+            (Some(""), Some(f))
+                if matches!(
+                    f.kind,
+                    FieldKind::Choice(_) | FieldKind::Number { .. } | FieldKind::Bool
+                ) =>
+            {
+                f.default
+            }
+            (Some(value), _) => value,
+            (None, Some(f)) => f.default,
+            (None, None) => "",
+        }
     }
 
     /// The value of one form field.
@@ -481,7 +495,7 @@ impl ConnectionConfig {
             FieldKey::Database => Cow::Borrowed(self.database.trim()),
             FieldKey::Username => Cow::Borrowed(self.username.trim()),
             FieldKey::FilePath => Cow::Borrowed(self.file_path.trim()),
-            FieldKey::Option(key) => Cow::Borrowed(self.option(key).trim()),
+            FieldKey::Option(key) => Cow::Borrowed(self.option(key)),
         }
     }
 
@@ -986,6 +1000,18 @@ mod tests {
         assert_eq!(form().option("region"), "a", "the default");
         assert_eq!(set(&[("region", "b")]).option("region"), "b");
         assert_eq!(form().option("nothing"), "");
+
+        // An adapter gets the value that was checked: spaces around it do
+        // not count, and an empty choice, number or yes-or-no is not set.
+        for (stored, used) in [(" b ", "b"), ("", "a"), ("  ", "a")] {
+            let c = set(&[("region", stored), ("zone", "z")]);
+            c.validate().expect(stored);
+            assert_eq!(c.option("region"), used, "{stored:?}");
+        }
+        assert_eq!(
+            set(&[("key_file", " /k.pem ")]).option("key_file"),
+            "/k.pem"
+        );
 
         let e = refusal(&set(&[("password", "x")]));
         assert!(e.contains("no setting named `password`"), "{e}");
