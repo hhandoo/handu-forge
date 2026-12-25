@@ -4,10 +4,22 @@ import 'package:material_ui/material_ui.dart';
 import '../app/app_controller.dart';
 import '../app/scope.dart';
 import '../engine/engine.dart';
+import '../platform/file_dialogs.dart';
 import 'connections_controller.dart';
+import 'driver_catalog.dart';
+import 'driver_form.dart';
+import 'driver_picker.dart';
 
-/// Preset colours for connection colour coding (hex, ARGB).
-const List<String> connectionColors = <String>['#E5484D', '#F76B15', '#FFC53D', '#46A758', '#0090FF', '#8E4EC6', '#6E6E6E'];
+/// Preset colours for connection colour coding: `#RRGGBB` and its name.
+const List<(String, String)> connectionColors = <(String, String)>[
+  ('#E5484D', 'Red'),
+  ('#F76B15', 'Orange'),
+  ('#FFC53D', 'Yellow'),
+  ('#46A758', 'Green'),
+  ('#0090FF', 'Blue'),
+  ('#8E4EC6', 'Purple'),
+  ('#6E6E6E', 'Gray'),
+];
 
 Color? parseConnectionColor(String? hex) {
   if (hex == null || !hex.startsWith('#') || hex.length != 7) {
@@ -77,38 +89,47 @@ class _TextPromptDialogState extends State<_TextPromptDialog> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: Text(widget.title),
-      content: SizedBox(
-        width: 360,
-        child: TextField(
-          controller: _ctl,
-          autofocus: true,
-          obscureText: widget.obscure,
-          decoration: InputDecoration(labelText: widget.label),
-          onSubmitted: (String v) => Navigator.of(context).pop(v),
-        ),
+  Widget build(BuildContext context) => HdsDialog(
+    title: widget.title,
+    width: HdsSize.dialogSm,
+    actions: <Widget>[
+      OutlinedButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
+      FilledButton(onPressed: () => Navigator.of(context).pop(_ctl.text), child: Text(widget.confirm)),
+    ],
+    content: HdsField(
+      label: widget.label,
+      child: TextField(
+        controller: _ctl,
+        autofocus: true,
+        obscureText: widget.obscure,
+        onSubmitted: (String v) => Navigator.of(context).pop(v),
       ),
-      actions: <Widget>[
-        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
-        FilledButton(onPressed: () => Navigator.of(context).pop(_ctl.text), child: Text(widget.confirm)),
-      ],
-    );
-  }
+    ),
+  );
 }
 
-/// Destructive-action confirmation.
-Future<bool> confirmAction(BuildContext context, {required String title, required String message, String confirm = 'Delete'}) async {
+/// Asks before an action that cannot simply be undone. [destructive] draws
+/// the button in the colour for deleting; the default "Delete" always has it.
+Future<bool> confirmAction(
+  BuildContext context, {
+  required String title,
+  required String message,
+  String confirm = 'Delete',
+  bool? destructive,
+}) async {
   final ok = await showDialog<bool>(
     context: context,
-    builder: (BuildContext context) => AlertDialog(
-      title: Text(title),
-      content: SizedBox(width: 420, child: Text(message)),
+    builder: (BuildContext context) => HdsDialog(
+      title: title,
       actions: <Widget>[
-        TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),
-        FilledButton(onPressed: () => Navigator.of(context).pop(true), child: Text(confirm)),
+        OutlinedButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),
+        FilledButton(
+          style: destructive ?? confirm == 'Delete' ? HdsButtons.destructive(context) : null,
+          onPressed: () => Navigator.of(context).pop(true),
+          child: Text(confirm),
+        ),
       ],
+      content: Text(message),
     ),
   );
   return ok ?? false;
@@ -156,7 +177,9 @@ Future<bool> connectFlow(BuildContext context, ConnectionsController ctl, String
   return result.status == ConnectStatus.connected;
 }
 
-/// Create or edit a connection profile.
+/// Create or edit a connection profile. A new one starts with the choice of
+/// the database type; a saved one keeps its type, because its password
+/// belongs to that server.
 class ConnectionEditorDialog extends StatefulWidget {
   const ConnectionEditorDialog({super.key, required this.controller, this.existing, this.folderId});
 
@@ -178,516 +201,718 @@ class ConnectionEditorDialog extends StatefulWidget {
   State<ConnectionEditorDialog> createState() => _ConnectionEditorDialogState();
 }
 
+/// What a connection test ran with. Its result says nothing about others.
+class _Tested {
+  const _Tested(this.settings, this.password, this.savedPassword);
+
+  final ConnectionSettingsDto settings;
+  final String password;
+  final bool savedPassword;
+
+  bool sameAs(_Tested o) => sameSettings(settings, o.settings) && password == o.password && savedPassword == o.savedPassword;
+}
+
 class _ConnectionEditorDialogState extends State<ConnectionEditorDialog> {
   late final ConnectionsController ctl = widget.controller;
-  late String driverToken;
+  final GlobalKey _formKey = GlobalKey();
   final name = TextEditingController();
-  final host = TextEditingController();
-  final port = TextEditingController();
-  final database = TextEditingController();
-  final username = TextEditingController();
   final password = TextEditingController();
-  final filePath = TextEditingController();
-  final caPath = TextEditingController();
-  final certPath = TextEditingController();
-  final keyPath = TextEditingController();
-  final connectTimeout = TextEditingController(text: '15');
-  final queryTimeout = TextEditingController(text: '0');
   final tags = TextEditingController();
   final description = TextEditingController();
-  TlsModeDto tlsMode = TlsModeDto.verifyFull;
-  bool readOnly = false;
+
+  /// Null until a type was chosen.
+  DriverFormModel? _form;
+
+  /// The first step: choosing the type, now [_picked].
+  bool _choosing = false;
+  String? _picked;
   bool favorite = false;
   String? color;
   String? folderId;
   bool savePassword = false;
+
+  /// The password is typed, not the saved one.
   bool changePassword = false;
   late String passwordStore;
+  bool _showAdvanced = false;
+
+  /// Password errors are shown once the user has tried to test or save.
+  bool _triedTest = false;
+  bool _triedSave = false;
+  _Tested? _tested;
   TestResultDto? testResult;
   bool testing = false;
   bool saving = false;
 
-  DriverInfoDto? get driverInfo => ctl.driver(driverToken);
+  /// A saved connection keeps its type, unless its settings cannot be read.
+  bool get _typeIsFixed => widget.existing?.settings != null;
 
   @override
   void initState() {
     super.initState();
     passwordStore = ctl.credentials?.recommendedStore ?? 'os';
+    folderId = widget.existing?.folderId ?? widget.folderId;
     final e = widget.existing;
-    final s = e?.settings;
-    driverToken = s?.driver ?? (ctl.drivers.isNotEmpty ? ctl.drivers.first.token : 'postgres');
-    folderId = e?.folderId ?? widget.folderId;
     if (e != null) {
       name.text = e.name;
       favorite = e.favorite;
       color = e.color;
       tags.text = e.tags.join(', ');
       description.text = e.description;
-      savePassword = e.passwordStorage != 'none';
+      savePassword = _hasSavedPassword;
       if (savePassword) {
         passwordStore = e.passwordStorage;
       }
     }
-    if (s != null) {
-      host.text = s.host;
-      port.text = '${s.port}';
-      database.text = s.database;
-      username.text = s.username;
-      filePath.text = s.filePath;
-      tlsMode = s.tlsMode;
-      caPath.text = s.caCertPath;
-      certPath.text = s.clientCertPath;
-      keyPath.text = s.clientKeyPath;
-      readOnly = s.readOnly;
-      connectTimeout.text = '${s.connectTimeoutSecs}';
-      queryTimeout.text = '${s.queryTimeoutSecs}';
+    final s = e?.settings;
+    final d = s == null ? null : ctl.driver(s.driver);
+    if (d == null) {
+      _choosing = true;
+      _picked = ctl.drivers.firstOrNull?.token;
     } else {
-      _applyDriverDefaults();
+      _form = DriverFormModel(d, existing: s)..addListener(_changed);
     }
-    host.addListener(_hostChanged);
-  }
-
-  /// The unverified-server warning depends on the host.
-  void _hostChanged() {
-    if (mounted) {
-      setState(() {});
-    }
+    password.addListener(_changed);
   }
 
   @override
   void dispose() {
-    host.removeListener(_hostChanged);
-    for (final c in _fields) {
+    _form?.dispose();
+    for (final c in <TextEditingController>[name, password, tags, description]) {
       c.dispose();
     }
     super.dispose();
   }
 
-  List<TextEditingController> get _fields => <TextEditingController>[
-    name,
-    host,
-    port,
-    database,
-    username,
-    password,
-    filePath,
-    caPath,
-    certPath,
-    keyPath,
-    connectTimeout,
-    queryTimeout,
-    tags,
-    description,
-  ];
+  // ---- the type ---------------------------------------------------------------
 
-  void _applyDriverDefaults() {
-    final d = driverInfo;
+  void _continue() {
+    final d = ctl.driver(_picked ?? '');
     if (d == null) {
       return;
     }
-    port.text = d.fileBased ? '0' : '${d.defaultPort}';
-    if (!d.fileBased && host.text.isEmpty) {
-      host.text = 'localhost';
+    final old = _form;
+    if (old?.driver.token != d.token) {
+      password.clear();
+      _form = DriverFormModel(d, previous: old)..addListener(_changed);
+      _triedTest = false;
+      _triedSave = false;
+      if (old != null) {
+        old.removeListener(_changed);
+        // Its fields are still on the screen until the next frame.
+        WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+      }
     }
-    if (!d.capabilities.tls) {
-      tlsMode = TlsModeDto.disable;
-    } else if (tlsMode == TlsModeDto.disable || (tlsMode == TlsModeDto.prefer && !d.capabilities.tlsPrefer)) {
-      // A server connection starts by checking the server's certificate;
-      // weaker modes are a choice the user makes, never a default.
-      tlsMode = TlsModeDto.verifyFull;
-    }
+    _choosing = false;
+    _changed();
   }
 
-  /// What the profile already holds for the same database.
-  ConnectionSettingsDto? get _kept {
-    final s = widget.existing?.settings;
-    return s?.driver == driverToken ? s : null;
-  }
+  void _chooseType() => setState(() {
+    _picked = _form?.driver.token;
+    _choosing = true;
+  });
 
-  ConnectionSettingsDto _settings() => ConnectionSettingsDto(
-    driver: driverToken,
-    host: host.text.trim(),
-    port: int.tryParse(port.text.trim()) ?? 0,
-    database: database.text.trim(),
-    username: username.text,
-    filePath: filePath.text.trim(),
-    tlsMode: tlsMode,
-    caCertPath: caPath.text.trim(),
-    clientCertPath: certPath.text.trim(),
-    clientKeyPath: keyPath.text.trim(),
-    readOnly: readOnly,
-    connectTimeoutSecs: int.tryParse(connectTimeout.text.trim()) ?? 15,
-    queryTimeoutSecs: int.tryParse(queryTimeout.text.trim()) ?? 0,
-    auth: _kept?.auth ?? '',
-    options: _kept?.options ?? const <OptionDto>[],
-  );
+  // ---- the password -----------------------------------------------------------
 
-  bool get _hasSavedPassword => widget.existing != null && widget.existing!.passwordStorage != 'none';
+  bool get _hasSavedPassword => (widget.existing?.passwordStorage ?? 'none') != 'none';
 
-  /// Whether the settings still send the password to the server, port and
-  /// TLS settings it was saved for. The engine refuses to test the saved
-  /// password otherwise, so a changed host must have the password typed.
+  /// Whether the settings still send the password to the place it was saved
+  /// for. That is the engine's rule, and it refuses both to test and to keep
+  /// the saved password otherwise.
   bool get _sameEndpoint {
     final s = widget.existing?.settings;
-    if (s == null) {
-      return false;
-    }
-    return s.driver == driverToken &&
-        s.host.trim().toLowerCase() == host.text.trim().toLowerCase() &&
-        '${s.port}' == port.text.trim() &&
-        s.tlsMode == tlsMode &&
-        s.caCertPath == caPath.text.trim() &&
-        s.clientCertPath == certPath.text.trim() &&
-        s.clientKeyPath == keyPath.text.trim();
+    return s != null && ctl.engine.sameCredentialEndpoint(s, _form!.settings());
   }
 
-  /// The server's identity is not checked and the host is not this computer.
-  bool get _unverifiedServer {
-    if (tlsMode == TlsModeDto.verifyFull || (driverInfo?.fileBased ?? true)) {
-      return false;
+  bool get _usesSavedPassword => _hasSavedPassword && !changePassword && _sameEndpoint;
+
+  /// The saved password stays as it is, in the vault it is in.
+  bool get _keepsPassword => _usesSavedPassword && widget.existing!.passwordStorage == passwordStore;
+
+  PasswordAction get _passwordAction {
+    if (!savePassword || _form!.authMethod?.secretLabel == null) {
+      return _hasSavedPassword ? PasswordAction.clear : PasswordAction.keep;
     }
-    final h = host.text.trim().toLowerCase();
-    return !(h == 'localhost' || h == '::1' || h == '[::1]' || h.startsWith('127.'));
+    return _keepsPassword ? PasswordAction.keep : PasswordAction.save;
+  }
+
+  /// "password", "access token", as the sign-in method calls it.
+  String get _secretName {
+    final label = _form!.authMethod?.secretLabel ?? 'Password';
+    // Not "aPI key".
+    final word = label.length > 1 && label[1] == label[1].toUpperCase();
+    return word ? label : '${label[0].toLowerCase()}${label.substring(1)}';
+  }
+
+  String? get _passwordError {
+    final method = _form!.authMethod;
+    if (method?.secretLabel == null || password.text.isNotEmpty) {
+      return null;
+    }
+    if (_triedSave && _passwordAction == PasswordAction.save) {
+      final again = _hasSavedPassword && !changePassword ? ' again' : '';
+      return 'Type the $_secretName$again, or clear "Save $_secretName".';
+    }
+    return _triedTest && method!.secretRequired && !_usesSavedPassword ? '${method.secretLabel} is required.' : null;
+  }
+
+  // ---- testing and saving -------------------------------------------------------
+
+  /// Something was typed or chosen: a result for other settings goes, also
+  /// one that is still to come.
+  void _changed() {
+    if (password.text.isNotEmpty) {
+      changePassword = true;
+    }
+    if (_tested != null && !_tested!.sameAs(_now)) {
+      _tested = null;
+      testResult = null;
+      testing = false;
+    }
+    setState(() {});
+  }
+
+  _Tested get _now => _Tested(_form!.settings(), password.text, _usesSavedPassword);
+
+  /// Whether the form can be used; otherwise the first error is shown.
+  bool _check() {
+    final ok = _form!.check() && _passwordError == null;
+    if (!ok) {
+      final advanced = _form!.visible(FieldGroupDto.advanced);
+      _showAdvanced = _showAdvanced || advanced.any((DriverFieldDto f) => _form!.errors.containsKey(f.key));
+      WidgetsBinding.instance.addPostFrameCallback((_) => _revealError());
+    }
+    setState(() {});
+    return ok;
+  }
+
+  void _revealError() {
+    Element? first;
+    void visit(Element e) {
+      if (first == null) {
+        final w = e.widget;
+        w is HdsField && w.error != null ? first = e : e.visitChildren(visit);
+      }
+    }
+
+    if (mounted) {
+      _formKey.currentContext?.visitChildElements(visit);
+      if (first != null) {
+        Scrollable.ensureVisible(first!, alignment: 0.2);
+      }
+    }
   }
 
   Future<void> _test() async {
+    _triedTest = true;
+    if (!_check()) {
+      return;
+    }
+    final run = _now;
     setState(() {
+      _tested = run;
       testing = true;
       testResult = null;
     });
-    final typed = password.text.isNotEmpty || !_hasSavedPassword || changePassword || !_sameEndpoint;
+    TestResultDto result;
     try {
-      final r = await ctl.test(_settings(), password: typed ? password.text : null, profileId: typed ? null : widget.existing?.id);
-      if (mounted) {
-        setState(() => testResult = r);
-      }
+      result = await ctl.test(
+        run.settings,
+        password: run.savedPassword ? null : run.password,
+        profileId: run.savedPassword ? widget.existing!.id : null,
+      );
     } catch (e) {
-      if (mounted) {
-        setState(
-          () => testResult = TestResultDto(
-            ok: false,
-            serverVersion: '',
-            currentDatabase: '',
-            elapsedMs: 0,
-            errorKind: 'config',
-            message: describeError(e),
-          ),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() => testing = false);
-      }
+      result = TestResultDto(
+        ok: false,
+        serverVersion: '',
+        currentDatabase: '',
+        elapsedMs: 0,
+        errorKind: 'config',
+        message: describeError(e),
+      );
     }
-  }
-
-  PasswordAction get _passwordAction {
-    if (driverInfo?.fileBased ?? false) {
-      return _hasSavedPassword ? PasswordAction.clear : PasswordAction.keep;
+    if (mounted && identical(run, _tested)) {
+      setState(() {
+        testing = false;
+        testResult = result;
+      });
     }
-    if (!savePassword) {
-      return _hasSavedPassword ? PasswordAction.clear : PasswordAction.keep;
-    }
-    if (_hasSavedPassword && !changePassword && widget.existing!.passwordStorage == passwordStore) {
-      return PasswordAction.keep;
-    }
-    return PasswordAction.save;
   }
 
   Future<void> _save() async {
-    if (name.text.trim().isEmpty) {
-      name.text = driverInfo?.fileBased ?? false
-          ? filePath.text.split(RegExp(r'[\\/]')).last
-          : '${host.text.trim()}/${database.text.trim()}';
+    _triedSave = true;
+    if (!_check()) {
+      return;
     }
+    final form = _form!;
+    if (name.text.trim().isEmpty) {
+      name.text = form.suggestedName;
+    }
+    final action = _passwordAction;
     setState(() => saving = true);
     final saved = await ctl.save(
       SaveConnectionRequest(
         id: widget.existing?.id,
         name: name.text.trim(),
         folderId: folderId,
-        settings: _settings(),
+        settings: form.settings(),
         color: color,
         favorite: favorite,
         tags: tags.text.split(',').map((String t) => t.trim()).where((String t) => t.isNotEmpty).toList(),
         description: description.text,
-        passwordAction: _passwordAction,
-        password: _passwordAction == PasswordAction.save ? password.text : null,
+        passwordAction: action,
+        password: action == PasswordAction.save ? password.text : null,
         passwordStore: passwordStore,
       ),
     );
     if (!mounted) {
       return;
     }
-    setState(() => saving = false);
     if (saved != null) {
       Navigator.of(context).pop(saved);
+    } else {
+      setState(() => saving = false);
     }
   }
 
-  Future<void> _browse(TextEditingController target, String label, List<String> ext) async {
-    final p = await AppScope.of(context).dialogs.openLocation(label: label, extensions: ext);
-    if (p != null && mounted) {
-      setState(() => target.text = p);
-    }
+  // ---- the view -------------------------------------------------------------------
+
+  String get _title => widget.existing == null ? 'New connection' : 'Edit connection';
+
+  @override
+  Widget build(BuildContext context) {
+    final form = _form;
+    return _choosing || form == null ? _typeStep(context) : _formStep(context, form);
   }
 
-  Widget _field(TextEditingController c, String label, {bool obscure = false, Widget? suffix, String? hint, Key? key}) => Padding(
-    padding: const EdgeInsets.only(bottom: HdsSpace.sm),
-    child: TextField(
-      key: key,
-      controller: c,
-      obscureText: obscure,
-      decoration: InputDecoration(labelText: label, hintText: hint, isDense: true, suffixIcon: suffix),
+  Widget _typeStep(BuildContext context) => HdsDialog(
+    title: _title,
+    width: 760,
+    scrollable: false,
+    actions: <Widget>[
+      OutlinedButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
+      FilledButton(key: const Key('editor.continue'), onPressed: _picked == null ? null : _continue, child: const Text('Continue')),
+    ],
+    content: SizedBox(
+      height: 420,
+      child: DriverPicker(
+        drivers: ctl.drivers,
+        selected: _picked,
+        onSelected: (String? token) => setState(() => _picked = token),
+        onConfirm: _continue,
+      ),
+    ),
+  );
+
+  Widget _formStep(BuildContext context, DriverFormModel form) => HdsDialog(
+    title: _title,
+    width: HdsSize.dialogLg,
+    scrollable: false,
+    closable: !saving,
+    leadingActions: <Widget>[
+      OutlinedButton(key: const Key('editor.test'), onPressed: testing || saving ? null : _test, child: const Text('Test connection')),
+    ],
+    actions: <Widget>[
+      OutlinedButton(onPressed: saving ? null : () => Navigator.of(context).pop(), child: const Text('Cancel')),
+      FilledButton(key: const Key('editor.save'), onPressed: saving ? null : _save, child: const Text('Save')),
+    ],
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Flexible(
+          child: SingleChildScrollView(key: _formKey, primary: false, child: _fields(context, form)),
+        ),
+        // Outside the scrolled part, so the answer is seen from any field.
+        if (testing)
+          const Padding(
+            padding: EdgeInsets.only(top: HdsSpace.lg),
+            child: HdsActivityBar(),
+          ),
+        if (testResult != null) _TestResultView(result: testResult!),
+      ],
     ),
   );
 
   Widget _section(String title) => Padding(
-    padding: const EdgeInsets.only(top: HdsSpace.md, bottom: HdsSpace.sm),
-    child: Text(title, style: context.text.titleSmall),
+    padding: const EdgeInsets.only(top: HdsSpace.md, bottom: HdsSpace.lg),
+    child: Semantics(header: true, child: Text(title, style: context.text.titleSmall)),
   );
 
-  @override
-  Widget build(BuildContext context) {
-    final d = driverInfo;
-    final fileBased = d?.fileBased ?? false;
-    final caps = d?.capabilities;
-    final cred = ctl.credentials;
-    final fileVaultReady = cred?.fileVaultUnlocked ?? false;
-    return AlertDialog(
-      title: Text(widget.existing == null ? 'New Connection' : 'Edit Connection'),
-      content: SizedBox(
-        width: 560,
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              DropdownButtonFormField<String>(
-                key: const Key('editor.driver'),
-                isExpanded: true,
-                initialValue: driverToken,
-                decoration: const InputDecoration(labelText: 'Database type', isDense: true),
-                items: <DropdownMenuItem<String>>[
-                  for (final x in ctl.drivers) DropdownMenuItem<String>(value: x.token, child: Text(x.label)),
-                ],
-                onChanged: (String? v) => setState(() {
-                  driverToken = v ?? driverToken;
-                  _applyDriverDefaults();
-                  testResult = null;
-                }),
-              ),
-              const SizedBox(height: HdsSpace.sm),
-              _field(name, 'Connection name', key: const Key('editor.name')),
-              _section(fileBased ? 'Database file' : 'Server'),
-              if (fileBased)
-                _field(
-                  filePath,
-                  'File path',
-                  key: const Key('editor.file'),
-                  suffix: IconButton(
-                    tooltip: 'Browse',
-                    icon: const Icon(Icons.folder_open, size: 18),
-                    onPressed: () => _browse(filePath, 'Database files', const <String>[]),
-                  ),
-                )
-              else ...<Widget>[
-                Row(
-                  children: <Widget>[
-                    Expanded(flex: 3, child: _field(host, 'Host', key: const Key('editor.host'))),
-                    const SizedBox(width: HdsSpace.sm),
-                    Expanded(child: _field(port, 'Port', key: const Key('editor.port'))),
-                  ],
+  Widget _gap(Widget child) => Padding(
+    padding: const EdgeInsets.only(bottom: HdsSpace.lg),
+    child: child,
+  );
+
+  Widget _fields(BuildContext context, DriverFormModel form) {
+    final d = form.driver;
+    final dialogs = AppScope.of(context).dialogs;
+    final signIn = form.visible(FieldGroupDto.signIn);
+    final advanced = form.visible(FieldGroupDto.advanced);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _typeHeader(context, d),
+        const SizedBox(height: HdsSpace.lg),
+        _gap(
+          HdsField(
+            label: 'Connection name',
+            child: TextField(
+              key: const Key('editor.name'),
+              controller: name,
+              autofocus: true,
+              decoration: InputDecoration(hintText: form.suggestedName),
+            ),
+          ),
+        ),
+        _section(d.fileBased ? 'Database file' : 'Server'),
+        DriverFieldsView(model: form, group: FieldGroupDto.server, dialogs: dialogs),
+        if (signIn.isNotEmpty || d.authMethods.isNotEmpty) ...<Widget>[
+          _section('Sign in'),
+          if (d.authMethods.length > 1) _gap(_authMethod(form)),
+          DriverFieldsView(model: form, group: FieldGroupDto.signIn, dialogs: dialogs),
+          if (form.authMethod?.secretLabel case final String label) ..._password(context, label),
+        ],
+        if (d.tlsModes.isNotEmpty) ..._tls(context, form, dialogs),
+        if (advanced.isNotEmpty) ...<Widget>[
+          _advancedHeader(context),
+          if (_showAdvanced) DriverFieldsView(model: form, group: FieldGroupDto.advanced, dialogs: dialogs),
+        ],
+        ..._options(form),
+        ..._organization(context),
+      ],
+    );
+  }
+
+  Widget _typeHeader(BuildContext context, DriverInfoDto d) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: <Widget>[
+      Row(
+        children: <Widget>[
+          Icon(driverIcon(d), size: HdsSize.iconLg, color: context.hds.textMuted),
+          const SizedBox(width: HdsSpace.md),
+          Expanded(
+            child: Row(
+              children: <Widget>[
+                Flexible(
+                  child: Text(d.label, key: const Key('editor.type'), overflow: TextOverflow.ellipsis, style: context.text.titleSmall),
                 ),
-                _field(database, 'Database', key: const Key('editor.database')),
-                _field(username, 'User', key: const Key('editor.user')),
-                if (_hasSavedPassword && !changePassword)
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          'Password saved in ${widget.existing!.passwordStorage == 'os' ? cred?.osVaultName ?? 'the OS vault' : 'the encrypted credential file'}.',
-                        ),
-                      ),
-                      TextButton(onPressed: () => setState(() => changePassword = true), child: const Text('Change')),
-                    ],
-                  )
-                else
-                  _field(password, 'Password', obscure: true, key: const Key('editor.password')),
-                CheckboxListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  value: savePassword,
-                  onChanged: (bool? v) => setState(() => savePassword = v ?? false),
-                  title: const Text('Save password'),
-                  subtitle: const Text('Stored in a credential vault, never in plain text. Otherwise you are asked on connect.'),
-                ),
-                if (savePassword)
-                  SegmentedButton<String>(
-                    segments: <ButtonSegment<String>>[
-                      ButtonSegment<String>(
-                        value: 'os',
-                        enabled: cred?.osVaultAvailable ?? false,
-                        label: Text(cred?.osVaultName ?? 'OS vault'),
-                      ),
-                      const ButtonSegment<String>(value: 'file', label: Text('Encrypted file')),
-                    ],
-                    selected: <String>{passwordStore},
-                    onSelectionChanged: (Set<String> v) => setState(() => passwordStore = v.first),
-                  ),
-                if (savePassword && passwordStore == 'file' && !fileVaultReady)
-                  Padding(
-                    padding: const EdgeInsets.only(top: HdsSpace.sm),
-                    child: Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: Text(
-                            (cred?.fileVaultExists ?? false)
-                                ? 'The credential file is locked.'
-                                : 'No encrypted credential file exists yet.',
-                            style: TextStyle(color: context.hds.warning),
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: () async {
-                            await credentialFileFlow(context, ctl);
-                            if (mounted) {
-                              setState(() {});
-                            }
-                          },
-                          child: Text((cred?.fileVaultExists ?? false) ? 'Unlock…' : 'Create…'),
-                        ),
-                      ],
-                    ),
-                  ),
-                if (caps?.tls ?? false) ...<Widget>[
-                  _section('SSL / TLS'),
-                  DropdownButtonFormField<TlsModeDto>(
-                    isExpanded: true,
-                    initialValue: tlsMode,
-                    decoration: const InputDecoration(labelText: 'Mode', isDense: true),
-                    items: <DropdownMenuItem<TlsModeDto>>[
-                      const DropdownMenuItem<TlsModeDto>(value: TlsModeDto.disable, child: Text('Disable')),
-                      if (caps!.tlsPrefer)
-                        const DropdownMenuItem<TlsModeDto>(value: TlsModeDto.prefer, child: Text('Prefer (use when offered)')),
-                      const DropdownMenuItem<TlsModeDto>(value: TlsModeDto.require, child: Text('Require (encrypt, no verification)')),
-                      const DropdownMenuItem<TlsModeDto>(
-                        value: TlsModeDto.verifyFull,
-                        child: Text('Verify full (certificate and host name)'),
-                      ),
-                    ],
-                    onChanged: (TlsModeDto? v) => setState(() => tlsMode = v ?? tlsMode),
-                  ),
-                  if (_unverifiedServer)
-                    Padding(
-                      key: const Key('editor.tlsWarning'),
-                      padding: const EdgeInsets.only(top: HdsSpace.xs),
-                      child: Text(
-                        tlsMode == TlsModeDto.disable
-                            ? 'The password and data travel unencrypted, and the server\'s identity is not checked.'
-                            : 'The server\'s identity is not checked: anyone on the network path can pose as it and receive the password.',
-                        style: TextStyle(color: Theme.of(context).colorScheme.error, fontSize: HdsType.small),
-                      ),
-                    ),
-                  const SizedBox(height: HdsSpace.sm),
-                  if (tlsMode != TlsModeDto.disable) ...<Widget>[
-                    _field(
-                      caPath,
-                      'CA certificate (PEM)',
-                      hint: driverToken == 'postgres'
-                          ? 'Empty: operating system trust store'
-                          : 'Empty: the Mozilla roots built into the driver (a file adds to them)',
-                      suffix: IconButton(
-                        icon: const Icon(Icons.folder_open, size: 18),
-                        onPressed: () => _browse(caPath, 'Certificates', const <String>[]),
-                      ),
-                    ),
-                    _field(
-                      certPath,
-                      'Client certificate (PEM)',
-                      suffix: IconButton(
-                        icon: const Icon(Icons.folder_open, size: 18),
-                        onPressed: () => _browse(certPath, 'Certificates', const <String>[]),
-                      ),
-                    ),
-                    _field(
-                      keyPath,
-                      'Client key (PEM)',
-                      suffix: IconButton(
-                        icon: const Icon(Icons.folder_open, size: 18),
-                        onPressed: () => _browse(keyPath, 'Keys', const <String>[]),
-                      ),
-                    ),
-                  ],
-                ],
+                const SizedBox(width: HdsSpace.md),
+                StatusBadge(label: supportLabel(d.support.level), tone: supportTone(d.support.level)),
               ],
-              _section('Options'),
-              SwitchListTile(
-                key: const Key('editor.readOnly'),
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                value: readOnly,
-                onChanged: (bool v) => setState(() => readOnly = v),
-                title: const Text('Read-only'),
-                subtitle: const Text('Only statements that read data are allowed.'),
+            ),
+          ),
+          if (!_typeIsFixed)
+            TextButton(
+              key: const Key('editor.changeType'),
+              onPressed: saving ? null : _chooseType,
+              child: const Text('Change', semanticsLabel: 'Change the database type'),
+            ),
+        ],
+      ),
+      if (d.support.level != SupportLevelDto.tested)
+        Padding(
+          padding: const EdgeInsets.only(top: HdsSpace.xs),
+          child: Text(supportDetails(d), style: context.text.bodySmall?.copyWith(color: context.hds.textMuted)),
+        ),
+    ],
+  );
+
+  Widget _authMethod(DriverFormModel form) => HdsField(
+    label: 'Sign-in method',
+    helper: (form.authMethod?.help ?? '').isEmpty ? null : form.authMethod!.help,
+    child: DropdownButtonFormField<String>(
+      key: const Key('editor.auth'),
+      isExpanded: true,
+      initialValue: form.auth,
+      items: <DropdownMenuItem<String>>[
+        for (final m in form.driver.authMethods)
+          DropdownMenuItem<String>(
+            value: m.token,
+            child: Text(
+              m.support == SupportLevelDto.tested ? m.label : '${m.label} (${supportLabel(m.support).toLowerCase()})',
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        if (form.authMethod == null)
+          DropdownMenuItem<String>(
+            value: form.auth,
+            child: Text(form.auth, overflow: TextOverflow.ellipsis),
+          ),
+      ],
+      onChanged: (String? v) => form.auth = v ?? form.auth,
+    ),
+  );
+
+  List<Widget> _password(BuildContext context, String label) {
+    final cred = ctl.credentials;
+    final warning = context.text.bodySmall?.copyWith(color: context.hds.warning);
+    final keeps = _keepsPassword && savePassword;
+    return <Widget>[
+      if (keeps)
+        _gap(
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  '$label saved in ${passwordStore == 'os' ? cred?.osVaultName ?? 'the OS vault' : 'the encrypted credential file'}.',
+                  key: const Key('editor.passwordSaved'),
+                ),
               ),
-              Row(
-                children: <Widget>[
-                  if (!fileBased) ...<Widget>[
-                    Expanded(child: _field(connectTimeout, 'Connect timeout (s)')),
-                    const SizedBox(width: HdsSpace.sm),
-                  ],
-                  Expanded(child: _field(queryTimeout, 'Query timeout (s, 0 = none)')),
-                ],
+              TextButton(
+                key: const Key('editor.changePassword'),
+                onPressed: () {
+                  changePassword = true;
+                  _changed();
+                },
+                child: Text('Change', semanticsLabel: 'Change the saved $_secretName'),
               ),
-              _section('Organization'),
-              DropdownButtonFormField<String?>(
-                isExpanded: true,
-                initialValue: folderId,
-                decoration: const InputDecoration(labelText: 'Folder', isDense: true),
-                items: <DropdownMenuItem<String?>>[
-                  const DropdownMenuItem<String?>(child: Text('(none)')),
-                  for (final f in ctl.folders) DropdownMenuItem<String?>(value: f.id, child: Text(ctl.folderPath(f.id))),
-                ],
-                onChanged: (String? v) => setState(() => folderId = v),
+            ],
+          ),
+        )
+      else
+        _gap(
+          FormTextField(
+            fieldKey: const Key('editor.password'),
+            label: label,
+            controller: password,
+            obscure: true,
+            required: _form!.authMethod!.secretRequired,
+            helper: _hasSavedPassword && !_sameEndpoint
+                ? 'The server, sign-in or TLS settings changed. The saved $_secretName is only sent to the server it was saved for.'
+                : null,
+            error: _passwordError,
+          ),
+        ),
+      _gap(
+        CheckboxListTile(
+          key: const Key('editor.savePassword'),
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          controlAffinity: ListTileControlAffinity.leading,
+          value: savePassword,
+          onChanged: (bool? v) => setState(() => savePassword = v ?? false),
+          title: Text('Save $_secretName'),
+          subtitle: const Text('Stored in a credential vault, never in plain text. Otherwise you are asked on connect.'),
+        ),
+      ),
+      if (savePassword)
+        _gap(
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: SegmentedButton<String>(
+              showSelectedIcon: false,
+              segments: <ButtonSegment<String>>[
+                ButtonSegment<String>(value: 'os', enabled: cred?.osVaultAvailable ?? false, label: Text(cred?.osVaultName ?? 'OS vault')),
+                const ButtonSegment<String>(value: 'file', label: Text('Encrypted file')),
+              ],
+              selected: <String>{passwordStore},
+              onSelectionChanged: (Set<String> v) => setState(() => passwordStore = v.first),
+            ),
+          ),
+        ),
+      if (savePassword && passwordStore == 'file' && !(cred?.fileVaultUnlocked ?? false))
+        _gap(
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  (cred?.fileVaultExists ?? false) ? 'The credential file is locked.' : 'No encrypted credential file exists yet.',
+                  style: warning,
+                ),
               ),
-              const SizedBox(height: HdsSpace.sm),
-              Row(
-                children: <Widget>[
-                  const Text('Color '),
-                  for (final hex in <String?>[null, ...connectionColors])
-                    InkWell(
-                      onTap: () => setState(() => color = hex),
-                      child: Container(
-                        margin: const EdgeInsets.all(3),
-                        width: 20,
-                        height: 20,
-                        decoration: BoxDecoration(
-                          color: parseConnectionColor(hex) ?? Colors.transparent,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: color == hex ? context.hds.accent : context.hds.border, width: color == hex ? 2 : 1),
-                        ),
-                      ),
-                    ),
-                  const Spacer(),
-                  const Text('Favorite'),
-                  Checkbox(value: favorite, onChanged: (bool? v) => setState(() => favorite = v ?? false)),
-                ],
+              TextButton(
+                onPressed: () async {
+                  await credentialFileFlow(context, ctl);
+                  if (mounted) {
+                    setState(() {});
+                  }
+                },
+                child: Text((cred?.fileVaultExists ?? false) ? 'Unlock…' : 'Create…'),
               ),
-              _field(tags, 'Tags (comma separated)'),
-              _field(description, 'Description'),
-              if (testing) const HdsActivityBar(),
-              if (testResult != null) _TestResultView(result: testResult!),
+            ],
+          ),
+        ),
+    ];
+  }
+
+  List<Widget> _tls(BuildContext context, DriverFormModel form, FileDialogs dialogs) {
+    final modes = form.driver.tlsModes;
+    Widget file(TextEditingController c, String label, {String? helper, String? error, String? key}) => _gap(
+      FormTextField(
+        fieldKey: key == null ? null : Key('editor.$key'),
+        label: label,
+        controller: c,
+        helper: helper,
+        error: error,
+        trailing: BrowseButton(dialogs: dialogs, controller: c, label: label),
+      ),
+    );
+    return <Widget>[
+      _section('TLS'),
+      _gap(
+        HdsField(
+          key: ValueKey<String>('tls.${form.driver.token}'),
+          label: 'Mode',
+          child: DropdownButtonFormField<TlsModeDto>(
+            key: const Key('editor.tls'),
+            isExpanded: true,
+            initialValue: form.tlsMode,
+            items: <DropdownMenuItem<TlsModeDto>>[
+              for (final m in <TlsModeDto>{...modes, form.tlsMode})
+                DropdownMenuItem<TlsModeDto>(
+                  value: m,
+                  enabled: modes.contains(m),
+                  child: Text(tlsModeLabel(m), overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (TlsModeDto? v) => form.tlsMode = v ?? form.tlsMode,
+          ),
+        ),
+      ),
+      if (form.unverifiedServer)
+        _gap(
+          Text(
+            form.tlsMode == TlsModeDto.disable
+                ? 'The password and data travel unencrypted, and the server\'s identity is not checked.'
+                : 'The server\'s identity is not checked: anyone on the network path can pose as it and receive the password.',
+            key: const Key('editor.tlsWarning'),
+            style: context.text.bodySmall?.copyWith(color: context.hds.danger),
+          ),
+        ),
+      if (form.tlsMode != TlsModeDto.disable) ...<Widget>[
+        file(form.caPath, 'CA certificate (PEM)', helper: form.driver.caHint.isEmpty ? null : form.driver.caHint, key: 'ca'),
+        file(form.certPath, 'Client certificate (PEM)', error: form.errorFor(DriverFormModel.certKey), key: DriverFormModel.certKey),
+        file(form.keyPath, 'Client key (PEM)', error: form.errorFor(DriverFormModel.keyKey), key: DriverFormModel.keyKey),
+      ],
+      DriverFieldsView(model: form, group: FieldGroupDto.tls, dialogs: dialogs),
+    ];
+  }
+
+  Widget _advancedHeader(BuildContext context) => _gap(
+    MergeSemantics(
+      child: Semantics(
+        expanded: _showAdvanced,
+        child: HdsPressable(
+          key: const Key('editor.advanced'),
+          onPressed: () => setState(() => _showAdvanced = !_showAdvanced),
+          padding: const EdgeInsets.symmetric(vertical: HdsSpace.xs),
+          child: Row(
+            children: <Widget>[
+              Icon(_showAdvanced ? Icons.expand_more : Icons.chevron_right, size: HdsSize.iconMd, color: context.hds.textMuted),
+              const SizedBox(width: HdsSpace.xs),
+              Text('Advanced', style: context.text.titleSmall),
             ],
           ),
         ),
       ),
-      actions: <Widget>[
-        TextButton(key: const Key('editor.test'), onPressed: testing ? null : _test, child: const Text('Test Connection')),
-        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
-        FilledButton(key: const Key('editor.save'), onPressed: saving ? null : _save, child: const Text('Save')),
-      ],
-    );
-  }
+    ),
+  );
+
+  List<Widget> _options(DriverFormModel form) => <Widget>[
+    _section('Options'),
+    _gap(
+      SwitchListTile(
+        key: const Key('editor.readOnly'),
+        dense: true,
+        contentPadding: EdgeInsets.zero,
+        value: form.readOnly,
+        onChanged: (bool v) => form.readOnly = v,
+        title: const Text('Read-only'),
+        subtitle: Text(readOnlyDetails(form.driver.readOnly)),
+      ),
+    ),
+    _gap(
+      Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          if (!form.driver.fileBased) ...<Widget>[
+            Expanded(
+              child: FormTextField(
+                fieldKey: const Key('editor.${DriverFormModel.connectTimeoutKey}'),
+                label: 'Connect timeout (seconds)',
+                controller: form.connectTimeout,
+                error: form.errorFor(DriverFormModel.connectTimeoutKey),
+              ),
+            ),
+            const SizedBox(width: HdsSpace.lg),
+          ],
+          Expanded(
+            child: FormTextField(
+              fieldKey: const Key('editor.${DriverFormModel.queryTimeoutKey}'),
+              label: 'Query timeout (seconds)',
+              controller: form.queryTimeout,
+              helper: '0 for no limit',
+              error: form.errorFor(DriverFormModel.queryTimeoutKey),
+            ),
+          ),
+        ],
+      ),
+    ),
+  ];
+
+  List<Widget> _organization(BuildContext context) => <Widget>[
+    _section('Organization'),
+    _gap(
+      HdsField(
+        label: 'Folder',
+        child: DropdownButtonFormField<String?>(
+          isExpanded: true,
+          initialValue: folderId,
+          items: <DropdownMenuItem<String?>>[
+            const DropdownMenuItem<String?>(child: Text('(none)')),
+            for (final f in ctl.folders)
+              DropdownMenuItem<String?>(
+                value: f.id,
+                child: Text(ctl.folderPath(f.id), overflow: TextOverflow.ellipsis),
+              ),
+          ],
+          onChanged: (String? v) => setState(() => folderId = v),
+        ),
+      ),
+    ),
+    _gap(
+      Row(
+        children: <Widget>[
+          Expanded(
+            child: Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: HdsSpace.xs,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.only(right: HdsSpace.xs),
+                  child: Text('Color', style: context.text.labelMedium),
+                ),
+                for (final (hex, label) in <(String?, String)>[(null, 'No color'), ...connectionColors]) _swatch(context, hex, label),
+              ],
+            ),
+          ),
+          ExcludeSemantics(child: Text('Favorite', style: context.text.labelMedium)),
+          Checkbox(semanticLabel: 'Favorite', value: favorite, onChanged: (bool? v) => setState(() => favorite = v ?? false)),
+        ],
+      ),
+    ),
+    _gap(FormTextField(label: 'Tags', helper: 'Separated by commas', controller: tags)),
+    FormTextField(label: 'Description', controller: description),
+  ];
+
+  Widget _swatch(BuildContext context, String? hex, String label) => HdsPressable(
+    key: ValueKey<String>('editor.color.${hex ?? 'none'}'),
+    onPressed: () => setState(() => color = hex),
+    selected: color == hex,
+    tooltip: label,
+    semanticsLabel: label,
+    padding: const EdgeInsets.all(3),
+    child: Container(
+      width: 20,
+      height: 20,
+      decoration: BoxDecoration(
+        color: parseConnectionColor(hex),
+        shape: BoxShape.circle,
+        border: Border.all(color: color == hex ? context.hds.accent : context.hds.borderStrong, width: color == hex ? 2 : 1),
+      ),
+    ),
+  );
 }
 
 class _TestResultView extends StatelessWidget {
@@ -697,27 +922,40 @@ class _TestResultView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = context.hds;
-    return Container(
-      margin: const EdgeInsets.only(top: HdsSpace.sm),
-      padding: const EdgeInsets.all(HdsSpace.sm),
-      decoration: BoxDecoration(
-        border: Border.all(color: result.ok ? c.accent : c.danger),
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Icon(result.ok ? Icons.check_circle_outline : Icons.error_outline, size: 18, color: result.ok ? c.accent : c.danger),
-          const SizedBox(width: HdsSpace.sm),
-          Expanded(
-            child: SelectableText(
-              result.ok
-                  ? 'Connected in ${result.elapsedMs} ms\n${result.serverVersion}\nDatabase: ${result.currentDatabase}'
-                  : 'Connection failed (${result.errorKind ?? 'error'}): ${result.message ?? ''}',
+    final color = result.ok ? context.hds.success : context.hds.danger;
+    return Semantics(
+      container: true,
+      liveRegion: true,
+      child: Container(
+        margin: const EdgeInsets.only(top: HdsSpace.lg),
+        padding: const EdgeInsets.all(HdsSpace.md),
+        // A long message of a server scrolls; the form stays in view.
+        constraints: const BoxConstraints(maxHeight: 110),
+        decoration: BoxDecoration(
+          border: Border.all(color: color),
+          borderRadius: BorderRadius.circular(HdsRadius.md),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Icon(result.ok ? Icons.check_circle_outline : Icons.error_outline, size: HdsSize.iconMd, color: color),
+            const SizedBox(width: HdsSpace.md),
+            Expanded(
+              child: SingleChildScrollView(
+                primary: false,
+                child: SelectableText(
+                  result.ok
+                      ? <String>[
+                          'Connected in ${result.elapsedMs} ms',
+                          result.serverVersion,
+                          if (result.currentDatabase.isNotEmpty) 'Database: ${result.currentDatabase}',
+                        ].join('\n')
+                      : 'Connection failed (${result.errorKind ?? 'error'}): ${result.message ?? ''}',
+                ),
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

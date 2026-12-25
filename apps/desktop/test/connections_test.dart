@@ -1,7 +1,11 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/app.dart';
 import 'package:handu_forge/src/app/app_controller.dart';
 import 'package:handu_forge/src/app/scope.dart';
+import 'package:handu_forge/src/connections/connection_dialogs.dart';
 import 'package:handu_forge/src/connections/connections_controller.dart';
 import 'package:handu_forge/src/engine/engine.dart';
 import 'package:handu_forge/src/platform/file_dialogs.dart';
@@ -18,6 +22,19 @@ class PickDialogs extends FileDialogs {
 
   @override
   Future<String?> openLocation({required String label, List<String> extensions = const <String>[]}) async => path;
+}
+
+/// Answers connection tests when the test says so.
+class SlowTestEngine extends FakeEngine {
+  final List<Completer<TestResultDto>> answers = <Completer<TestResultDto>>[];
+
+  TestResultDto ok(String version) => TestResultDto(ok: true, serverVersion: version, currentDatabase: 'app', elapsedMs: 1);
+
+  @override
+  Future<TestResultDto> testConnection(ConnectionSettingsDto settings, {String? password, String? profileId}) {
+    answers.add(Completer<TestResultDto>());
+    return answers.last.future;
+  }
 }
 
 Future<AppScope> pumpConnections(WidgetTester tester, FakeEngine engine, {FileDialogs dialogs = const FileDialogs()}) async {
@@ -63,6 +80,34 @@ SaveConnectionRequest request(String name, {String? password, String? folderId})
 /// [text] inside the connection tree (the overview pane lists names too).
 Finder inTree(String text) => find.descendant(of: find.byKey(const Key('conn.tree')), matching: find.text(text));
 
+/// Opens the editor for a new connection of the type [token], and fills in
+/// the user, which every server needs.
+Future<void> openNew(WidgetTester tester, {String token = 'postgres'}) async {
+  await tester.tap(find.byTooltip('New connection'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(ValueKey<String>('picker.$token')));
+  await tester.pump();
+  await tester.tap(find.byKey(const Key('editor.continue')));
+  await tester.pumpAndSettle();
+  final user = find.byKey(const Key('editor.user'));
+  if (user.evaluate().isNotEmpty) {
+    await tester.enterText(user, 'me');
+    await tester.pumpAndSettle();
+  }
+}
+
+/// Scrolls the editor to [f] and taps it.
+Future<void> reach(WidgetTester tester, Finder f) async {
+  // Typing scrolls its field into view for a moment; let that end first.
+  await tester.pumpAndSettle();
+  await tester.ensureVisible(f);
+  await tester.pumpAndSettle();
+  await tester.tap(f);
+  await tester.pumpAndSettle();
+}
+
+String fieldText(WidgetTester tester, String key) => tester.widget<TextField>(find.byKey(Key(key))).controller!.text;
+
 /// Tree rows also react to double taps, so a single tap is only decided
 /// after the double-tap timeout.
 Future<void> tapAndWait(WidgetTester tester, Finder f) async {
@@ -75,15 +120,15 @@ void main() {
   testWidgets('empty workspace offers to create a connection', (WidgetTester tester) async {
     await pumpConnections(tester, FakeEngine());
     expect(find.text('No connections yet'), findsOneWidget);
-    expect(find.text('New Connection'), findsOneWidget);
+    // In the empty tree and in the header of the overview.
+    expect(find.text('New connection'), findsNWidgets(2));
   });
 
   testWidgets('editor tests and saves a connection with a vault password', (WidgetTester tester) async {
     final engine = FakeEngine();
     await pumpConnections(tester, engine);
-    await tester.tap(find.text('New Connection'));
-    await tester.pumpAndSettle();
-    expect(find.text('New Connection'), findsWidgets);
+    await openNew(tester);
+    expect(tester.widget<Text>(find.byKey(const Key('editor.type'))).data, 'PostgreSQL');
     await tester.enterText(find.byKey(const Key('editor.name')), 'Orders DB');
     await tester.enterText(find.byKey(const Key('editor.host')), 'db.local');
     await tester.enterText(find.byKey(const Key('editor.password')), 'wrong');
@@ -96,8 +141,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('PostgreSQL 16 (fake)'), findsOneWidget);
 
-    await tester.tap(find.text('Save password'));
-    await tester.pump();
+    await reach(tester, find.text('Save password'));
     await tester.tap(find.byKey(const Key('editor.save')));
     await tester.pumpAndSettle();
     expect(engine.calls, contains('saveConnection:Orders DB:save'));
@@ -110,8 +154,7 @@ void main() {
     final scope = await pumpConnections(tester, engine);
 
     // New connections check the certificate; weaker modes are flagged.
-    await tester.tap(find.text('New Connection'));
-    await tester.pumpAndSettle();
+    await openNew(tester);
     expect(find.text('Verify full (certificate and host name)'), findsOneWidget);
     expect(find.byKey(const Key('editor.tlsWarning')), findsNothing);
     await tester.enterText(find.byKey(const Key('editor.host')), 'db.example.com');
@@ -225,12 +268,244 @@ void main() {
     await tester.tap(find.byTooltip('Edit'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const Key('editor.host')), 'db2.local');
+    await tester.pump();
+    await tester.enterText(find.byKey(const Key('editor.password')), 'secret2');
     await tester.tap(find.byKey(const Key('editor.save')));
     await tester.pumpAndSettle();
     final saved = engine.profiles.values.single.settings!;
     expect(saved.host, 'db2.local');
     expect(saved.auth, 'password');
     expect(saved.options, kept);
+  });
+
+  Future<AppScope> editSaved(WidgetTester tester, FakeEngine engine, {String? password = 'secret'}) async {
+    final scope = await pumpConnections(tester, engine);
+    await engine.saveConnection(request('Prod', password: password));
+    engine.calls.clear();
+    await scope.connections.load();
+    await tester.pumpAndSettle();
+    await tapAndWait(tester, inTree('Prod'));
+    await tester.tap(find.byTooltip('Edit'));
+    await tester.pumpAndSettle();
+    return scope;
+  }
+
+  testWidgets('saving another server asks for the password again', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    await editSaved(tester, engine);
+    expect(find.byKey(const Key('editor.passwordSaved')), findsOneWidget);
+    expect(find.byKey(const Key('editor.password')), findsNothing);
+    expect(find.byKey(const Key('editor.changeType')), findsNothing, reason: 'the type of a saved connection stays');
+
+    for (final (field, text, back) in const <(String, String, String)>[
+      ('editor.host', 'attacker.example', 'db.local'),
+      ('editor.port', '5433', '5432'),
+    ]) {
+      await tester.enterText(find.byKey(Key(field)), text);
+      await tester.pump();
+      expect(find.byKey(const Key('editor.passwordSaved')), findsNothing, reason: field);
+      await tester.tap(find.byKey(const Key('editor.save')));
+      await tester.pumpAndSettle();
+      expect(find.text('Type the password again, or clear "Save password".'), findsOneWidget, reason: field);
+      expect(engine.calls.where((String c) => c.startsWith('saveConnection')), isEmpty, reason: field);
+      await tester.enterText(find.byKey(Key(field)), back);
+      await tester.pump();
+      expect(find.byKey(const Key('editor.passwordSaved')), findsOneWidget, reason: 'the same server again');
+    }
+
+    // A TLS change too.
+    await reach(tester, find.byKey(const Key('editor.tls')));
+    await tester.tap(find.text('Disable').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('editor.save')));
+    await tester.pumpAndSettle();
+    expect(engine.calls.where((String c) => c.startsWith('saveConnection')), isEmpty);
+
+    // Typed again, it is saved for the new place.
+    await tester.enterText(find.byKey(const Key('editor.password')), 'typed again');
+    await tester.tap(find.byKey(const Key('editor.save')));
+    await tester.pumpAndSettle();
+    expect(engine.calls.last, 'saveConnection:Prod:save');
+    expect(engine.savedPasswords.values.single, 'typed again');
+  });
+
+  testWidgets('another server without its password forgets the saved one', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    await editSaved(tester, engine);
+    await tester.enterText(find.byKey(const Key('editor.host')), 'db2.local');
+    await reach(tester, find.text('Save password'));
+    await tester.tap(find.byKey(const Key('editor.save')));
+    await tester.pumpAndSettle();
+    expect(engine.calls, contains('saveConnection:Prod:clear'));
+    expect(engine.savedPasswords, isEmpty);
+  });
+
+  testWidgets('a new name keeps the password and an open session', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    final scope = await editSaved(tester, engine);
+    await scope.connections.connect('conn-0');
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('editor.name')), 'Production');
+    await reach(tester, find.byKey(const ValueKey<String>('editor.color.#46A758')));
+    await tester.tap(find.byKey(const Key('editor.save')));
+    await tester.pumpAndSettle();
+    expect(engine.calls, contains('saveConnection:Production:keep'));
+    expect(engine.profiles.values.single.color, '#46A758');
+    expect(scope.connections.isConnected('conn-0'), isTrue, reason: 'the settings are the same');
+  });
+
+  testWidgets('another vault needs the password typed, so none is lost', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    await editSaved(tester, engine);
+    await reach(tester, find.text('Encrypted file'));
+    expect(find.byKey(const Key('editor.password')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('editor.save')));
+    await tester.pumpAndSettle();
+    expect(engine.calls.where((String c) => c.startsWith('saveConnection')), isEmpty);
+    expect(engine.savedPasswords.values.single, 'secret');
+  });
+
+  testWidgets('what cannot be used is explained under its field and never sent', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    await pumpConnections(tester, engine);
+    await openNew(tester);
+    expect(fieldText(tester, 'editor.port'), '5432');
+    await tester.enterText(find.byKey(const Key('editor.host')), '');
+    await tester.enterText(find.byKey(const Key('editor.port')), '54x2');
+    for (final button in const <String>['editor.test', 'editor.save']) {
+      await tester.tap(find.byKey(Key(button)));
+      await tester.pumpAndSettle();
+      expect(find.text('Host is required.'), findsOneWidget);
+      expect(find.text('Enter a whole number from 1 to 65535.'), findsOneWidget);
+    }
+    expect(fieldText(tester, 'editor.port'), '54x2', reason: 'the text stays to be corrected');
+    expect(engine.calls.where((String c) => c.startsWith('testConnection') || c.startsWith('saveConnection')), isEmpty);
+    await tester.enterText(find.byKey(const Key('editor.host')), 'db.local');
+    await tester.pump();
+    expect(find.text('Host is required.'), findsNothing);
+  });
+
+  testWidgets('a test result goes when the settings change, also a late one', (WidgetTester tester) async {
+    final engine = SlowTestEngine();
+    await pumpConnections(tester, engine);
+    await openNew(tester);
+    await tester.tap(find.byKey(const Key('editor.test')));
+    await tester.pump();
+    expect(engine.answers, hasLength(1));
+    await tester.enterText(find.byKey(const Key('editor.host')), 'other.local');
+    await tester.pump();
+    engine.answers.single.complete(engine.ok('Answer one'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Answer one'), findsNothing, reason: 'it was about another host');
+
+    await tester.tap(find.byKey(const Key('editor.test')));
+    await tester.pump();
+    engine.answers.last.complete(engine.ok('Answer two'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Answer two'), findsOneWidget);
+    // A click into a field is not a change.
+    await tester.tap(find.byKey(const Key('editor.database')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Answer two'), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('editor.password')), 'x');
+    await tester.pump();
+    expect(find.textContaining('Answer two'), findsNothing);
+  });
+
+  testWidgets('another type starts with its own settings; the rest stays', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    await pumpConnections(tester, engine);
+    await openNew(tester);
+    await tester.enterText(find.byKey(const Key('editor.name')), 'Orders');
+    await tester.enterText(find.byKey(const Key('editor.password')), 'typed');
+    await reach(tester, find.byKey(const Key('editor.readOnly')));
+    await reach(tester, find.byKey(const Key('editor.changeType')));
+    await tester.tap(find.byKey(const ValueKey<String>('picker.mysql')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('editor.continue')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('editor.user')), 'me');
+    expect(fieldText(tester, 'editor.name'), 'Orders');
+    expect(fieldText(tester, 'editor.port'), '3306');
+    expect(fieldText(tester, 'editor.password'), isEmpty);
+    expect(find.text('Prefer (use when offered)'), findsNothing);
+    await tester.tap(find.byKey(const Key('editor.save')));
+    await tester.pumpAndSettle();
+    final s = engine.profiles.values.single.settings!;
+    expect((s.driver, s.port, s.readOnly, s.tlsMode), ('mysql', 3306, true, TlsModeDto.verifyFull));
+  });
+
+  testWidgets('a database file needs no server settings', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    await pumpConnections(tester, engine, dialogs: const PickDialogs('/data/shop.sqlite'));
+    await openNew(tester, token: 'sqlite');
+    expect(find.byKey(const Key('editor.host')), findsNothing);
+    expect(find.byKey(const Key('editor.password')), findsNothing);
+    expect(find.byKey(const Key('editor.tls')), findsNothing);
+    await tester.tap(find.byKey(const Key('editor.save')));
+    await tester.pumpAndSettle();
+    expect(find.text('Choose a file.'), findsOneWidget);
+    await tester.tap(find.text('Browse'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('editor.save')));
+    await tester.pumpAndSettle();
+    final p = engine.profiles.values.single;
+    expect((p.name, p.settings!.filePath, p.passwordStorage), ('shop.sqlite', '/data/shop.sqlite', 'none'));
+    expect(find.text('File path'), findsOneWidget, reason: 'the properties show it');
+  });
+
+  testWidgets('the keyboard alone chooses a type and reaches the form', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    await pumpConnections(tester, engine);
+    await tester.tap(find.byTooltip('New connection'));
+    await tester.pumpAndSettle();
+    tester.testTextInput.enterText('maria');
+    await tester.pumpAndSettle();
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(find.byKey(const Key('editor.type'))).data, 'MariaDB');
+    // The name has the focus, so typing goes there at once.
+    tester.testTextInput.enterText('Shop');
+    await tester.pumpAndSettle();
+    expect(fieldText(tester, 'editor.name'), 'Shop');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('editor.name')), findsNothing);
+    expect(engine.profiles, isEmpty);
+  });
+
+  testWidgets('both steps and every dialog fit the smallest window', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    final scope = await pumpConnections(tester, engine);
+    tester.view.physicalSize = const Size(800, 560);
+    await tester.pumpAndSettle();
+    final context = tester.element(find.byType(Shell));
+    unawaited(ConnectionEditorDialog.show(context, scope.connections));
+    await tester.pumpAndSettle();
+    const window = Rect.fromLTWH(0, 0, 800, 560);
+    bool inside(Finder f) => window.contains(tester.getRect(f).topLeft) && window.contains(tester.getRect(f).bottomRight);
+    expect(inside(find.byKey(const Key('editor.continue'))), isTrue);
+    await tester.tap(find.byKey(const Key('editor.continue')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('editor.user')), 'me');
+    // An error below the fold is brought into view.
+    await reach(tester, find.byKey(const Key('editor.query_timeout')));
+    await tester.enterText(find.byKey(const Key('editor.query_timeout')), 'soon');
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('editor.name')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('editor.save')));
+    await tester.pumpAndSettle();
+    expect(inside(find.text('Enter seconds, or 0 for no limit.')), isTrue);
+    expect(inside(find.byKey(const Key('editor.save'))) && inside(find.byKey(const Key('editor.test'))), isTrue);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    unawaited(confirmAction(context, title: 'Delete?', message: 'Gone for good.'));
+    await tester.pumpAndSettle();
+    expect(inside(find.widgetWithText(FilledButton, 'Delete')), isTrue);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('connect prompts for a password and the navigator adapts to capabilities', (WidgetTester tester) async {
@@ -248,7 +523,7 @@ void main() {
     await tester.tap(find.text('Connect').last);
     await tester.pumpAndSettle();
     expect(engine.open, contains('conn-0'));
-    expect(find.textContaining('Connected · PostgreSQL 16'), findsOneWidget);
+    expect(find.textContaining('Connected to PostgreSQL 16'), findsOneWidget);
 
     // Databases → schema → groups → objects.
     expect(find.text('postgres'), findsOneWidget);
@@ -305,7 +580,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Production'), findsWidgets);
     expect(inTree('In folder'), findsOneWidget, reason: 'folders start expanded');
-    await tapAndWait(tester, find.byIcon(Icons.expand_more).first);
+    await tapAndWait(tester, find.descendant(of: find.byKey(const Key('conn.tree')), matching: find.byIcon(Icons.expand_more)));
     expect(inTree('In folder'), findsNothing, reason: 'folder collapsed');
     await ctl.load();
     await tester.pumpAndSettle();

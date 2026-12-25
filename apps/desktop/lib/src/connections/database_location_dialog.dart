@@ -140,89 +140,10 @@ class _DatabaseLocationDialogState extends State<DatabaseLocationDialog> {
   Widget build(BuildContext context) {
     final sessions = widget.connections.sessions;
     final ready = _id != null && _database != null && !_loading && (!widget.askTable || _table != null);
-    return AlertDialog(
-      title: Text(widget.title),
-      content: SizedBox(
-        width: 440,
-        child: sessions.isEmpty
-            ? const Text('No database is connected. Connect one in Connections first.')
-            : Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  DropdownButtonFormField<String>(
-                    key: const ValueKey<String>('target-connection'),
-                    initialValue: _id,
-                    decoration: const InputDecoration(labelText: 'Connection'),
-                    items: <DropdownMenuItem<String>>[
-                      for (final s in sessions.values)
-                        DropdownMenuItem<String>(
-                          value: s.profileId,
-                          enabled: !(widget.writable && s.readOnly),
-                          child: Text(
-                            '${widget.connections.profile(s.profileId)?.name ?? s.profileId}'
-                            '${widget.writable && s.readOnly ? ' (read-only)' : ''}',
-                          ),
-                        ),
-                    ],
-                    onChanged: (String? v) {
-                      if (v != null) {
-                        _pick(v);
-                      }
-                    },
-                  ),
-                  const SizedBox(height: HdsSpace.lg),
-                  DropdownButtonFormField<String>(
-                    key: ValueKey<String>('target-database-${_id ?? ''}-${_databases.length}'),
-                    initialValue: _database,
-                    decoration: const InputDecoration(labelText: 'Database'),
-                    items: <DropdownMenuItem<String>>[for (final d in _databases) DropdownMenuItem<String>(value: d, child: Text(d))],
-                    onChanged: (String? v) {
-                      setState(() => _database = v);
-                      _guard(_loadSchemas());
-                    },
-                  ),
-                  if (_schemas.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: HdsSpace.lg),
-                    DropdownButtonFormField<String>(
-                      key: ValueKey<String>('target-schema-${_database ?? ''}'),
-                      initialValue: _schema,
-                      decoration: const InputDecoration(labelText: 'Schema'),
-                      items: <DropdownMenuItem<String>>[for (final s in _schemas) DropdownMenuItem<String>(value: s, child: Text(s))],
-                      onChanged: (String? v) {
-                        setState(() => _schema = v);
-                        _guard(_loadTables());
-                      },
-                    ),
-                  ],
-                  if (widget.askTable) ...<Widget>[
-                    const SizedBox(height: HdsSpace.lg),
-                    DropdownButtonFormField<String>(
-                      key: ValueKey<String>('target-table-${_database ?? ''}-${_schema ?? ''}-${_tables.length}'),
-                      initialValue: _table,
-                      decoration: InputDecoration(
-                        labelText: 'Table or view',
-                        helperText: _id != null && _database != null && !_loading && _tables.isEmpty ? 'There are no tables here' : null,
-                      ),
-                      items: <DropdownMenuItem<String>>[for (final t in _tables) DropdownMenuItem<String>(value: t, child: Text(t))],
-                      onChanged: (String? v) => setState(() => _table = v),
-                    ),
-                  ],
-                  if (_loading)
-                    const Padding(
-                      padding: EdgeInsets.only(top: HdsSpace.lg),
-                      child: HdsActivityBar(),
-                    ),
-                  if (_error != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: HdsSpace.lg),
-                      child: Text(_error!, style: TextStyle(color: context.hds.danger)),
-                    ),
-                ],
-              ),
-      ),
+    return HdsDialog(
+      title: widget.title,
       actions: <Widget>[
-        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
+        OutlinedButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
         FilledButton(
           onPressed: ready
               ? () => Navigator.of(context).pop(
@@ -237,6 +158,97 @@ class _DatabaseLocationDialogState extends State<DatabaseLocationDialog> {
           child: Text(widget.confirm),
         ),
       ],
+      content: sessions.isEmpty
+          ? const Text('No database is connected. Connect one in Connections first.')
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: HdsSpace.lg,
+              children: <Widget>[
+                HdsField(
+                  label: 'Connection',
+                  child: DropdownButtonFormField<String>(
+                    key: const ValueKey<String>('target-connection'),
+                    isExpanded: true,
+                    initialValue: _id,
+                    items: <DropdownMenuItem<String>>[
+                      for (final s in sessions.values)
+                        DropdownMenuItem<String>(
+                          value: s.profileId,
+                          enabled: !(widget.writable && s.readOnly),
+                          child: Text(
+                            '${widget.connections.profile(s.profileId)?.name ?? s.profileId}'
+                            '${widget.writable && s.readOnly ? ' (read-only)' : ''}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: (String? v) {
+                      if (v != null) {
+                        _pick(v);
+                      }
+                    },
+                  ),
+                ),
+                _choice(
+                  label: 'Database',
+                  key: 'target-database-${_id ?? ''}-${_databases.length}',
+                  values: _databases,
+                  value: _database,
+                  onChanged: (String? v) {
+                    setState(() => _database = v);
+                    _guard(_loadSchemas());
+                  },
+                ),
+                if (_schemas.isNotEmpty)
+                  _choice(
+                    label: 'Schema',
+                    key: 'target-schema-${_database ?? ''}',
+                    values: _schemas,
+                    value: _schema,
+                    onChanged: (String? v) {
+                      setState(() => _schema = v);
+                      _guard(_loadTables());
+                    },
+                  ),
+                if (widget.askTable)
+                  _choice(
+                    label: 'Table or view',
+                    key: 'target-table-${_database ?? ''}-${_schema ?? ''}-${_tables.length}',
+                    helper: _id != null && _database != null && !_loading && _tables.isEmpty ? 'There are no tables here' : null,
+                    values: _tables,
+                    value: _table,
+                    onChanged: (String? v) => setState(() => _table = v),
+                  ),
+                if (_loading) const HdsActivityBar(),
+                if (_error != null) Text(_error!, style: TextStyle(color: context.hds.danger)),
+              ],
+            ),
     );
   }
+
+  Widget _choice({
+    required String label,
+    required String key,
+    required List<String> values,
+    required String? value,
+    required ValueChanged<String?> onChanged,
+    String? helper,
+  }) => HdsField(
+    label: label,
+    helper: helper,
+    child: DropdownButtonFormField<String>(
+      key: ValueKey<String>(key),
+      isExpanded: true,
+      initialValue: value,
+      items: <DropdownMenuItem<String>>[
+        for (final v in values)
+          DropdownMenuItem<String>(
+            value: v,
+            child: Text(v, overflow: TextOverflow.ellipsis),
+          ),
+      ],
+      onChanged: onChanged,
+    ),
+  );
 }

@@ -1,9 +1,21 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 
 import '../app/app_controller.dart';
 import '../engine/engine.dart';
+
+/// Whether [a] and [b] are the same settings. Their own `==` compares the
+/// lists of options by identity.
+bool sameSettings(ConnectionSettingsDto a, ConnectionSettingsDto b) {
+  Object plain(ConnectionSettingsDto s) => (
+    (s.driver, s.auth, s.host, s.port, s.database, s.username, s.filePath),
+    (s.tlsMode, s.caCertPath, s.clientCertPath, s.clientKeyPath),
+    (s.readOnly, s.connectTimeoutSecs, s.queryTimeoutSecs),
+  );
+  return plain(a) == plain(b) && listEquals(a.options, b.options);
+}
 
 /// What a row of the connection tree represents.
 enum NodeKind { folder, connection, database, schema, group, object, message }
@@ -79,7 +91,7 @@ class ObjectDetails {
 const List<(String, String)> objectGroups = <(String, String)>[
   ('table', 'Tables'),
   ('view', 'Views'),
-  ('materialized_view', 'Materialized Views'),
+  ('materialized_view', 'Materialized views'),
   ('function', 'Functions'),
   ('procedure', 'Procedures'),
   ('sequence', 'Sequences'),
@@ -214,7 +226,9 @@ class ConnectionsController extends ChangeNotifier {
     try {
       final before = request.id == null ? null : profile(request.id!)?.settings;
       final saved = await engine.saveConnection(request);
-      if (isConnected(saved.id) && before != null && before != request.settings) {
+      final now = saved.settings;
+      // Both as the engine stores them, so only a real change counts.
+      if (isConnected(saved.id) && before != null && (now == null || !sameSettings(before, now))) {
         // The engine closed the session: changed settings (read-only, TLS)
         // never stay unapplied on an open connection.
         _forgetSession(saved.id);
