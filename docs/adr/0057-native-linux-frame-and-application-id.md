@@ -1,6 +1,6 @@
 # ADR-0057: The desktop's own window frame on Linux, one application id, and the last old identifiers renamed
 
-- **Status:** Accepted
+- **Status:** Accepted. The window frame part is superseded by [ADR-0061](0061-one-title-bar-and-start-up-on-linux.md); the application id stays.
 - **Date:** 2026-12-22
 - **Supersedes:** the Linux part of [ADR-0033](0033-app-drawn-window-frame.md). Revises the "kept names" of [ADR-0055](0055-rename-to-handuforge.md).
 

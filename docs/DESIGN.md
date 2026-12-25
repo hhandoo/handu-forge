@@ -86,6 +86,7 @@ Material reads some text styles itself: `textTheme.bodyLarge` is what is typed i
 | An icon-only action | `ToolbarIconButton`, always with a tooltip |
 | A row, tile or tab to press | `HdsPressable` (`marker: true` for navigation), not a bare `InkWell` or `GestureDetector` |
 | A labelled control | `HdsField`: label above, help or error below, `trailing` for "Browse" |
+| A dropdown outside `HdsField` | `HdsDropdownHeight` around it, so it is as high as a text field |
 | A dialog | `HdsDialog` in `showDialog`: 420, 440 or 520 wide |
 | Something that just happened | `HdsToast` through `HdsToastHost` |
 | A page's title row | `WorkspaceHeader` |
@@ -106,6 +107,7 @@ Material reads some text styles itself: `textTheme.bodyLarge` is what is typed i
 - Every control can be reached and used with the keyboard and shows the 2 px ring while it has the focus. In a row of tabs, Tab reaches the active one and the arrow keys switch.
 - Motion only answers the user. Every implicit animation passes its duration through `HdsMotion.of`, which gives zero with reduced motion. The spinner keeps turning, because without it nothing would show that the app is working.
 - No network image, font or icon.
+- `apps/desktop/test/style_literals_test.dart` fails when the app's code writes its own colour, size, weight, font, corner, capitals or middle dot. An exception goes into its allow-list with a reason.
 
 ## Adding a token
 

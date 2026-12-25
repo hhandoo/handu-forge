@@ -36,6 +36,14 @@ chmod +x handu-forge-<version>-linux-x64.AppImage
 ./handu-forge-<version>-linux-x64.AppImage
 ```
 
+On Linux the app draws its own title bar. If that does not suit your desktop, choose Settings → Appearance → Title bar → System, or start it once with:
+
+```bash
+HDS_SYSTEM_FRAME=1 handu-forge
+```
+
+`HDS_SYSTEM_FRAME=0` asks for the app's own bar. The choice and the window's size are in `~/.config/handuforge/window.ini`. If you delete that file, the defaults apply again.
+
 ## Windows
 
 Run the setup program. Releases are not code-signed yet, so Windows SmartScreen may warn about an unrecognised publisher: choose **More info**, then **Run anyway**. With Smart App Control on, Windows blocks the installer and offers no way round. Schedules run only while the app is open: the background runtime is not included on Windows yet.
@@ -46,7 +54,7 @@ Open the `.dmg` and drag the app to Applications. Until releases are signed and 
 
 ## Upgrading
 
-Install the new version over the old one, or use Settings → Updates. Your projects, settings, connections and history stay where they are. The app's database is migrated on first start, after a backup is taken.
+Install the new version over the old one, or use Settings → Updates. Your projects, settings, connections and history stay where they are. The app's database is migrated on first start, after a backup is taken. On Linux, close the running app before you start the new version: a new start only shows the window of the copy that still runs.
 
 On Linux, the `.deb` asks running background runtimes to stop first. They let runs in progress finish, for up to 60 seconds. systemd starts the service again 10 seconds later, on the new version. This works for a service registered by this version or a later one. For one registered earlier, click **Remove** and then **Start with the system** under Settings → Background runtime once, or it stays stopped until you next log in.
 

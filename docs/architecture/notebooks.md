@@ -12,7 +12,7 @@ The Notebooks workspace (Ctrl+9, under Work) edits and runs Jupyter notebooks ke
 ```
 <project>/notebooks/
   report.ipynb                # nbformat 4, sorted keys, sources as line lists
-  .history/                   # removed notebooks, moved here, never erased
+  .history/                   # removed and overwritten notebooks, never erased
 
 <data_dir>/
   trusted-notebooks.json      # canonical path → SHA-256 of the code cells, parameters, warehouse and environment
@@ -55,6 +55,9 @@ Environments:
 | Raw | raw cell | not run |
 
 - `metadata.hds` holds `warehouse`, `environment` and `parameters`.
+- Each run is recorded in the cell's metadata as `hds.run`: the SHA-256 of the source that ran, the status, the time taken and the execution count, where they are known. It holds no source text and no time stamp, and it is not part of the fingerprint used for trust. If the count in the file differs from the recorded one, or the record has none and the cell does, another program ran the cell and the record is ignored.
+- A save is refused when the file is no longer the one the editor read (HDS-153). The person then saves a copy, overwrites it (the version on disk goes to `.history/` first) or opens it again.
+- The engine's reason for refusing a cell comes through the event stream of `kernel_execute`. An error returned beside a stream reaches no caller in Dart (HDS-181).
 - Saving is atomic (temporary file plus rename). The editor autosaves 800 ms after a change and before every run.
 - Run All stops at the first failing cell.
 - Shift+Enter runs a cell and selects the next; Ctrl+Enter runs it.

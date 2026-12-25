@@ -1,6 +1,6 @@
 # Known issues
 
-What does not work yet, or works with limits, in the current version (0.2.1). The details are in:
+What does not work yet, or works with limits, in the current version (0.2.1 and the unreleased changes after it). The details are in:
 - [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md): what is built;
 - [ISSUE_REGISTER.md](ISSUE_REGISTER.md): defects and their fixes;
 - [TEST_REPORT.md](TEST_REPORT.md): what was verified, and how.
@@ -11,7 +11,9 @@ What does not work yet, or works with limits, in the current version (0.2.1). Th
 - **macOS: Apple Silicon only.** There is no Intel version.
 - **Windows: one opener per DuckDB file.** A DuckDB file that is open in a connection cannot be opened by a scheduled pipeline at the same time (HDS-145).
 - **Background runtime: Linux only.** On Windows and macOS schedules run only while the app is open (no service, named-pipe or launchd adapter yet), and the packages do not include `hds-runtime`.
-- **Window frame:** on Linux the desktop draws the window's title bar and buttons (ADR-0057). That was checked in tests and under Xvfb, not yet on a KDE Plasma or GNOME desktop. The app-drawn frame on Windows and macOS (ADR-0033) has not been checked by hand there.
+- **Title bar on Linux:** the app draws it (ADR-0061). That was checked with KDE's KWin on Wayland and X11 in a virtual display, not yet on GNOME, Sway, Hyprland, XFCE or a real graphics card. If yours looks wrong, start with `HDS_SYSTEM_FRAME=1` or choose Settings > Appearance > Title bar > System. The app-drawn frame on Windows and macOS has not been checked by hand there.
+- **At 800 x 560** a dialog of full height can reach under the window buttons.
+- **Two running copies after an update:** a new start shows the window of the copy that still runs. Close it first.
 - **AppImage icon:** an AppImage started straight from a download has no installed desktop entry, so some desktops show a generic window icon. Integrate it with the desktop (for example with AppImageLauncher or Gear Lever), or use the `.deb`.
 - **Login triggers** read systemd-logind, so they work only on Linux with systemd.
 - **Kernel memory and processor limits** apply on Linux only.
@@ -31,9 +33,10 @@ What does not work yet, or works with limits, in the current version (0.2.1). Th
 - **Source control:** **Sign In with GitHub** appears only in builds made with a GitHub OAuth client id; current builds have none, so paste a token instead. It has not been tried against github.com itself. No SSH remotes, LFS, submodules or rebase.
 - **Data quality:** custom Python rules check warehouse tables only, and read the whole table into memory.
 - **Network isolation of Python workers (D14):** on Linux 6.7 or later, offline mode (or **Block network access for Python**) cuts kernels and the programs they start off from the network. Unix sockets stay open. On Windows, macOS and older Linux such kernels are refused, so offline mode stops notebooks and Python activities there. Otherwise Python code runs with your account's network access.
-- **Data Preparation:** no Python or Spark steps (Spark runs in notebooks and Spark activities). Previews show the first rows, not a sample.
+- **Data Preparation:** no Python or Spark steps (Spark runs in notebooks and Spark activities). Previews show the first rows, not a sample. Decimal numbers from database tables keep about 15 digits (HDS-165).
 - **Data Explorer:** no Avro, ORC, Arrow IPC, PDF or ZIP files.
-- **Connections:** no SSH tunnels, proxies, data editing or import.
+- **Connections:** no SSH tunnels, proxies, data editing or import. Only PostgreSQL, MySQL, MariaDB, SQLite and DuckDB; servers that merely speak their protocols are not supported (HDS-164). Not tested: MySQL and MariaDB over TLS, PostgreSQL sign-in with a client certificate.
+- **Data Modeler:** some native types, generated and identity columns, and foreign keys to other schemas do not survive an import (HDS-158 to HDS-161). Column changes on MySQL and MariaDB are listed, not made (HDS-156).
 - **Installers:** no repair option. Clean-machine install, upgrade and uninstall tests have not been run on any system.
 
 ## Limits and behaviour to know
@@ -44,6 +47,9 @@ What does not work yet, or works with limits, in the current version (0.2.1). Th
 - **SQL-condition triggers** check at most once a minute, and only keep a hash of the value they saw.
 - **File-arrival triggers** scan the folder every 5 seconds; they do not use OS file notifications.
 - **Schedules pinned to a Git commit** read their recipes, notebooks and scripts from the project folder. They refuse to run while those files differ from the commit, so check the commit out (or discard the edits) before the run. A checkout that converts line endings (`core.autocrlf`) makes a recipe differ from the commit; save the schedule again after such a checkout.
+- **Edits in the last fraction of a second** before the window closes, after the final save, are not kept.
+- **An earlier version's data can stay hidden** if 0.2.1 already started on an empty new data folder: the older folder is untouched, but not shown (HDS-149).
+- **Very large text** is cut off in the rows of data grids (HDS-194).
 - **Accessibility:** contrast, labels and target sizes are checked automatically on every workspace in both themes. Screen readers (NVDA, VoiceOver, Orca) have not been tried with the app.
 - **The Messages panel** keeps notices for the current session only.
 

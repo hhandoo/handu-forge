@@ -2,6 +2,14 @@
 
 `scripts/package/bundle_python.sh <bundle-dir> linux-x64` puts CPython and the notebook packages into `<bundle-dir>/python` (ADR-0051). `scripts/package/linux.sh` runs it unless `HDS_BUNDLE_PYTHON=0`.
 
+The script ends by sealing the runtime (ADR-0065): byte code is compiled by content (`compileall -f`), then `python_manifest.py` writes the `EXTERNALLY-MANAGED` marker and `hds-manifest.json` and takes the write permission from the files. **Nothing may change below `python/` afterwards.** Check it with Python 3.11 or newer; this changes nothing:
+
+```bash
+python/bin/python3 -I -B scripts/package/python_manifest.py --check <bundle-dir>/python
+```
+
+`scripts/ci/smoke-bundle.sh` runs that check, tries a `pip install` that must be refused, and checks again. Two tests in `crates/kernel/tests/environments.rs` need such a runtime with ipykernel; with another Python they return early.
+
 ## Updating the pins
 
 1. Choose a python-build-standalone release.

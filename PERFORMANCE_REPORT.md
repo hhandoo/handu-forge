@@ -2,6 +2,29 @@
 
 Measured timings only. Each section says how the numbers were produced, so they can be reproduced. Nothing here is an estimate.
 
+## Start of the app on Linux (ADR-0061, unreleased, 2026-12-25)
+
+- **Machine:** 12th Gen Intel(R) Core(TM) i7-12700K, 20 threads. Nested KWin 6.3.6 on Wayland in a virtual display, software rendering, 10 warm starts each, medians.
+
+| Round | First picture | Workbench |
+| --- | ---: | ---: |
+| 0.2.1, computer fairly quiet | 266 ms | 367 ms |
+| New start, same conditions | 107 ms | 340 ms |
+| New start after review (`472d807`), computer loaded | 126 ms | 464 ms |
+
+The last round has no figure for 0.2.1 under the same load, so it cannot be compared with the others. A cold start and real graphics cards were not measured.
+
+## Check of the bundled Python (ADR-0065, unreleased, 2026-12-25)
+
+- **What:** the bundled Python 3.12.16 with its packages, 499,894,937 bytes in 19,331 files, on the same computer, release build: `cargo test -p hds-kernel --release --locked --test kernel -- --ignored --nocapture` with `HDS_TEST_BUNDLE_DIR`.
+
+| Check | In memory (tmpfs) | Disk, warm |
+| --- | ---: | ---: |
+| Quick, before the first kernel | 107 ms | 76 to 80 ms |
+| Full, reads every file | 545 ms | 0.41 s |
+
+The two columns are separate runs. A cold disk was not measured.
+
 ## Spark in local mode (Phase 7, ADR-0053, unreleased, 2026-12-21)
 
 ### How it was run

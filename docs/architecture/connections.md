@@ -4,7 +4,8 @@
 
 | Layer | Location | Responsibility |
 | --- | --- | --- |
-| Drivers | `crates/connectors` (`postgres_conn`, `mysql_conn`, `sqlite_conn`, `duckdb_conn`) | Protocol, metadata catalogs, cancellation, TLS, read-only enforcement |
+| Databases | `crates/connectors/src/engines` | One descriptor per database: form fields, sign-in, TLS, capabilities, SQL rules, tested versions (ADR-0064) |
+| Adapters | `crates/connectors/src/adapters` (`postgres`, `mysql`, `sqlite`, `duckdb`) | Protocol, metadata catalogs, cancellation, TLS, read-only enforcement |
 | Abstraction | `hds_connectors::{Connector, Capabilities, connect, execute_with_timeout}` | Uniform API; network policy check; query timeout watchdog |
 | Profiles | `hds_metadata::connections` (app.sqlite migration v2), `hds_connectors::profiles` | Folders, profiles, typed settings, import/export, duplicate |
 | Secrets | `hds_credentials` (`OsVault`, `EncryptedFileVault`, `sealed`) | Password storage (see ADR-0012) |

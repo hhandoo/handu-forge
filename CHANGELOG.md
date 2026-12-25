@@ -4,9 +4,59 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+This version changes how the app looks and starts, and closes many ways in which edits could be lost. It moves no folders and changes no file formats. Tested on Linux only so far.
+
+### Added
+
+- **One title bar on Linux**, drawn by the app: drag it, double-click it, right-click it for the desktop's window menu. Window buttons and dragging also work while a dialog is open. The window remembers its size. Settings > Appearance > Title bar gives your desktop's own bar back at the next start; `HDS_SYSTEM_FRAME` decides over it (ADR-0061, HDS-148).
+- Starting handuFORGE again shows the window that is already open. `--new-window` opens another (Linux).
+- If the app cannot start, it says why, names the data and log folders when they are known, and offers Try again, Copy details, Open log folder and Quit (HDS-167).
+- New connections start with a searchable list of database types that says how far each was tested.
+- Notebooks: when something else, such as a Git pull or Jupyter, changed the open notebook, you choose: save your version as a copy, overwrite the file (their version is first copied to `notebooks/.history`), or open it again (HDS-153).
+- Notebooks: a cell that was changed after it ran says "Edited since last run", also after the notebook is opened again. A running SQL cell can be stopped.
+- Pipelines: activity boxes can be selected, opened and removed from the keyboard.
+- "Go to data modeler" in the menu and the command palette.
+- Linux packages: the bundled Python carries a list of its files. Before the first notebook starts, and before scheduled runs, the app looks for missing or changed files and names one if the installation is damaged (ADR-0065).
+
 ### Changed
 
-- Documentation: a new README with screenshots, a documentation index and a support page. The installation guide, user guide and known issues are up to date for 0.2.1.
+- **A new look, shared with handuLINK**: graphite surfaces, one gold accent, IBM Plex Sans and Mono, dark and light (ADR-0063). Keyboard focus has a clear ring, toolbars fit an 800 by 560 window, and buttons that delete or discard are red in every confirmation. The logo has the same visible size in all icons.
+- The menus are in the menu button beside the product name, project commands in the menu with the project's name, and the search box in the middle opens the command palette.
+- Messages appear as small cards at the bottom right. Information leaves after 4 seconds, errors after 15.
+- On Linux the window appears at once with the logo and turns into the workbench as soon as it is ready. Nothing is delayed for show.
+- Texts use US spelling ("Catalog", "canceled") and count naturally ("1 row", "2 rows").
+- Notebooks: Shift+Enter runs the cell and goes on in the next one; after the last cell it adds a new Python cell. On Windows, Stop is disabled for Python cells and says to restart the kernel.
+- Notebooks no longer see packages installed with `pip install --user`. They could replace the bundled ones. Add such a package to an environment (HDS-163).
+- A pipeline runs, and is scheduled, only as it is on screen. If it cannot be saved it is not run, and a message says so (HDS-187).
+- A pipeline that runs SQL on a connection whose database type is not known on this computer asks for approval.
+- The Data Modeler no longer writes `MODIFY COLUMN` for MySQL and MariaDB. That statement drops a column's comment, `AUTO_INCREMENT`, `ON UPDATE` and character set when they are not repeated, so the change is listed for you to make by hand (HDS-156).
+- Foreign key columns added in the Data Modeler are named by the engine's rules (boxes gives box_id). Existing models are not changed.
+- The publisher in the app's metadata and installers is "handuFORGE contributors". On Windows, upgrades still find the existing installation.
+- Documentation: a new README with screenshots, a documentation index and a support page.
+
+### Security
+
+- A saved password is only used for the server, sign-in method and TLS settings it was saved for. Changing one of these asks for the password again, and the engine refuses to keep it otherwise (HDS-174).
+- The Python that comes with the app can no longer be changed by package operations in the app, and `pip` refuses to change it (HDS-162).
+- SQL Studio no longer runs statements on a connection that was chosen, or opened again, after they were checked. A result can be exported only from the session it came from (HDS-177).
+
+### Fixed
+
+- **Edits are kept.** Notebooks, recipes, pipelines and data models that cannot be saved stay open with their edits, and so does the project; a notice says why. Saves never overlap. Switching projects saves everything into its own project first. Closing the app saves open work, also what is still being typed, and asks when something cannot be saved. An update is not installed over unsaved work (HDS-150 to HDS-152, HDS-169 to HDS-173, HDS-188).
+- Open SQL tabs that could not be read at launch are no longer replaced. They come back as soon as they can be read (HDS-172).
+- Notebooks: a Python cell that may not run keeps its last output, and a notice gives the reason (HDS-181). Stop also holds back cells that have not started. Restarting a kernel is no longer reported as a crash. An environment or warehouse that does not exist here is shown by its name with "(not found)".
+- Data Modeler: importing a model file works (HDS-155). A comparison with a database of more than 500 tables no longer proposes to create or drop tables that were not read (HDS-157).
+- Connections: settings saved while a connection is being opened, such as read-only, are no longer ignored (HDS-175). Moving a saved password to another vault no longer loses it. A typing error in the port is reported instead of being read as 0. A refused save says why inside the dialog.
+- An empty handuFORGE data folder no longer hides the data of an earlier version (HDS-149). Network settings saved by another version no longer stop the start.
+- Linux packages: scheduled notebooks run by the background runtime find the bundled Python and Spark (HDS-179). This does not yet apply to the AppImage.
+- Linux: a crash when the app was closed while starting (HDS-178). The desktop entry no longer says that the app opens files (HDS-168).
+- Ctrl+W closes the query tab in use and never a tab of a hidden page (HDS-184). A document tab's menu acts on its own tab (HDS-185). Delete removes the step or box with the keyboard focus (HDS-186).
+- Source control loads the history after a change of project, shows an error with "Try again" when the state cannot be read, and keeps a commit message typed while a commit runs (HDS-189).
+- Updates: the update dialog opens once, and a failed download shows why.
+- Times are local everywhere: SQL history, model versions, last connected, the last update check and the warehouse's load history (HDS-182).
+- Catalog: the overview no longer fails for a connection name with a percent sign beside a non-ASCII letter (HDS-190).
+- Home and the audit log say when something could not be read instead of showing it as empty.
+- Screen readers can press toolbar and progress buttons and move the divider between two panes.
 
 ## [0.2.1] - 2026-12-24
 

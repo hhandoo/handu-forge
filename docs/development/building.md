@@ -49,7 +49,7 @@ Useful environment variables:
 | --- | --- |
 | `HDS_DATA_DIR` | Use this directory for application data, logs and cache (development, portable runs, tests). |
 | `HDS_LOG` | Log filter, e.g. `debug` or `hds_updater=trace`. |
-| `HDS_SYSTEM_FRAME` | Windows and macOS: `1` keeps the operating system's title bar and buttons instead of the app-drawn window frame (ADR-0033). Linux always uses the system's frame (ADR-0057), for window managers that cannot move or resize an undecorated window. |
+| `HDS_SYSTEM_FRAME` | `1` keeps the operating system's title bar and buttons instead of the app-drawn window frame (ADR-0033, ADR-0061), for window managers that cannot move or resize an undecorated window. On Linux, `0` asks for the app's frame, and either value wins over Settings > Appearance > Title bar. |
 | `HDS_GITHUB_OWNER`, `HDS_GITHUB_REPOSITORY`, `HDS_UPDATE_PUBLIC_KEY` | Build-time update source (see `docs/architecture/updater.md`). |
 
 ### Versions recorded at build time

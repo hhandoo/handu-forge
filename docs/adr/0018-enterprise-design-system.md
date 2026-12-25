@@ -1,6 +1,6 @@
 # ADR-0018: Enterprise visual design: bundled fonts, dark chrome, shared surfaces
 
-- **Status:** Accepted
+- **Status:** Accepted. Colours revised by [ADR-0058](0058-design-language-v2.md); fonts, colours and type superseded by [ADR-0063](0063-design-language-v3.md).
 - **Date:** 2026-12-19
 
 ## Context

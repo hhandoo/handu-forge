@@ -62,3 +62,5 @@ No non-OSI source-available licence (SSPL, BUSL, Elastic, Commons Clause) was fo
 
 1. Counsel: L1 (already-published copies), L2, L3, L4, L13, L14 and export control.
 2. Owner: whether to publish JRE sources with each release or give a written offer (L2); the logo provenance statement (L13); whether to commission a trademark search (L14).
+
+**Note, 2026-12-25 (row L10):** the app now ships IBM Plex Sans and IBM Plex Mono instead of Inter and JetBrains Mono. Same licence (OFL 1.1), same duties; the text is in `packages/design_system/fonts/IBMPlex-OFL.txt`, and the versions are in `docs/development/dependencies.md`.
