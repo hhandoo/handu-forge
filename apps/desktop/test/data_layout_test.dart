@@ -1,6 +1,9 @@
 // The Explorer, the Warehouse and Data preparation with real content: they
 // fit the smallest window, their rows work from the keyboard, and their text
 // follows docs/DESIGN.md.
+import 'dart:async';
+import 'dart:typed_data';
+
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,6 +23,73 @@ import 'prep_test.dart' show QueueDialogs, openRecipe, settle;
 import 'warehouse_test.dart' show key, tab, withSales;
 
 const Size smallest = Size(800, 560);
+
+/// Profiles wait for [workGate].
+class BusyEngine extends FakeEngine {
+  BusyEngine({super.rowCount});
+
+  Completer<void>? workGate;
+
+  @override
+  Future<List<ColumnProfileDto>> datasetProfile(int handle) async {
+    await workGate?.future;
+    return super.datasetProfile(handle);
+  }
+}
+
+/// Opens `*.xlsx` as a workbook with many sheets.
+class WorkbookEngine extends FakeEngine {
+  static const List<String> sheets = <String>[
+    'Orders',
+    'A sheet with a rather long name',
+    'Broken',
+    'S4',
+    'S5',
+    'S6',
+    'S7',
+    'S8',
+    'S9',
+    'S10',
+  ];
+
+  @override
+  Future<FileDetection> detectFile(String path) async => path.endsWith('.xlsx')
+      ? FileDetection(
+          path: path,
+          fileName: path.split('/').last,
+          kind: 'xlsx',
+          kindLabel: 'Excel workbook',
+          viewer: ViewerType.spreadsheet,
+          sizeBytes: 9000,
+        )
+      : await super.detectFile(path);
+
+  @override
+  Future<WorkbookOpened> openWorkbook(String path) async => const WorkbookOpened(handle: 1, sheets: sheets);
+
+  @override
+  Future<SheetPageDto> workbookPage(int handle, String sheet, int offset, int limit, bool firstRowIsHeader) async {
+    calls.add('workbookPage:$sheet:$firstRowIsHeader');
+    if (sheet == 'Broken') {
+      throw Exception('the sheet cannot be read');
+    }
+    return SheetPageDto(
+      sheet: sheet,
+      totalRows: 1,
+      totalColumns: 2,
+      headers: const <String>['id', 'total'],
+      inferredTypes: const <String>['number', 'number'],
+      offset: offset,
+      rows: const <List<String?>>[
+        <String?>['1', '42'],
+      ],
+      formulaRows: Uint32List.fromList(<int>[0]),
+      formulaCols: Uint32List.fromList(<int>[1]),
+      formulaTexts: const <String>['=A1*42'],
+      errorCells: 1,
+    );
+  }
+}
 
 Future<AppScope> pumpAt(WidgetTester tester, FakeEngine engine, Size size, Workspace workspace) async {
   tester.view.physicalSize = size;
@@ -65,6 +135,18 @@ void expectPlainText(WidgetTester tester, String where) {
 }
 
 void main() {
+  test('a step says how many rules or replacements it has', () {
+    final recipe = RecipeDoc.fromJson('{}');
+    const one = <Object?>[<String, Object?>{}];
+    const two = <Object?>[<String, Object?>{}, <String, Object?>{}];
+    String describe(String op, String list, Object? items) =>
+        describeStep(<String, Object?>{'op': op, 'name': 'size', 'column': 'city', list: items}, recipe);
+    expect(describe('conditional', 'rules', one), 'size from 1 rule');
+    expect(describe('conditional', 'rules', two), 'size from 2 rules');
+    expect(describe('replace_values', 'mappings', one), 'city: 1 replacement');
+    expect(describe('replace_values', 'mappings', two), 'city: 2 replacements');
+  });
+
   test('counts read as words', () {
     expect(groupDigits(999), '999');
     expect(groupDigits(1234567), '1,234,567');
@@ -111,6 +193,110 @@ void main() {
       await settle(tester);
       expect(tester.takeException(), isNull, reason: 'console');
       expectPlainText(tester, 'console');
+    });
+
+    testWidgets('a workbook shows its sheets as tabs at $at', (WidgetTester tester) async {
+      final engine = WorkbookEngine();
+      final scope = await pumpAt(tester, engine, size, Workspace.explorer);
+      await scope.explorer.openFile('/data/book.xlsx');
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.textContaining('1 formula on first page (cached values shown)'), findsOneWidget);
+      expectPlainText(tester, 'workbook');
+
+      await tester.tap(find.text('First row is header'));
+      await settle(tester);
+      expect(engine.calls.last, 'workbookPage:Orders:false');
+
+      final broken = tab('Broken');
+      await tester.ensureVisible(broken);
+      await tester.pumpAndSettle();
+      await tester.tap(broken);
+      await settle(tester);
+      expect((scope.explorer.activeTab! as SheetTab).activeSheet, 'Broken');
+      expect(find.textContaining('the sheet cannot be read'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('toolbars fit $at while work is running, with larger text and long names', (WidgetTester tester) async {
+      // The rows of the data grid have a fixed height, so text is only made
+      // larger where no grid is shown.
+      void textScale(double v) => tester.platformDispatcher.textScaleFactorTestValue = v;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      const longName = 'a_name_that_is_much_longer_than_any_menu_or_toolbar_has_room_for_in_a_small_window';
+      final engine = BusyEngine(rowCount: 1234567);
+      engine.warehouses.addAll(withSales().warehouses);
+      engine.warehouses[longName] = FakeWarehouse();
+      final scope = await pumpAt(tester, engine, size, Workspace.explorer);
+
+      await scope.explorer.openFile('/data/people.csv');
+      final dataset = scope.explorer.activeTab! as DatasetTab;
+      dataset.setSearch('ada');
+      engine.workGate = Completer<void>();
+      final profile = dataset.loadProfile();
+      await tester.pump(const Duration(seconds: 1));
+      expect(tester.takeException(), isNull, reason: 'profile');
+      engine.workGate!.complete();
+      await profile;
+      final console = scope.explorer.openSqlConsole(initialSql: 'SELECT 1');
+      textScale(1.3);
+      engine.sqlGate = Completer<void>();
+      final run = console.run();
+      await tester.pump(const Duration(seconds: 1));
+      expect(tester.takeException(), isNull, reason: 'console');
+      textScale(1);
+      engine.sqlGate!.complete();
+      engine.sqlGate = null;
+      await run;
+      await settle(tester);
+
+      scope.app.setWorkspace(Workspace.warehouse);
+      textScale(1.3);
+      await scope.warehouse.open(longName);
+      await settle(tester);
+      expect(tester.takeException(), isNull, reason: 'long warehouse name');
+      engine.warehouseGate = Completer<void>();
+      await scope.warehouse.open('sales');
+      await settle(tester);
+      final load = scope.warehouse.load(
+        const WarehouseLoadRequestDto(
+          schema: 'main',
+          table: 'orders',
+          sourceKind: 'query',
+          sourcePath: '',
+          sourceFormat: 'auto',
+          sourceSql: 'SELECT 1',
+          mode: 'append',
+          keys: <String>[],
+          watermark: '',
+          deleteMissing: false,
+          createIfMissing: true,
+        ),
+      );
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byKey(key('wh-cancel')), findsOneWidget);
+      expect(tester.takeException(), isNull, reason: 'load');
+      textScale(1);
+      engine.warehouseGate!.complete();
+      await load;
+      await settle(tester);
+
+      await scope.app.createProject('/home/projects', 'Demo');
+      scope.app.setWorkspace(Workspace.prep);
+      await openRecipe(tester, scope, engine, <Map<String, Object?>>[newStep('distinct', 's1')]);
+      scope.prep.rename(longName);
+      await settle(tester);
+      await tester.ensureVisible(find.byTooltip('Columns and types'));
+      await tester.tap(find.byTooltip('Columns and types'));
+      await settle(tester);
+      textScale(1.3);
+      engine.prepGate = Completer<void>();
+      unawaited(scope.prep.reload());
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byKey(key('prep-stop')), findsOneWidget);
+      expect(tester.takeException(), isNull, reason: 'recipe');
+      engine.prepGate!.complete();
+      await settle(tester);
     });
 
     testWidgets('every Warehouse view and dialog fits $at', (WidgetTester tester) async {
@@ -214,6 +400,58 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await settle(tester);
     expect(scope.prep.selected, -1);
+  });
+
+  testWidgets('Delete removes the step with the keyboard focus, and arrow keys take the focus along', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    final scope = await pumpAt(tester, engine, const Size(1440, 900), Workspace.prep);
+    await scope.app.createProject('/home/projects', 'Demo');
+    await openRecipe(tester, scope, engine, <Map<String, Object?>>[
+      for (final id in <String>['s1', 's2', 's3', 's4']) newStep('distinct', id),
+    ]);
+    List<Object?> ids() => <Object?>[for (final s in scope.prep.recipe!.steps) s['id']];
+    scope.prep.select(0);
+    await settle(tester);
+    await tabTo(tester, find.byKey(key('step-s3')));
+    expect(scope.prep.selected, 0);
+    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+    await settle(tester);
+    expect(ids(), <String>['s1', 's2', 's4']);
+
+    // The arrows go on working after the step with the focus is gone, and
+    // Delete then means the step they selected.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await settle(tester);
+    expect(scope.prep.selected, 1);
+    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+    await settle(tester);
+    expect(ids(), <String>['s1', 's4']);
+    await tabTo(tester, find.byKey(key('step-s1')));
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await settle(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+    await settle(tester);
+    expect(ids(), <String>['s1']);
+
+    // The source cannot be removed, and Delete on it spares the selected step.
+    expect(scope.prep.selected, 0);
+    await tabTo(tester, find.byKey(key('step-source')));
+    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+    await settle(tester);
+    expect(ids(), <String>['s1']);
+  });
+
+  testWidgets('the facts under a view are read apart', (WidgetTester tester) async {
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildHdsTheme(Brightness.dark),
+        home: const InfoLine(parts: <String>['3 rows', '2 columns', '/data/people.csv']),
+      ),
+    );
+    expect(find.bySemanticsLabel('3 rows, 2 columns, /data/people.csv'), findsOneWidget);
+    semantics.dispose();
   });
 
   testWidgets('the load dialog enables its button as the source is typed', (WidgetTester tester) async {

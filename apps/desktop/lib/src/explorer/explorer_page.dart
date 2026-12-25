@@ -439,11 +439,16 @@ class _ProfilePanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.hds;
     if (tab.profiling) {
-      return LongOperationPanel(
-        title: 'Profiling columns',
-        stage: 'Computing counts, nulls, distinct values and ranges',
-        startedAt: tab.profileStartedAt ?? DateTime.now(),
-        onCancel: tab.cancel,
+      return Center(
+        child: SingleChildScrollView(
+          primary: false,
+          child: LongOperationPanel(
+            title: 'Profiling columns',
+            stage: 'Computing counts, nulls, distinct values and ranges',
+            startedAt: tab.profileStartedAt ?? DateTime.now(),
+            onCancel: tab.cancel,
+          ),
+        ),
       );
     }
     if (tab.profileError != null) {
@@ -540,13 +545,17 @@ class _SheetView extends StatelessWidget {
                 alignment: AlignmentDirectional.centerStart,
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 220),
-                  child: CheckboxListTile(
-                    dense: true,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: HdsSpace.xs),
-                    controlAffinity: ListTileControlAffinity.leading,
-                    title: const Text('First row is header', maxLines: 1, overflow: TextOverflow.ellipsis),
-                    value: tab.firstRowIsHeader,
-                    onChanged: tab.loading ? null : (bool? v) => tab.setHeaderMode(v ?? true),
+                  // A list tile paints on the nearest Material, which the toolbar's colour would cover.
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: CheckboxListTile(
+                      dense: true,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: HdsSpace.xs),
+                      controlAffinity: ListTileControlAffinity.leading,
+                      title: const Text('First row is header', maxLines: 1, overflow: TextOverflow.ellipsis),
+                      value: tab.firstRowIsHeader,
+                      onChanged: tab.loading ? null : (bool? v) => tab.setHeaderMode(v ?? true),
+                    ),
                   ),
                 ),
               ),

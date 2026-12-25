@@ -463,6 +463,20 @@ class _RecipeEditorState extends State<_RecipeEditor> {
     }
   }
 
+  /// Delete on step [index], which has the keyboard focus. The list takes the
+  /// focus, or its keys would stop working with the step gone.
+  void _removeFocused(int index) {
+    _listFocus.requestFocus();
+    _ctl.removeStep(index);
+  }
+
+  /// Selects [step] with an arrow key. The focus leaves the step it was on, so
+  /// that Delete means the selected one.
+  void _selectByKey(int step) {
+    _listFocus.requestFocus();
+    _ctl.select(step);
+  }
+
   Map<ShortcutActivator, VoidCallback> get _shortcuts => <ShortcutActivator, VoidCallback>{
     const SingleActivator(LogicalKeyboardKey.keyZ, control: true): _ctl.undo,
     const SingleActivator(LogicalKeyboardKey.keyZ, meta: true): _ctl.undo,
@@ -472,8 +486,8 @@ class _RecipeEditorState extends State<_RecipeEditor> {
     const SingleActivator(LogicalKeyboardKey.keyS, control: true): () => unawaited(_ctl.flush()),
     const SingleActivator(LogicalKeyboardKey.keyS, meta: true): () => unawaited(_ctl.flush()),
     const SingleActivator(LogicalKeyboardKey.delete): _removeSelected,
-    const SingleActivator(LogicalKeyboardKey.arrowUp): () => _ctl.select(_ctl.selected - 1),
-    const SingleActivator(LogicalKeyboardKey.arrowDown): () => _ctl.select(_ctl.selected + 1),
+    const SingleActivator(LogicalKeyboardKey.arrowUp): () => _selectByKey(_ctl.selected - 1),
+    const SingleActivator(LogicalKeyboardKey.arrowDown): () => _selectByKey(_ctl.selected + 1),
   };
 
   @override
@@ -502,7 +516,9 @@ class _RecipeEditorState extends State<_RecipeEditor> {
                   focusNode: _listFocus,
                   child: Listener(
                     onPointerDown: (_) => _listFocus.requestFocus(),
-                    child: HdsPanel(child: _StepList(controller: _ctl)),
+                    child: HdsPanel(
+                      child: _StepList(controller: _ctl, onDelete: _removeFocused),
+                    ),
                   ),
                 ),
               ),
@@ -804,9 +820,12 @@ class AddStepButton extends StatelessWidget {
 }
 
 class _StepList extends StatelessWidget {
-  const _StepList({required this.controller});
+  const _StepList({required this.controller, required this.onDelete});
 
   final PrepController controller;
+
+  /// The Delete key on a step with the keyboard focus.
+  final ValueChanged<int> onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -823,6 +842,7 @@ class _StepList extends StatelessWidget {
           selected: ctl.selected == -1,
           state: ctl.stateOf(-1),
           onTap: () => ctl.select(-1),
+          onDelete: () {},
         ),
         for (final (i, s) in r.steps.indexed)
           _StepTile(
@@ -835,6 +855,7 @@ class _StepList extends StatelessWidget {
             enabled: s['enabled'] != false,
             state: ctl.stateOf(i),
             onTap: () => ctl.select(i),
+            onDelete: () => onDelete(i),
             onToggle: () => ctl.toggleStep(i),
             menu: (String v) => switch (v) {
               'up' => ctl.moveStep(i, -1),
@@ -866,6 +887,7 @@ class _StepTile extends StatelessWidget {
     required this.subtitle,
     required this.selected,
     required this.onTap,
+    required this.onDelete,
     this.state,
     this.number,
     this.enabled = true,
@@ -880,6 +902,9 @@ class _StepTile extends StatelessWidget {
   final String subtitle;
   final bool selected;
   final VoidCallback onTap;
+
+  /// The Delete key while this, not only the selected step, has the focus.
+  final VoidCallback onDelete;
   final PrepStepStateDto? state;
   final int? number;
   final bool enabled;
@@ -900,66 +925,69 @@ class _StepTile extends StatelessWidget {
     );
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm, vertical: 1),
-      child: HdsPressable(
-        onPressed: onTap,
-        selected: selected,
-        marker: true,
-        padding: const EdgeInsets.fromLTRB(HdsSpace.md, HdsSpace.xs, HdsSpace.xs, HdsSpace.xs),
-        child: Row(
-          children: <Widget>[
-            SizedBox(
-              width: 22,
-              child: Text(number == null ? '' : '$number', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
-            ),
-            Icon(icon, size: HdsSize.iconSm, color: c.textMuted),
-            const SizedBox(width: HdsSpace.sm),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: style),
-                  if (subtitle.isNotEmpty)
-                    Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.text.bodySmall?.copyWith(color: c.textMuted),
-                    ),
-                ],
+      child: CallbackShortcuts(
+        bindings: <ShortcutActivator, VoidCallback>{const SingleActivator(LogicalKeyboardKey.delete): onDelete},
+        child: HdsPressable(
+          onPressed: onTap,
+          selected: selected,
+          marker: true,
+          padding: const EdgeInsets.fromLTRB(HdsSpace.md, HdsSpace.xs, HdsSpace.xs, HdsSpace.xs),
+          child: Row(
+            children: <Widget>[
+              SizedBox(
+                width: 22,
+                child: Text(number == null ? '' : '$number', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
               ),
-            ),
-            if (failed)
-              Tooltip(
-                message: state!.error!,
-                child: Icon(Icons.error_outline, size: HdsSize.iconSm, color: c.danger),
-              ),
-            if (blocked)
-              Tooltip(
-                message: 'Not checked: an earlier step has a problem',
-                child: Icon(Icons.block, size: HdsSize.iconSm, color: c.textMuted),
-              ),
-            if (onToggle != null)
-              ToolbarIconButton(
-                icon: enabled ? Icons.visibility_outlined : Icons.visibility_off_outlined,
-                tooltip: enabled ? 'Disable step' : 'Enable step',
-                onPressed: onToggle,
-              ),
-            if (menu != null)
-              PopupMenuButton<String>(
-                tooltip: 'Step actions',
-                padding: EdgeInsets.zero,
-                icon: const Icon(Icons.more_vert, size: HdsSize.iconMd),
-                onSelected: menu,
-                itemBuilder: (_) => <PopupMenuEntry<String>>[
-                  PopupMenuItem<String>(value: 'up', enabled: canUp, child: const Text('Move up')),
-                  PopupMenuItem<String>(value: 'down', enabled: canDown, child: const Text('Move down')),
-                  const PopupMenuItem<String>(value: 'duplicate', child: Text('Duplicate')),
-                  const PopupMenuItem<String>(value: 'delete', child: Text('Delete step')),
-                ],
-              )
-            else
+              Icon(icon, size: HdsSize.iconSm, color: c.textMuted),
               const SizedBox(width: HdsSpace.sm),
-          ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: style),
+                    if (subtitle.isNotEmpty)
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.text.bodySmall?.copyWith(color: c.textMuted),
+                      ),
+                  ],
+                ),
+              ),
+              if (failed)
+                Tooltip(
+                  message: state!.error!,
+                  child: Icon(Icons.error_outline, size: HdsSize.iconSm, color: c.danger),
+                ),
+              if (blocked)
+                Tooltip(
+                  message: 'Not checked: an earlier step has a problem',
+                  child: Icon(Icons.block, size: HdsSize.iconSm, color: c.textMuted),
+                ),
+              if (onToggle != null)
+                ToolbarIconButton(
+                  icon: enabled ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                  tooltip: enabled ? 'Disable step' : 'Enable step',
+                  onPressed: onToggle,
+                ),
+              if (menu != null)
+                PopupMenuButton<String>(
+                  tooltip: 'Step actions',
+                  padding: EdgeInsets.zero,
+                  icon: const Icon(Icons.more_vert, size: HdsSize.iconMd),
+                  onSelected: menu,
+                  itemBuilder: (_) => <PopupMenuEntry<String>>[
+                    PopupMenuItem<String>(value: 'up', enabled: canUp, child: const Text('Move up')),
+                    PopupMenuItem<String>(value: 'down', enabled: canDown, child: const Text('Move down')),
+                    const PopupMenuItem<String>(value: 'duplicate', child: Text('Duplicate')),
+                    const PopupMenuItem<String>(value: 'delete', child: Text('Delete step')),
+                  ],
+                )
+              else
+                const SizedBox(width: HdsSpace.sm),
+            ],
+          ),
         ),
       ),
     );

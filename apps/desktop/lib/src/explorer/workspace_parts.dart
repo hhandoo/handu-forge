@@ -115,6 +115,8 @@ class InfoLine extends StatelessWidget {
             ],
           ],
         ),
+        // The space between the facts is not text: without this they are read as one word.
+        semanticsLabel: parts.join(', '),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: context.text.bodySmall?.copyWith(color: color ?? c.textMuted),
