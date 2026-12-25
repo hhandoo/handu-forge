@@ -68,7 +68,7 @@ class BusyButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final Widget leading = busy
         ? const HdsSpinner(size: 14, strokeWidth: 2, semanticsLabel: null)
-        : Icon(icon ?? Icons.play_arrow, size: 16);
+        : Icon(icon ?? Icons.play_arrow, size: HdsSize.iconMd);
     return Semantics(
       button: true,
       enabled: !busy && onPressed != null,
@@ -212,7 +212,7 @@ class _LongOperationPanelState extends State<LongOperationPanel> {
                   alignment: Alignment.centerRight,
                   child: OutlinedButton.icon(
                     onPressed: widget.onCancel,
-                    icon: Icon(Icons.stop, size: 16, color: c.danger),
+                    icon: Icon(Icons.stop, size: HdsSize.iconMd, color: c.danger),
                     label: const Text('Cancel'),
                   ),
                 ),

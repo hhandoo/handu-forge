@@ -1,5 +1,8 @@
+import 'dart:ui' show Tristate;
+
 import 'package:design_system/design_system.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -127,5 +130,37 @@ void main() {
     };
     expect(xs['a']! > xs['c']!, isTrue, reason: 'a moved after c: $xs');
     expect(xs['b']! < xs['c']!, isTrue);
+  });
+
+  testWidgets('the keyboard reaches the active tab, switches with the arrows and closes', (WidgetTester tester) async {
+    final log = await _pump(tester);
+    String focused() => FocusManager.instance.primaryFocus!.debugLabel ?? '';
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(focused(), 'tab-a');
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft); // already the first
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    expect(focused(), 'tab-b');
+    expect(tester.getSemantics(find.bySemanticsLabel('Tab File b')).flagsCollection.isSelected, Tristate.isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+    await tester.pump();
+    await tester.pump();
+    expect(log, <String>['close b']);
+    expect(focused(), 'tab-c', reason: 'the focus stays in the strip');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyW);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+    await tester.pump();
+    await tester.pump();
+    expect(log, <String>['close b', 'close c']);
+    // The close button of the active tab is the next stop, not another tab.
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+    await tester.pump();
+    expect(log, hasLength(2), reason: 'Delete on the button inside a tab does nothing');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(log.last, 'close d');
   });
 }

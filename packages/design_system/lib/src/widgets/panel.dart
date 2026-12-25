@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../tokens.dart';
+import 'section_label.dart';
 
 /// Compact panel title bar with optional trailing actions.
 class PanelHeader extends StatelessWidget {
@@ -15,20 +16,16 @@ class PanelHeader extends StatelessWidget {
     final c = context.hds;
     return Container(
       height: HdsSize.headerHeight,
-      padding: const EdgeInsets.only(left: HdsSpace.md, right: HdsSpace.xs),
+      padding: const EdgeInsets.only(left: HdsSpace.lg, right: HdsSpace.xs),
       decoration: BoxDecoration(
-        color: c.panelAlt,
+        color: c.panel,
         border: Border(bottom: BorderSide(color: c.border)),
       ),
       child: Row(
         children: <Widget>[
           if (leading != null) ...<Widget>[leading!, const SizedBox(width: HdsSpace.sm)],
           Expanded(
-            child: Text(
-              title.toUpperCase(),
-              overflow: TextOverflow.ellipsis,
-              style: context.text.labelSmall?.copyWith(color: c.textMuted, letterSpacing: 0.7),
-            ),
+            child: Align(alignment: AlignmentDirectional.centerStart, child: HdsSectionLabel(title)),
           ),
           ...actions,
         ],

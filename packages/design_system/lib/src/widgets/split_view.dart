@@ -47,6 +47,25 @@ class ResizableSplit extends StatefulWidget {
 class _ResizableSplitState extends State<ResizableSplit> {
   late double _extent = widget.initialExtent;
   static const double _handle = 5;
+  bool _focused = false;
+
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addHighlightModeListener(_onMode);
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeHighlightModeListener(_onMode);
+    super.dispose();
+  }
+
+  void _onMode(FocusHighlightMode _) {
+    if (mounted && _focused) {
+      setState(() {});
+    }
+  }
 
   bool get _sizedFirst => widget.sizedPane == SplitPane.first;
 
@@ -73,7 +92,10 @@ class _ResizableSplitState extends State<ResizableSplit> {
           return widget.second;
         }
         final sized = _clamp(_extent, total);
+        final ring = _focused && FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+        final line = ring ? HdsSize.focusWidth : 1.0;
         final divider = Focus(
+          onFocusChange: (bool v) => setState(() => _focused = v),
           onKeyEvent: (FocusNode node, KeyEvent e) {
             if (e is KeyUpEvent) {
               return KeyEventResult.ignored;
@@ -100,7 +122,11 @@ class _ResizableSplitState extends State<ResizableSplit> {
                   width: horizontal ? _handle : null,
                   height: horizontal ? null : _handle,
                   child: Center(
-                    child: Container(width: horizontal ? 1 : null, height: horizontal ? null : 1, color: c.border),
+                    child: Container(
+                      width: horizontal ? line : null,
+                      height: horizontal ? null : line,
+                      color: ring ? c.focusRing : c.border,
+                    ),
                   ),
                 ),
               ),

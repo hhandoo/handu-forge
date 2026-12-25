@@ -231,13 +231,11 @@ class DataGridState extends State<DataGrid> {
         if (mounted) {
           await showDialog<void>(
             context: context,
-            builder: (BuildContext ctx) => AlertDialog(
-              title: Text(colName),
-              content: SizedBox(
-                width: 560,
-                child: SingleChildScrollView(child: SelectableText(value ?? '', style: ctx.mono)),
-              ),
-              actions: <Widget>[TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
+            builder: (BuildContext ctx) => HdsDialog(
+              title: colName,
+              width: 600,
+              content: SelectableText(value ?? '', style: ctx.mono),
+              actions: <Widget>[OutlinedButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
             ),
           );
         }

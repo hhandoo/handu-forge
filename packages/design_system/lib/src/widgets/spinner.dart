@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -101,7 +102,9 @@ class _SpinnerPainter extends CustomPainter {
 }
 
 /// A slim bar with a soft highlight gliding across it: the app's
-/// "working" line at the top of a panel or page while it loads or runs.
+/// "working" line at the top of a panel or page while it loads or runs. With
+/// reduced motion it is a still bar; the smaller [HdsSpinner] keeps turning,
+/// because without it nothing would show that the app is working.
 class HdsActivityBar extends StatefulWidget {
   const HdsActivityBar({super.key, this.height = 2, this.color, this.semanticsLabel = 'Working'});
 
@@ -116,7 +119,17 @@ class HdsActivityBar extends StatefulWidget {
 }
 
 class _HdsActivityBarState extends State<HdsActivityBar> with SingleTickerProviderStateMixin {
-  late final AnimationController _glide = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400))..repeat();
+  late final AnimationController _glide = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400));
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+      _glide.stop();
+    } else if (!_glide.isAnimating) {
+      unawaited(_glide.repeat());
+    }
+  }
 
   @override
   void dispose() {
@@ -132,7 +145,7 @@ class _HdsActivityBarState extends State<HdsActivityBar> with SingleTickerProvid
       width: double.infinity,
       child: RepaintBoundary(
         child: CustomPaint(
-          painter: _ActivityPainter(glide: _glide, color: color),
+          painter: _ActivityPainter(glide: _glide, color: color, still: MediaQuery.maybeDisableAnimationsOf(context) ?? false),
         ),
       ),
     );
@@ -145,14 +158,19 @@ class _HdsActivityBarState extends State<HdsActivityBar> with SingleTickerProvid
 }
 
 class _ActivityPainter extends CustomPainter {
-  _ActivityPainter({required this.glide, required this.color}) : super(repaint: glide);
+  _ActivityPainter({required this.glide, required this.color, required this.still}) : super(repaint: glide);
 
   final Animation<double> glide;
   final Color color;
+  final bool still;
 
   @override
   void paint(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
+    if (still) {
+      canvas.drawRect(rect, Paint()..color = color.withValues(alpha: 0.6));
+      return;
+    }
     canvas.drawRect(rect, Paint()..color = color.withValues(alpha: 0.14));
     // Eased so the highlight slows near the edges, like something settling.
     final t = Curves.easeInOutCubic.transform(glide.value);
@@ -166,7 +184,7 @@ class _ActivityPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_ActivityPainter old) => old.color != color || old.glide != glide;
+  bool shouldRepaint(_ActivityPainter old) => old.color != color || old.glide != glide || old.still != still;
 }
 
 /// A centred spinner with a short line saying what is loading, for panels

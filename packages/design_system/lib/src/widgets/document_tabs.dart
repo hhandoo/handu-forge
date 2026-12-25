@@ -1,7 +1,10 @@
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../tokens.dart';
+import 'dot.dart';
+import 'focus_ring.dart';
 import 'spinner.dart';
 import 'toolbar.dart';
 
@@ -32,8 +35,9 @@ class DocumentTab {
 ///
 /// Interactions: click to activate, middle-click or the close button to
 /// close, right-click for Close / Close Others / Close to the Right /
-/// Close All, and drag to reorder when [onReorder] is given. The active
-/// tab is scrolled into view when it changes.
+/// Close All, and drag to reorder when [onReorder] is given. With the
+/// keyboard, Tab reaches the active tab, Left and Right switch, Delete or
+/// Ctrl+W closes. The active tab is scrolled into view when it changes.
 class DocumentTabStrip extends StatefulWidget {
   const DocumentTabStrip({
     super.key,
@@ -72,12 +76,67 @@ class DocumentTabStrip extends StatefulWidget {
 class _DocumentTabStripState extends State<DocumentTabStrip> {
   final ScrollController _scroll = ScrollController();
   final Map<String, GlobalKey> _keys = <String, GlobalKey>{};
+  final Map<String, FocusNode> _nodes = <String, FocusNode>{};
   String? _shownActive;
+
+  @override
+  void didUpdateWidget(DocumentTabStrip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    var refocus = false;
+    _nodes.removeWhere((String id, FocusNode node) {
+      if (widget.tabs.any((DocumentTab t) => t.id == id)) {
+        return false;
+      }
+      refocus = refocus || node.hasFocus;
+      // The tab that uses it is only taken out of the tree after this build.
+      WidgetsBinding.instance.addPostFrameCallback((_) => node.dispose());
+      return true;
+    });
+    if (refocus) {
+      // The focused tab was closed: stay in the strip.
+      _focusTab(widget.activeIndex);
+    }
+  }
 
   @override
   void dispose() {
     _scroll.dispose();
+    for (final n in _nodes.values) {
+      n.dispose();
+    }
     super.dispose();
+  }
+
+  FocusNode _nodeFor(String id) => _nodes.putIfAbsent(id, () => FocusNode(debugLabel: 'tab-$id'));
+
+  void _focusTab(int i) {
+    if (i >= 0 && i < widget.tabs.length) {
+      _nodeFor(widget.tabs[i].id).requestFocus();
+    }
+  }
+
+  KeyEventResult _onKey(FocusNode _, KeyEvent event) {
+    // Only when a tab itself has the focus, not the button inside it.
+    final from = widget.tabs.indexWhere((DocumentTab t) => _nodes[t.id]?.hasPrimaryFocus ?? false);
+    if (event is KeyUpEvent || from < 0) {
+      return KeyEventResult.ignored;
+    }
+    final keys = HardwareKeyboard.instance;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowLeft || key == LogicalKeyboardKey.arrowRight) {
+      final to = from + (key == LogicalKeyboardKey.arrowRight ? 1 : -1);
+      if (to >= 0 && to < widget.tabs.length) {
+        _focusTab(to);
+        widget.onActivate(to);
+      }
+      return KeyEventResult.handled;
+    }
+    if (event is KeyDownEvent &&
+        (key == LogicalKeyboardKey.delete || (key == LogicalKeyboardKey.keyW && (keys.isControlPressed || keys.isMetaPressed)))) {
+      widget.onClose(from);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   GlobalKey _keyFor(String id) => _keys.putIfAbsent(id, () => GlobalKey(debugLabel: 'tab-$id'));
@@ -151,6 +210,7 @@ class _DocumentTabStripState extends State<DocumentTabStrip> {
       Widget chip = _TabChip(
         key: _keyFor(t.id),
         tab: t,
+        focusNode: _nodeFor(t.id)..skipTraversal = i != widget.activeIndex,
         active: i == widget.activeIndex,
         closeTooltip: widget.closeTooltip,
         onTap: () => widget.onActivate(i),
@@ -166,27 +226,33 @@ class _DocumentTabStripState extends State<DocumentTabStrip> {
     return Container(
       height: 34,
       decoration: BoxDecoration(
-        color: c.panelAlt,
+        // The page's colour, so the active tab joins the panel below it.
+        color: c.canvas,
         border: Border(bottom: BorderSide(color: c.border)),
       ),
       child: Row(
         children: <Widget>[
           Expanded(
-            child: widget.onReorder == null
-                ? ListView(
-                    controller: _scroll,
-                    scrollDirection: Axis.horizontal,
-                    children: <Widget>[for (var i = 0; i < widget.tabs.length; i++) item(i)],
-                  )
-                : ReorderableListView(
-                    scrollController: _scroll,
-                    scrollDirection: Axis.horizontal,
-                    buildDefaultDragHandles: false,
-                    proxyDecorator: (Widget child, int index, Animation<double> a) =>
-                        Material(elevation: 4, color: c.panel, shadowColor: Colors.black26, child: child),
-                    onReorderItem: (int from, int to) => widget.onReorder!(from, to),
-                    children: <Widget>[for (var i = 0; i < widget.tabs.length; i++) item(i)],
-                  ),
+            child: Focus(
+              canRequestFocus: false,
+              skipTraversal: true,
+              onKeyEvent: _onKey,
+              child: widget.onReorder == null
+                  ? ListView(
+                      controller: _scroll,
+                      scrollDirection: Axis.horizontal,
+                      children: <Widget>[for (var i = 0; i < widget.tabs.length; i++) item(i)],
+                    )
+                  : ReorderableListView(
+                      scrollController: _scroll,
+                      scrollDirection: Axis.horizontal,
+                      buildDefaultDragHandles: false,
+                      proxyDecorator: (Widget child, int index, Animation<double> a) =>
+                          Material(elevation: 4, color: c.panel, shadowColor: c.scrim, child: child),
+                      onReorderItem: (int from, int to) => widget.onReorder!(from, to),
+                      children: <Widget>[for (var i = 0; i < widget.tabs.length; i++) item(i)],
+                    ),
+            ),
           ),
           ...widget.trailing,
         ],
@@ -199,6 +265,7 @@ class _TabChip extends StatefulWidget {
   const _TabChip({
     super.key,
     required this.tab,
+    required this.focusNode,
     required this.active,
     required this.closeTooltip,
     required this.onTap,
@@ -207,6 +274,7 @@ class _TabChip extends StatefulWidget {
   });
 
   final DocumentTab tab;
+  final FocusNode focusNode;
   final bool active;
   final String closeTooltip;
   final VoidCallback onTap;
@@ -225,16 +293,10 @@ class _TabChipState extends State<_TabChip> {
     final c = context.hds;
     final t = widget.tab;
     final active = widget.active;
-    final onSurface = Theme.of(context).colorScheme.onSurface;
-    Widget chip = Container(
+    final content = Container(
       constraints: const BoxConstraints(maxWidth: 240),
       padding: const EdgeInsets.only(left: HdsSpace.md, right: HdsSpace.xxs),
       decoration: BoxDecoration(
-        color: active
-            ? c.panel
-            : _hover
-            ? c.hover
-            : null,
         border: Border(
           right: BorderSide(color: c.border),
           top: BorderSide(color: active ? c.accent : Colors.transparent, width: 2),
@@ -243,7 +305,7 @@ class _TabChipState extends State<_TabChip> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Icon(t.icon, size: 14, color: active ? c.accent : c.textMuted),
+          Icon(t.icon, size: HdsSize.iconSm, color: active ? c.accent : c.textMuted),
           const SizedBox(width: HdsSpace.sm),
           Flexible(
             // The tab's own semantics label names it.
@@ -252,11 +314,7 @@ class _TabChipState extends State<_TabChip> {
                 t.title,
                 overflow: TextOverflow.ellipsis,
                 maxLines: 1,
-                style: TextStyle(
-                  fontSize: HdsType.body,
-                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                  color: active ? onSurface : c.textMuted,
-                ),
+                style: context.text.labelLarge?.copyWith(color: active ? c.text : c.textMuted),
               ),
             ),
           ),
@@ -269,49 +327,51 @@ class _TabChipState extends State<_TabChip> {
           // An unsaved background tab shows a dot that turns into the close
           // button on hover; the active tab always shows its close button.
           if (t.dirty && !_hover && !active)
-            SizedBox(
-              width: 28,
-              height: 28,
+            SizedBox.square(
+              dimension: HdsSize.iconButton,
               child: Tooltip(
                 message: 'Unsaved changes',
-                child: Icon(Icons.circle, size: 8, color: c.textMuted),
+                child: Center(child: HdsDot(color: c.textMuted)),
               ),
             )
           else ...<Widget>[
             if (t.dirty)
               Tooltip(
                 message: 'Unsaved changes',
-                child: Icon(Icons.circle, size: 6, color: c.accent),
+                child: HdsDot(color: c.textMuted, size: 6),
               ),
-            ToolbarIconButton(icon: Icons.close, tooltip: widget.closeTooltip, onPressed: widget.onClose),
+            ExcludeFocus(
+              excluding: !active,
+              child: ToolbarIconButton(icon: Icons.close, tooltip: widget.closeTooltip, onPressed: widget.onClose),
+            ),
           ],
         ],
       ),
     );
+    Widget chip = HdsPressable(
+      focusNode: widget.focusNode,
+      onPressed: widget.onTap,
+      onSecondaryTapUp: (TapUpDetails d) => widget.onMenu(d.globalPosition),
+      selected: active,
+      fill: active ? c.panel : Colors.transparent,
+      hoverColor: active ? Colors.transparent : c.hover,
+      radius: 0,
+      semanticsLabel: 'Tab ${t.title}${t.dirty ? ', unsaved' : ''}',
+      child: content,
+    );
     if (t.tooltip != null) {
       chip = Tooltip(message: t.tooltip!, waitDuration: const Duration(milliseconds: 700), child: chip);
     }
-    return Semantics(
-      selected: active,
-      button: true,
-      label: 'Tab ${t.title}${t.dirty ? ', unsaved' : ''}',
-      child: MouseRegion(
-        onEnter: (_) => setState(() => _hover = true),
-        onExit: (_) => setState(() => _hover = false),
-        child: Listener(
-          onPointerDown: (PointerDownEvent e) {
-            if (e.buttons == kMiddleMouseButton) {
-              widget.onClose();
-            }
-          },
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: widget.onTap,
-            onSecondaryTapUp: (TapUpDetails d) => widget.onMenu(d.globalPosition),
-            onLongPressStart: (LongPressStartDetails d) => widget.onMenu(d.globalPosition),
-            child: chip,
-          ),
-        ),
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: Listener(
+        onPointerDown: (PointerDownEvent e) {
+          if (e.buttons == kMiddleMouseButton) {
+            widget.onClose();
+          }
+        },
+        child: GestureDetector(onLongPressStart: (LongPressStartDetails d) => widget.onMenu(d.globalPosition), child: chip),
       ),
     );
   }

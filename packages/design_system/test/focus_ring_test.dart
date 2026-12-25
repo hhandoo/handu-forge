@@ -1,0 +1,114 @@
+import 'dart:ui' show Tristate;
+
+import 'package:design_system/design_system.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+Widget _host(Widget child) => MaterialApp(
+  theme: buildHdsTheme(Brightness.light),
+  home: Scaffold(body: Center(child: child)),
+);
+
+/// A focus ring that is being painted.
+final Finder _ring = find.byWidgetPredicate((Widget w) => w is CustomPaint && '${w.foregroundPainter.runtimeType}' == '_RingPainter');
+
+void main() {
+  testWidgets('the ring shows on keyboard focus only and moves nothing', (WidgetTester tester) async {
+    await tester.pumpWidget(_host(HdsPressable(onPressed: () {}, child: const SizedBox(width: 120, height: 30))));
+    final before = tester.getRect(find.byType(HdsPressable));
+    expect(_ring, findsNothing);
+    await tester.tap(find.byType(HdsPressable), kind: PointerDeviceKind.mouse);
+    await tester.pump();
+    expect(_ring, findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(_ring, findsOneWidget);
+    expect(tester.getRect(find.byType(HdsPressable)), before);
+    // The ring is drawn 2 px wide in the token's colour.
+    expect(
+      find.byType(HdsFocusRing),
+      paints..something((Symbol method, List<dynamic> args) {
+        if (method != #drawRRect) {
+          return false;
+        }
+        final p = args[1] as Paint;
+        return p.color.toARGB32() == HdsColors.light.focusRing.toARGB32() && p.strokeWidth == HdsSize.focusWidth;
+      }),
+    );
+  });
+
+  testWidgets('the ring goes away when a finger takes over from the keyboard', (WidgetTester tester) async {
+    await tester.pumpWidget(_host(HdsPressable(autofocus: true, onPressed: () {}, child: const SizedBox(width: 120, height: 30))));
+    await tester.sendKeyEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pump();
+    expect(_ring, findsOneWidget);
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pump();
+    expect(_ring, findsNothing);
+  });
+
+  testWidgets('Enter and Space press; a disabled one is skipped', (WidgetTester tester) async {
+    final log = <String>[];
+    await tester.pumpWidget(
+      _host(
+        Column(
+          children: <Widget>[
+            const HdsPressable(child: Text('off')),
+            HdsPressable(onPressed: () => log.add('on'), child: const Text('on')),
+          ],
+        ),
+      ),
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.tap(find.text('off'), warnIfMissed: false);
+    expect(log, <String>['on', 'on']);
+  });
+
+  testWidgets('selection is neutral, has a gold marker, and is announced', (WidgetTester tester) async {
+    final handle = tester.ensureSemantics();
+    await tester.pumpWidget(
+      _host(
+        HdsPressable(
+          onPressed: () {},
+          selected: true,
+          marker: true,
+          child: const SizedBox(width: 120, height: 30, child: Text('Home')),
+        ),
+      ),
+    );
+    final c = HdsColors.light;
+    expect(find.byWidgetPredicate((Widget w) => w is Ink && (w.decoration as BoxDecoration?)?.color == c.selection), findsOneWidget);
+    final bar = find.byWidgetPredicate((Widget w) => w is ColoredBox && w.color == c.accent);
+    expect(tester.getSize(bar), const Size(2, 16));
+    expect(tester.getTopLeft(bar).dx, tester.getTopLeft(find.byType(HdsPressable)).dx);
+    final flags = tester.getSemantics(find.text('Home')).flagsCollection;
+    expect(flags.isButton, isTrue);
+    expect(flags.isSelected, Tristate.isTrue);
+    handle.dispose();
+  });
+
+  testWidgets('a double tap and a right click are reported', (WidgetTester tester) async {
+    final log = <String>[];
+    await tester.pumpWidget(
+      _host(
+        HdsPressable(
+          onPressed: () => log.add('tap'),
+          onDoubleTap: () => log.add('double'),
+          onSecondaryTapUp: (_) => log.add('menu'),
+          child: const Text('row'),
+        ),
+      ),
+    );
+    await tester.tap(find.text('row'));
+    await tester.pump(kDoubleTapMinTime);
+    await tester.tap(find.text('row'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('row'), buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+    expect(log, <String>['double', 'menu']);
+  });
+}

@@ -2,7 +2,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../tokens.dart';
 
-/// Centered message for empty panes, with optional actions.
+/// Centred message for a pane without content, with optional actions. The
+/// first action should be a filled button, others outlined. It scrolls when
+/// the pane is too short for it.
 class EmptyState extends StatelessWidget {
   const EmptyState({super.key, required this.icon, required this.title, this.message, this.actions = const <Widget>[]});
 
@@ -14,31 +16,30 @@ class EmptyState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.hds;
+    // The scroll view is as high as its content while that fits, so Center
+    // places it in the middle; otherwise it takes the whole pane.
     return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 440),
-        child: Padding(
-          padding: const EdgeInsets.all(HdsSpace.xxl),
+      child: SingleChildScrollView(
+        primary: false,
+        padding: const EdgeInsets.all(HdsSpace.xl),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 380),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               Container(
-                width: 52,
-                height: 52,
-                decoration: BoxDecoration(
-                  color: c.panelAlt,
-                  borderRadius: BorderRadius.circular(HdsRadius.lg),
-                  border: Border.all(color: c.border),
-                ),
-                child: Icon(icon, size: 26, color: c.textMuted),
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(color: c.selection, borderRadius: BorderRadius.circular(HdsRadius.lg)),
+                child: Icon(icon, size: HdsSize.iconEmpty, color: c.textMuted),
               ),
               const SizedBox(height: HdsSpace.lg),
-              Text(title, style: context.text.titleMedium, textAlign: TextAlign.center),
+              Text(title, style: context.text.titleSmall, textAlign: TextAlign.center),
               if (message != null) ...<Widget>[
-                const SizedBox(height: HdsSpace.sm),
+                const SizedBox(height: HdsSpace.xs),
                 Text(
                   message!,
-                  style: context.text.bodyMedium?.copyWith(color: c.textMuted, height: 1.45),
+                  style: context.text.bodyMedium?.copyWith(color: c.textMuted),
                   textAlign: TextAlign.center,
                 ),
               ],

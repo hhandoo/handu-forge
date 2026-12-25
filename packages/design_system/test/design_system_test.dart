@@ -25,7 +25,11 @@ void main() {
       ),
     );
     expect(tester.getSize(find.byKey(const Key('left'))).width, 200);
+    Finder line(Color c) => find.byWidgetPredicate((Widget w) => w is Container && w.color == c);
+    expect(tester.getSize(line(HdsColors.light.border)).width, 1);
     await tester.sendKeyEvent(LogicalKeyboardKey.tab); // focus the divider
+    await tester.pump();
+    expect(tester.getSize(line(HdsColors.light.focusRing)).width, HdsSize.focusWidth);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pump();
     expect(tester.getSize(find.byKey(const Key('left'))).width, 216);

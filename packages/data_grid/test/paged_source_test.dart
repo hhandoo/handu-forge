@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:data_grid/data_grid.dart';
 import 'package:design_system/design_system.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -207,5 +208,37 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('VARCHAR'));
     expect(sorted, 'v');
+  });
+
+  testWidgets('a long value opens in full and scrolls', (WidgetTester tester) async {
+    final long = List<String>.generate(400, (int i) => 'line $i').join('\n');
+    final src = PagedGridSource(
+      columns: cols,
+      rowCount: 1,
+      loader: (int o, int l) async => GridPage(
+        offset: o,
+        rows: <List<String?>>[
+          <String?>['1', long],
+        ],
+        totalRows: 1,
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildHdsTheme(Brightness.dark),
+        home: Scaffold(body: DataGrid(source: src)),
+      ),
+    );
+    await tester.pump();
+    await tester.tapAt(tester.getCenter(find.textContaining('line 0')), buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('View full value'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.descendant(of: find.byType(HdsDialog), matching: find.text('v')), findsOneWidget);
+    expect(tester.widget<SelectableText>(find.byType(SelectableText)).data, long);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    expect(find.byType(HdsDialog), findsNothing);
   });
 }
