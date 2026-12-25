@@ -220,14 +220,34 @@ void main() {
       await tester.pumpAndSettle();
     });
 
+    testWidgets('keeps them readable also when the workbench draws late', (WidgetTester tester) async {
+      Brightness buttons() => Theme.of(tester.element(find.byType(WindowControls))).brightness;
+      final engine = StartEngine()
+        ..theme = 'light'
+        ..initGate = Completer<void>();
+      await pumpStart(tester, engine, window: _Window());
+      await tester.pump();
+      engine.initGate!.complete();
+      await tester.idle();
+      // The next frame comes only now: the workbench is there, but not seen.
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.byType(Shell), findsOneWidget);
+      expect(buttons(), Brightness.dark);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump();
+      expect(buttons(), Brightness.light);
+      await tester.pumpAndSettle();
+    });
+
     testWidgets('gives way at once with reduced motion', (WidgetTester tester) async {
       tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
       addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
-      await pumpStart(tester, FakeEngine());
+      await pumpStart(tester, FakeEngine()..theme = 'light', window: _Window());
       await tester.pump();
       await tester.pump();
       await tester.pump();
       expect(key('splash'), findsNothing);
+      expect(Theme.of(tester.element(find.byType(WindowControls))).brightness, Brightness.light);
       await tester.pumpAndSettle();
     });
 

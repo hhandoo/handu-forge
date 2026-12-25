@@ -212,7 +212,7 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
   void dispose() {
     _lifecycle?.dispose();
     _app.removeListener(_onApp);
-    _splashLeaves?.cancel();
+    _cover?.removeListener(_onCover);
     _openTabs.dispose();
     _prep.dispose();
     _pipelines.dispose();
@@ -280,6 +280,7 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
               duration: HdsMotion.of(context, _handOver),
               switchInCurve: Curves.easeOut,
               switchOutCurve: const Threshold(0),
+              transitionBuilder: _fadeIn,
               child: switch (_app.phase) {
                 StartPhase.loading || StartPhase.starting => _Splash(key: const ValueKey<String>('starting'), app: _app, window: _window),
                 StartPhase.ready => const Shell(key: ValueKey<String>('shell')),
@@ -304,18 +305,38 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
   /// Whether the window's buttons are still seen on the splash: also for the
   /// first half of the hand-over, or they would vanish for a moment.
   bool _splashInView = true;
-  Timer? _splashLeaves;
+
+  /// How far what covers the splash is seen; watched until it is half way.
+  /// The fade itself, not a timer: a busy computer draws its first frame late.
+  Animation<double>? _cover;
+
+  Widget _fadeIn(Widget child, Animation<double> animation) {
+    if (!_starting && _splashInView && child.key != const ValueKey<String>('starting')) {
+      _cover?.removeListener(_onCover);
+      _cover = animation..addListener(_onCover);
+    }
+    return FadeTransition(opacity: animation, child: child);
+  }
+
+  void _onCover() {
+    if ((_cover?.value ?? 0) < 0.5) {
+      return;
+    }
+    _cover?.removeListener(_onCover);
+    _cover = null;
+    // Without a fade this is called while the frame is being built.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_starting) {
+        setState(() => _splashInView = false);
+      }
+    });
+  }
 
   void _followSplash() {
     if (_starting) {
-      _splashLeaves?.cancel();
-      _splashLeaves = null;
+      _cover?.removeListener(_onCover);
+      _cover = null;
       _splashInView = true;
-    } else if (_splashInView) {
-      _splashLeaves ??= Timer(_handOver ~/ 2, () {
-        _splashLeaves = null;
-        setState(() => _splashInView = false);
-      });
     }
   }
 }
