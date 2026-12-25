@@ -43,6 +43,7 @@ This version changes how the app looks and starts, and closes many ways in which
 ### Fixed
 
 - **Edits are kept.** Notebooks, recipes, pipelines and data models that cannot be saved stay open with their edits, and so does the project; a notice says why. Saves never overlap. Switching projects saves everything into its own project first. Closing the app saves open work, also what is still being typed, and asks when something cannot be saved. An update is not installed over unsaved work (HDS-150 to HDS-152, HDS-169 to HDS-173, HDS-188).
+- The start no longer flashes in the desktop's light or dark theme when you chose the other one (HDS-197).
 - Open SQL tabs that could not be read at launch are no longer replaced. They come back as soon as they can be read (HDS-172).
 - Notebooks: a Python cell that may not run keeps its last output, and a notice gives the reason (HDS-181). Stop also holds back cells that have not started. Restarting a kernel is no longer reported as a crash. An environment or warehouse that does not exist here is shown by its name with "(not found)".
 - Data Modeler: importing a model file works (HDS-155). A comparison with a database of more than 500 tables no longer proposes to create or drop tables that were not read (HDS-157).

@@ -52,7 +52,7 @@ Working with data often means a database client, a notebook server, a modelling 
 | **Schedules** | Start pipelines by time, cron, file arrival, another pipeline or a SQL condition, with a history that explains every run. |
 | **Source Control** | Use Git with a notebook-aware diff and a secret scanner. Push and pull happen only when you click them. |
 | **Warehouse** | Keep local DuckDB warehouses with incremental, merge and SCD2 loads, load history and backups. |
-| **Catalogue** | Document your data with notes and a glossary, follow column lineage, and check quality with rules. |
+| **Catalog** | Document your data with notes and a glossary, follow column lineage, and check quality with rules. |
 
 ### A closer look
 
@@ -71,7 +71,7 @@ Working with data often means a database client, a notebook server, a modelling 
   </tr>
 </table>
 
-<sub>Screenshots of the real app with sample data, taken by its <a href="apps/desktop/integration_test/ui_tour_test.dart">automated UI tour</a> on Linux.</sub>
+<sub>Screenshots of the real app on Linux (the development version after 0.2.1). The sample data comes from its <a href="apps/desktop/integration_test/ui_tour_test.dart">automated UI tour</a>.</sub>
 
 ## Download
 
