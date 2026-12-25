@@ -39,9 +39,9 @@ String catalogPlace(String key, String location) {
 }
 
 /// Whether an asset's name or place holds [filter], which is in lower case.
-/// The place is matched as it is shown and as the engine worded it.
+/// The place is matched as it is shown.
 bool catalogMatches(String filter, {required String key, required String name, required String location}) =>
-    filter.isEmpty || <String>[name, location, catalogPlace(key, location)].any((String s) => s.toLowerCase().contains(filter));
+    filter.isEmpty || <String>[name, catalogPlace(key, location)].any((String s) => s.toLowerCase().contains(filter));
 
 /// Both parts on one line, for menus and sentences: `orders (warehouse sales, main)`.
 String qualityTableLabel(String key) {

@@ -155,6 +155,7 @@ Future<void> _drop(BuildContext context, WarehouseController ctl, WarehouseObjec
       _ => 'The table and all its rows are deleted from the warehouse. Take a backup first if you may need them.',
     },
     confirm: 'Drop',
+    destructive: true,
   );
   if (ok) {
     await ctl.dropObject(o.schema, o.name);
@@ -173,6 +174,7 @@ Future<void> _retire(BuildContext context, WarehouseController ctl) async {
         'It is closed and its folder, with its backups, is moved to "warehouses/.deleted" in the app\'s data folder. '
         'Nothing is erased; move the folder back to restore it.',
     confirm: 'Remove',
+    destructive: true,
   );
   if (ok) {
     await ctl.retire();

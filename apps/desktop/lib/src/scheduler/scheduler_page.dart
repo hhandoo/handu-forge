@@ -535,6 +535,7 @@ class _Detail extends StatelessWidget {
       title: 'Remove trigger "${trigger.name}"?',
       message: 'It stops running. Queued runs and runs in progress are canceled. Its history and the pipeline are kept.',
       confirm: 'Remove',
+      destructive: true,
     );
     if (ok) {
       await controller.delete(trigger);

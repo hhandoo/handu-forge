@@ -848,19 +848,21 @@ class PlainTitleBar extends StatelessWidget {
               child: ColoredBox(color: c.chrome),
             ),
           ),
-          Row(
-            children: <Widget>[
-              WindowControlsSpace(window: window, leading: true),
-              const SizedBox(width: HdsSpace.md),
-              IgnorePointer(
-                child: Text(
-                  title,
-                  style: HdsFonts.sansStyle(size: HdsType.body, weight: FontWeight.w600, color: c.chromeText),
+          Positioned.fill(
+            child: Row(
+              children: <Widget>[
+                WindowControlsSpace(window: window, leading: true),
+                const SizedBox(width: HdsSpace.md),
+                IgnorePointer(
+                  child: Text(
+                    title,
+                    style: HdsFonts.sansStyle(size: HdsType.body, weight: FontWeight.w600, color: c.chromeText),
+                  ),
                 ),
-              ),
-              const Spacer(),
-              WindowControlsSpace(window: window, leading: false),
-            ],
+                const Spacer(),
+                WindowControlsSpace(window: window, leading: false),
+              ],
+            ),
           ),
         ],
       ),

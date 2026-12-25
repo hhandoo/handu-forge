@@ -68,6 +68,25 @@ class _SourceControlPageState extends State<SourceControlPage> {
         if (!ctl.loaded) {
           return Material(color: c.canvas, child: const HdsLoadingView());
         }
+        final error = ctl.error;
+        if (error != null) {
+          // Not "not under version control": that would offer to start it.
+          return Material(
+            color: c.canvas,
+            child: EmptyState(
+              icon: Icons.error_outline,
+              title: 'The source control state could not be read',
+              message: error,
+              actions: <Widget>[
+                FilledButton(
+                  key: const ValueKey<String>('scm-retry'),
+                  onPressed: ctl.loading ? null : ctl.refresh,
+                  child: const Text('Try again'),
+                ),
+              ],
+            ),
+          );
+        }
         if (!ctl.isRepository) {
           return Material(
             color: c.canvas,
@@ -1271,6 +1290,7 @@ class _RemotesList extends StatelessWidget {
                                             title: 'Remove remote ${r.name}?',
                                             message: 'Only the link is removed; nothing on the remote changes.',
                                             confirm: 'Remove',
+                                            destructive: true,
                                           );
                                           if (ok) {
                                             await ctl.removeRemote(r.name);

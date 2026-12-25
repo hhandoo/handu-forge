@@ -479,33 +479,43 @@ class _GraphPaneState extends State<_GraphPane> {
                         ),
                       ),
                     ),
+                    // In one row, so the buttons never lie over the legend.
                     Positioned(
                       left: HdsSpace.md,
-                      bottom: HdsSpace.md,
-                      child: _Legend(colors: c),
-                    ),
-                    Positioned(
                       right: HdsSpace.md,
                       bottom: HdsSpace.md,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: c.panel,
-                          borderRadius: BorderRadius.circular(HdsRadius.md),
-                          border: Border.all(color: c.border),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            ToolbarIconButton(icon: Icons.zoom_out, tooltip: 'Zoom out', onPressed: () => _zoom(1 / 1.25)),
-                            ToolbarIconButton(icon: Icons.zoom_in, tooltip: 'Zoom in', onPressed: () => _zoom(1.25)),
-                            ToolbarIconButton(
-                              key: const ValueKey<String>('lin-centre'),
-                              icon: Icons.filter_center_focus,
-                              tooltip: 'Center on the focus',
-                              onPressed: () => _centre(layout, g.focus),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: <Widget>[
+                          Expanded(
+                            child: Align(
+                              alignment: Alignment.bottomLeft,
+                              heightFactor: 1,
+                              child: _Legend(colors: c),
                             ),
-                          ],
-                        ),
+                          ),
+                          const SizedBox(width: HdsSpace.md),
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: c.panel,
+                              borderRadius: BorderRadius.circular(HdsRadius.md),
+                              border: Border.all(color: c.border),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                ToolbarIconButton(icon: Icons.zoom_out, tooltip: 'Zoom out', onPressed: () => _zoom(1 / 1.25)),
+                                ToolbarIconButton(icon: Icons.zoom_in, tooltip: 'Zoom in', onPressed: () => _zoom(1.25)),
+                                ToolbarIconButton(
+                                  key: const ValueKey<String>('lin-centre'),
+                                  icon: Icons.filter_center_focus,
+                                  tooltip: 'Center on the focus',
+                                  onPressed: () => _centre(layout, g.focus),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
@@ -807,10 +817,11 @@ class _Legend extends StatelessWidget {
         borderRadius: BorderRadius.circular(HdsRadius.md),
         border: Border.all(color: c.border),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
+      child: Wrap(
+        spacing: HdsSpace.lg,
+        runSpacing: HdsSpace.xs,
         children: <Widget>[
-          for (final e in LineageEvidence.values.reversed) ...<Widget>[
+          for (final e in LineageEvidence.values.reversed)
             Tooltip(
               message: lineageEvidenceHelp(e),
               child: Row(
@@ -818,16 +829,22 @@ class _Legend extends StatelessWidget {
                 children: <Widget>[
                   CustomPaint(size: const Size(26, 10), painter: _SamplePainter(_evidenceColor(c, e), _dashes(e))),
                   const SizedBox(width: HdsSpace.xs),
-                  Text(lineageEvidenceLabel(e), style: const TextStyle(fontSize: HdsType.caption)),
+                  Flexible(
+                    child: Text(lineageEvidenceLabel(e), style: const TextStyle(fontSize: HdsType.caption)),
+                  ),
                 ],
               ),
             ),
-            const SizedBox(width: HdsSpace.lg),
-          ],
-          Icon(Icons.error_outline, size: HdsSize.iconSm, color: c.warning),
-          const SizedBox(width: HdsSpace.xs),
-          const Text('May be incomplete', style: TextStyle(fontSize: HdsType.caption)),
-          const SizedBox(width: HdsSpace.lg),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(Icons.error_outline, size: HdsSize.iconSm, color: c.warning),
+              const SizedBox(width: HdsSpace.xs),
+              const Flexible(
+                child: Text('May be incomplete', style: TextStyle(fontSize: HdsType.caption)),
+              ),
+            ],
+          ),
           Text(
             'Italic: not in the catalog',
             style: TextStyle(fontSize: HdsType.caption, color: c.textMuted),

@@ -75,6 +75,25 @@ class LateGithub extends FakeEngine {
   }
 }
 
+/// Cannot read the Git state while [problem] is set.
+class BrokenStatus extends FakeEngine {
+  String? problem = 'the index is damaged';
+
+  @override
+  Future<GitStatusDto> gitStatus() async => problem == null ? await super.gitStatus() : throw Exception(problem);
+}
+
+/// Holds a commit until the test lets it go.
+class SlowCommit extends FakeEngine {
+  Completer<void>? gate;
+
+  @override
+  Future<GitCommitResultDto> gitCommit(String message, {required bool acceptWarnings}) async {
+    await gate?.future;
+    return super.gitCommit(message, acceptWarnings: acceptWarnings);
+  }
+}
+
 /// Holds the status of the first project until the test lets it go.
 class SlowStatus extends FakeEngine {
   Completer<void>? gate;
@@ -588,5 +607,50 @@ void main() {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await settle(tester);
     expect(scope.app.workspace, Workspace.sourceControl);
+  });
+
+  testWidgets('a state that cannot be read is an error, not a project without version control', (WidgetTester tester) async {
+    final engine = BrokenStatus();
+    final scope = await pumpScm(tester, engine);
+    expect(find.text('The source control state could not be read'), findsOneWidget);
+    expect(find.textContaining('the index is damaged'), findsWidgets);
+    expect(find.text('This project is not under version control'), findsNothing);
+    expect(find.byKey(key('scm-init')), findsNothing);
+    engine.problem = null;
+    await tester.tap(find.byKey(key('scm-retry')));
+    await settle(tester);
+    expect(find.text('This project is not under version control'), findsOneWidget);
+    expect(find.byKey(key('scm-init')), findsOneWidget);
+    // Once a state was read, a later failure leaves it on screen.
+    engine.problem = 'the index is damaged';
+    await scope.sourceControl.refresh();
+    await settle(tester);
+    expect(find.byKey(key('scm-init')), findsOneWidget);
+  });
+
+  testWidgets('a message typed while a commit runs is kept for the next one', (WidgetTester tester) async {
+    final engine = SlowCommit()
+      ..gitRepo = true
+      ..gitName = 'Ada'
+      ..gitEmail = 'ada@example.com';
+    final scope = await pumpScm(tester, engine);
+    final ctl = scope.sourceControl;
+    final box = find.byKey(key('scm-commit-message'));
+    for (final (String typed, String kept) in <(String, String)>[('Second change', 'Second change'), ('First change', '')]) {
+      engine.gitIndex['notes.txt'] = 'for $typed';
+      await ctl.refresh();
+      await tester.pumpAndSettle();
+      await tester.enterText(box, 'First change');
+      final gate = engine.gate = Completer<void>();
+      final done = ctl.commit();
+      await tester.pump();
+      await tester.enterText(box, typed);
+      gate.complete();
+      final r = await done;
+      expect(r?.commit?.summary, 'First change');
+      await settle(tester);
+      expect(tester.widget<TextField>(box).controller!.text, kept);
+      expect(ctl.message, kept);
+    }
   });
 }

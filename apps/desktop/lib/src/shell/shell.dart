@@ -12,6 +12,7 @@ import '../catalog/catalog_page.dart';
 import '../connections/connections_page.dart';
 import '../engine/engine.dart';
 import '../explorer/explorer_page.dart';
+import '../explorer/workspace_parts.dart' show countLabel;
 import '../home/home_page.dart';
 import '../modeler/modeler_page.dart';
 import '../pipelines/pipelines_page.dart';
@@ -1275,7 +1276,7 @@ class _StatusBar extends StatelessWidget {
         if (scope.connections.sessions.isNotEmpty)
           StatusItem(
             icon: Icons.storage_outlined,
-            text: '${scope.connections.sessions.length} connection(s) open',
+            text: '${countLabel(scope.connections.sessions.length, 'connection')} open',
             color: scope.connections.health.values.any((SessionStatusDto h) => !h.healthy) ? c.danger : null,
             onTap: () => app.setWorkspace(Workspace.connections),
           ),

@@ -9,16 +9,6 @@ List<(SqlTokenKind, String)> _significant(String sql, SqlDialect d) => tokenizeS
 ).where((SqlToken t) => t.kind != SqlTokenKind.whitespace).map((SqlToken t) => (t.kind, sql.substring(t.start, t.end))).toList();
 
 void main() {
-  test('driver tokens map to dialects', () {
-    expect(SqlDialect.forDriver('postgres'), SqlDialect.postgres);
-    expect(SqlDialect.forDriver('mysql'), SqlDialect.mysql);
-    expect(SqlDialect.forDriver('mariadb'), SqlDialect.mysql);
-    expect(SqlDialect.forDriver('sqlite'), SqlDialect.sqlite);
-    expect(SqlDialect.forDriver('duckdb'), SqlDialect.duckdb);
-    expect(SqlDialect.forDriver(null), SqlDialect.generic);
-    expect(SqlDialect.forDriver('other'), SqlDialect.generic);
-  });
-
   test('dialect from the lexer the engine names', () {
     for (final dialect in SqlDialect.values) {
       expect(SqlDialect.forToken(dialect.name), dialect);
@@ -31,11 +21,12 @@ void main() {
   });
 
   test('built-in functions follow the dialect', () {
-    List<String> names(String? driver) => <String>[for (final f in builtinSqlFunctions(driver)) f.name];
-    expect(names('mariadb'), names('mysql'));
-    expect(names('mysql'), contains('date_format'));
-    expect(names('postgres'), isNot(contains('date_format')));
-    expect(names('other'), names(null));
+    List<String> names(SqlDialect d) => <String>[for (final f in builtinSqlFunctions(d)) f.name];
+    expect(names(SqlDialect.mysql), contains('date_format'));
+    expect(names(SqlDialect.postgres), isNot(contains('date_format')));
+    for (final d in SqlDialect.values) {
+      expect(names(d), containsAll(names(SqlDialect.generic)));
+    }
   });
 
   test('F57: MySQL -- is a comment only before whitespace, and # is a comment', () {

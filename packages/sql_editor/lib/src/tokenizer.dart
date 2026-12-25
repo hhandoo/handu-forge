@@ -25,13 +25,6 @@ enum SqlDialect {
   mysql,
   sqlite;
 
-  /// The dialect of a driver token (`postgres`, `mysql`, `mariadb`,
-  /// `sqlite`, `duckdb`); [generic] for anything else, or null.
-  ///
-  /// The engine says which lexer a driver uses; where that is known, use
-  /// [forToken], which also covers databases this package has not heard of.
-  static SqlDialect forDriver(String? driver) => forToken(driver == 'mariadb' ? 'mysql' : driver);
-
   /// The dialect of a lexer token, as the engine names it for a driver
   /// (`Dialect::token`): the names of these values; [generic] for a lexer
   /// this version does not have, or null.

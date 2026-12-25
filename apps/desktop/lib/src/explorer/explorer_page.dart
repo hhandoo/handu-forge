@@ -964,7 +964,7 @@ class _SqlView extends StatelessWidget {
               if (r.truncated)
                 'Showing first ${groupDigits(r.result.rows.length)} rows (row limit reached)'
               else
-                '${groupDigits(r.result.rows.length)} rows',
+                countLabel(r.result.rows.length, 'row'),
               countLabel(r.statementsExecuted, 'statement'),
               '${r.elapsedMs} ms',
             ],

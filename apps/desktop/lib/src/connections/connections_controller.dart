@@ -394,6 +394,10 @@ class ConnectionsController extends ChangeNotifier {
       details = null;
       selectedKey = 'c:$id';
     }
+    // Settings saved meanwhile closed this session again in the engine.
+    if (await checkHealth(id) == null) {
+      return;
+    }
     unawaited(_ensureLoaded(_findConnectionRow(id)));
     app.notify('Reconnected to ${profile(id)?.name ?? 'the database'}.');
   });

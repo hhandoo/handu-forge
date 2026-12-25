@@ -348,6 +348,20 @@ void main() {
     expect(window.maximized, isFalse);
   });
 
+  testWidgets('the plain title bar centers its title in its height', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildHdsTheme(Brightness.light),
+        home: Align(
+          alignment: Alignment.topLeft,
+          child: PlainTitleBar(window: FakeWindowFrame(WindowButtons.trailing), title: 'handuFORGE'),
+        ),
+      ),
+    );
+    final bar = tester.getRect(find.byKey(const ValueKey<String>('plain-title-bar')));
+    expect(tester.getCenter(find.text('handuFORGE')).dy, closeTo(bar.center.dy, 1));
+  });
+
   testWidgets('the window buttons and the title bar work while a dialog is open', (WidgetTester tester) async {
     final window = FakeWindowFrame(WindowButtons.trailing);
     await pumpWithWindow(tester, window);

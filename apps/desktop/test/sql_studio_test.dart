@@ -343,6 +343,16 @@ void main() {
     expect(engine.calls, contains('exportConnection:${profile.id}:app:SELECT * FROM users:/out/users.jsonl:jsonLines:false'));
     expect(scope.app.notifications.records.first.notice.message, 'Exported 7 rows to /out/users.jsonl');
 
+    // A new session did not give these results: the button says so at once.
+    await scope.connections.reconnect(profile.id);
+    await tester.pumpAndSettle();
+    expect(
+      find.byTooltip('These results came from another connection or an earlier session. Run the query again to export it.'),
+      findsOneWidget,
+    );
+    await tab.run();
+    await tester.pumpAndSettle();
+
     // Cancelling interrupts the connection's work, and the export reports it.
     engine
       ..exportGate = Completer<void>()
@@ -673,10 +683,10 @@ void main() {
     expect(ctl.tabs, <SqlStudioTab>[c, a, b]);
     expect(ctl.active, c, reason: 'the moved tab stays active');
 
-    // Close Others on b: a and c have unsaved text, so one question covers both.
+    // Close others on b: a and c have unsaved text, so one question covers both.
     await tester.tap(find.text(b.title), buttons: kSecondaryButton);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Close Others'));
+    await tester.tap(find.text('Close others'));
     await tester.pumpAndSettle();
     expect(find.text('Close 2 tabs?'), findsOneWidget);
     expect(find.textContaining('2 of them have unsaved text'), findsOneWidget);
@@ -685,7 +695,7 @@ void main() {
     expect(ctl.tabs, hasLength(3));
     await tester.tap(find.text(b.title), buttons: kSecondaryButton);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Close Others'));
+    await tester.tap(find.text('Close others'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, 'Close'));
     await tester.pumpAndSettle();
@@ -795,6 +805,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('SELECT boom'), findsWidgets);
     expect(find.text('SELECT 7'), findsWidgets);
+    // In the computer's own time, as everywhere else.
+    expect(find.text(describeTime(engine.history.first.startedAt)), findsWidgets);
+    expect(find.textContaining('UTC'), findsNothing);
 
     await tester.tap(find.widgetWithText(HdsPressable, 'SELECT 7').first);
     await tester.pumpAndSettle();

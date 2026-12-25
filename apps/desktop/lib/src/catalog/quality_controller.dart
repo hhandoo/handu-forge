@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app/app_controller.dart';
 import '../engine/engine.dart';
+import '../explorer/workspace_parts.dart' show countLabel;
 import 'quality_table.dart';
 
 /// The kinds of check, in the order offered, with their labels.
@@ -226,13 +227,13 @@ class QualityController extends ChangeNotifier {
       int count(String s) => r.results.where((QualityRunResultDto x) => x.result.status == s).length;
       final parts = <String>[
         '${count('passed')} passed',
-        if (count('warning') > 0) '${count('warning')} warning(s)',
+        if (count('warning') > 0) countLabel(count('warning'), 'warning'),
         if (count('failed') > 0) '${count('failed')} failed',
         if (count('error') > 0) '${count('error')} could not be checked',
         if (count('skipped') > 0) '${count('skipped')} skipped',
       ];
       app.notify(
-        '${r.cancelled ? 'Stopped' : 'Checked'} ${r.results.length} rule(s): ${parts.join(', ')}',
+        '${r.cancelled ? 'Stopped' : 'Checked'} ${countLabel(r.results.length, 'rule')}: ${parts.join(', ')}',
         isError: count('failed') > 0 || count('error') > 0,
       );
     } catch (e) {

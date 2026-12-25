@@ -730,6 +730,7 @@ class _BackgroundRuntimeState extends State<_BackgroundRuntime> {
           'The runtime stops (runs in progress there are canceled) and its start-up entry is removed. Schedules then '
           'run only while the app is open.',
       confirm: 'Remove',
+      destructive: true,
     );
     if (!ok || !mounted) {
       return;

@@ -193,6 +193,7 @@ class _AuditLogViewState extends State<AuditLogView> {
         title: 'Replace the file?',
         message: '"$path" already exists. It is replaced with the audit log.',
         confirm: 'Replace',
+        destructive: true,
       );
       if (!overwrite || !mounted) {
         return;
@@ -261,9 +262,6 @@ class _AuditLogViewState extends State<AuditLogView> {
                   key: const Key('audit.category'),
                   initialValue: ctl.category,
                   isDense: true,
-                  // A dropdown's row is 4 px higher than a line of text; less
-                  // padding makes both fields equally high.
-                  decoration: const InputDecoration(contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 7)),
                   isExpanded: true,
                   items: <DropdownMenuItem<String?>>[
                     const DropdownMenuItem<String?>(child: Text('All')),

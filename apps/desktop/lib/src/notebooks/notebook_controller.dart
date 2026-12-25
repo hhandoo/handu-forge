@@ -428,9 +428,11 @@ class NotebookController extends ChangeNotifier {
   bool get runningSql => _runningCell?.type == 'sql';
 
   /// Python cells cannot be interrupted on Windows (HDS-041).
-  bool get interruptUnsupported => !runningSql && defaultTargetPlatform == TargetPlatform.windows;
+  bool get interruptUnsupported => !runningSql && kernelState != KernelState.starting && defaultTargetPlatform == TargetPlatform.windows;
 
-  bool get canInterrupt => _draining && (runningSql ? _sqlWarehouse != null : kernel != null && !interruptUnsupported);
+  /// While the kernel starts nothing runs in it yet: Stop holds the cells back.
+  bool get canInterrupt =>
+      _draining && (runningSql ? _sqlWarehouse != null : kernelState == KernelState.starting || (kernel != null && !interruptUnsupported));
 
   NbCell? cell(String id) => cells.where((NbCell c) => c.id == id).firstOrNull;
 
@@ -1676,8 +1678,8 @@ class NotebookController extends ChangeNotifier {
       }
       return;
     }
-    // Nothing runs while the notebook is saved before a cell.
-    if (k == null || interruptUnsupported || _runningCell == null) {
+    // Nothing runs while the notebook is saved before a cell or the kernel starts.
+    if (k == null || kernelState == KernelState.starting || interruptUnsupported || _runningCell == null) {
       _notify();
       return;
     }

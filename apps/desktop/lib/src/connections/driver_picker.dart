@@ -255,16 +255,18 @@ class _DriverPickerState extends State<DriverPicker> {
 
   Widget _categoryMenu(List<(DriverCategoryDto, List<DriverInfoDto>)> groups) => Semantics(
     label: 'Category',
-    child: DropdownButtonFormField<DriverCategoryDto?>(
-      key: const Key('picker.categoryMenu'),
-      isExpanded: true,
-      initialValue: _category,
-      items: <DropdownMenuItem<DriverCategoryDto?>>[
-        DropdownMenuItem<DriverCategoryDto?>(child: Text('All (${widget.drivers.length})')),
-        for (final (DriverCategoryDto c, List<DriverInfoDto> drivers) in groups)
-          DropdownMenuItem<DriverCategoryDto?>(value: c, child: Text('${categoryFilterLabel(c)} (${drivers.length})')),
-      ],
-      onChanged: _setCategory,
+    child: HdsDropdownHeight(
+      child: DropdownButtonFormField<DriverCategoryDto?>(
+        key: const Key('picker.categoryMenu'),
+        isExpanded: true,
+        initialValue: _category,
+        items: <DropdownMenuItem<DriverCategoryDto?>>[
+          DropdownMenuItem<DriverCategoryDto?>(child: Text('All (${widget.drivers.length})')),
+          for (final (DriverCategoryDto c, List<DriverInfoDto> drivers) in groups)
+            DropdownMenuItem<DriverCategoryDto?>(value: c, child: Text('${categoryFilterLabel(c)} (${drivers.length})')),
+        ],
+        onChanged: _setCategory,
+      ),
     ),
   );
 

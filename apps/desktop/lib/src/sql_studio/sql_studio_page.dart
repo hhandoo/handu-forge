@@ -115,6 +115,7 @@ Future<void> closeSqlTab(BuildContext context, SqlStudioController ctl, SqlStudi
           ? 'This query is not saved. Its text will be lost.'
           : 'Changes since the query was last saved will be lost.',
       confirm: 'Close',
+      destructive: true,
     );
     if (!ok || !context.mounted) {
       return;
@@ -137,6 +138,7 @@ Future<void> closeSqlTabs(BuildContext context, SqlStudioController ctl, List<Sq
           ? 'One of them has unsaved text, which will be lost.'
           : '$unsaved of them have unsaved text, which will be lost.',
       confirm: 'Close',
+      destructive: true,
     );
     if (!ok || !context.mounted) {
       return;
@@ -980,6 +982,7 @@ class _LibraryState extends State<_Library> {
       title: 'Clear query history?',
       message: 'All ${widget.ctl.history.length} history entries of this project are deleted. Saved queries are kept.',
       confirm: 'Clear history',
+      destructive: true,
     );
     if (!ok || !mounted) {
       return;
@@ -1144,7 +1147,6 @@ class _HistoryTile extends StatelessWidget {
       _ => (StatementStatus.error, c.danger),
     };
     final firstLine = entry.sql.trim().split('\n').first;
-    final when = entry.startedAt.length >= 19 ? entry.startedAt.substring(0, 19).replaceFirst('T', ' ') : entry.startedAt;
     final n = entry.rowCount?.toInt();
     final quiet = context.text.bodySmall?.copyWith(color: c.textMuted);
     // What the statement was, where it ran and when; its figures at the end.
@@ -1165,7 +1167,7 @@ class _HistoryTile extends StatelessWidget {
         lines: <Widget>[
           line(firstLine, '', style: context.mono.copyWith(fontSize: HdsType.small)),
           line(ctl.targetName(entry.target), n == null ? '' : '${formatCount(n)} ${n == 1 ? 'row' : 'rows'}'),
-          line('$when UTC', '${formatCount(entry.durationMs.toInt())} ms'),
+          line(describeTime(entry.startedAt), '${formatCount(entry.durationMs.toInt())} ms'),
         ],
       ),
     );

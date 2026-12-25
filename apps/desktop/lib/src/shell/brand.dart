@@ -48,35 +48,3 @@ class BrandWordmark extends StatelessWidget {
     style: HdsFonts.sansStyle(size: fontSize, weight: FontWeight.w600, color: color ?? context.hds.chromeText, height: 1.1),
   );
 }
-
-/// The running version in a small outlined badge, as "v0.2.0".
-class VersionBadge extends StatelessWidget {
-  const VersionBadge({super.key, required this.version, this.color, this.borderColor});
-
-  final String version;
-  final Color? color;
-  final Color? borderColor;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.hds;
-    return Semantics(
-      label: 'Version $version',
-      child: ExcludeSemantics(
-        child: Container(
-          key: const ValueKey<String>('version-badge'),
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(HdsRadius.sm),
-            border: Border.all(color: borderColor ?? c.chromeBorder),
-          ),
-          child: Text(
-            'v$version',
-            maxLines: 1,
-            style: TextStyle(fontSize: HdsType.caption, color: color ?? c.chromeMuted, height: 1.3),
-          ),
-        ),
-      ),
-    );
-  }
-}

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:handu_forge/src/connections/connections_controller.dart' show sameSettings;
 import 'package:handu_forge/src/engine/engine.dart';
 
 /// In-memory [Engine] for widget tests. It models a single CSV-like dataset
@@ -804,7 +805,17 @@ class FakeEngine implements Engine {
       throw Exception('a host is required');
     }
     final id = r.id ?? 'conn-${_ids++}';
-    var storage = profiles[id]?.passwordStorage ?? 'none';
+    final before = profiles[id];
+    var storage = before?.passwordStorage ?? 'none';
+    if (r.passwordAction == PasswordAction.keep && before != null && storage != 'none') {
+      final old = before.settings;
+      if (old == null || !sameCredentialEndpoint(old, r.settings)) {
+        throw Exception(
+          'the server, sign-in or TLS settings changed: type the password again, or save without one, '
+          'so the saved password is not sent to a server it was not saved for',
+        );
+      }
+    }
     switch (r.passwordAction) {
       case PasswordAction.keep:
         break;
@@ -828,7 +839,7 @@ class FakeEngine implements Engine {
       passwordStorage: storage,
       updatedAt: '2026-01-01',
     );
-    if (profiles[id] != null && profiles[id]!.settings != r.settings) {
+    if (before != null && (before.settings == null || !sameSettings(before.settings!, r.settings))) {
       // As the engine does: changed settings close the open session.
       open.remove(id);
     }
@@ -3056,7 +3067,7 @@ class FakeEngine implements Engine {
     final t = terms.firstWhere((CatalogTermDto t) => t.id == id, orElse: () => throw Exception('the glossary has no term "$id"'));
     final n = _usedBy(id);
     if (n > 0) {
-      throw Exception('the term "${t.name}" is still used by $n asset(s); take it off them first');
+      throw Exception('the term "${t.name}" is still used by $n asset${n == 1 ? '' : 's'}; take it off first');
     }
     terms.remove(t);
   }
@@ -3089,7 +3100,7 @@ class FakeEngine implements Engine {
     final out = <LineageEdgeDto>[...lineageEdges];
     void add(String from, String to) {
       final i = out.indexWhere((LineageEdgeDto e) => e.from == from && e.to == to);
-      const via = LineageViaDto(evidence: 'declared', text: 'declared in the catalogue');
+      const via = LineageViaDto(evidence: 'declared', text: 'declared in the catalog');
       if (i < 0) {
         out.add(LineageEdgeDto(from: from, to: to, evidence: 'declared', via: const <LineageViaDto>[via]));
       } else if (!out[i].via.contains(via)) {
@@ -3201,7 +3212,7 @@ class FakeEngine implements Engine {
     calls.add('lineageDeclare:$key:${upstream.join(',')}>${downstream.join(',')}');
     for (final k in <String>[...upstream, ...downstream]) {
       if (!k.contains(':')) {
-        throw Exception('"$k" is not a catalogue key');
+        throw Exception('"$k" is not a catalog key');
       }
       if (k == key) {
         throw Exception('an asset cannot come from or feed itself');
@@ -4383,7 +4394,8 @@ class FakeEngine implements Engine {
   Stream<CellEventDto> kernelExecute(int id, String code, {String? warehouse, String paramsJson = '{}'}) async* {
     calls.add('kernelExecute:$id:$warehouse');
     if (!kernels.containsKey(id)) {
-      throw Exception('kernel $id is not running');
+      // The real binding drops the reason: a refusal only ends the stream.
+      return;
     }
     _interrupted = false;
     final count = _kernelCounts[id] = (_kernelCounts[id] ?? 0) + 1;

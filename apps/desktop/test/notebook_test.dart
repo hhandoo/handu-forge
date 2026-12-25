@@ -162,6 +162,18 @@ void writeOutside(FakeEngine engine, {String? source}) {
   );
 }
 
+/// Starts a kernel when the test says so.
+class SlowStart extends FakeEngine {
+  final Completer<void> started = Completer<void>();
+
+  @override
+  Future<KernelDto> kernelStart(String notebook, {String? environment}) async {
+    final k = await super.kernelStart(notebook, environment: environment);
+    await started.future;
+    return k;
+  }
+}
+
 /// An engine whose SQL cells wait for [cellGate]; stopping them ends the wait.
 class SqlEngine extends FakeEngine {
   Completer<void>? cellGate;
@@ -1975,5 +1987,25 @@ void main() {
     await tapKey(tester, 'nb-run-a');
     final typed = find.descendant(of: find.byKey(key('nb-editor-a')), matching: find.byType(EditableText));
     expect(tester.getTopLeft(find.text('out')).dx, tester.getTopLeft(typed).dx);
+  });
+
+  testWidgets('Stop drops the queued cells while the first kernel starts', (WidgetTester tester) async {
+    final engine = SlowStart()..addNotebook('analysis', <NotebookCellDto>[code('a', '1'), code('b', '2')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    await tester.tap(find.byKey(key('nb-run-all')));
+    // The activity bar moves until the kernel is there, so nothing settles.
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(badge(tester, 'nb-kernel-state'), 'Starting');
+    expect(enabled(tester, 'nb-interrupt'), isTrue);
+    await tester.tap(find.byKey(key('nb-interrupt')));
+    await tester.pump();
+    engine.started.complete();
+    await settle(tester);
+    expect(engine.calls.where((String c) => c.startsWith('kernelExecute') || c.startsWith('kernelInterrupt')), isEmpty);
+    expect(countOf(tester, 'a'), '[ ]');
+    expect(countOf(tester, 'b'), '[ ]');
+    expect(scope.notebooks.running, isFalse);
+    expect(badge(tester, 'nb-kernel-state'), 'Idle');
   });
 }

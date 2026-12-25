@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../connections/connection_dialogs.dart' show confirmAction;
 import '../engine/engine.dart';
+import '../explorer/workspace_parts.dart' show countLabel;
 import 'catalog_controller.dart';
 import 'catalog_page.dart' show catalogTime;
 import 'quality_controller.dart';
@@ -148,6 +149,7 @@ Future<void> _deleteFlow(BuildContext context, QualityController q, QualityRuleD
     title: 'Remove the rule "${rule.name}"?',
     message: 'It is removed from the project, and its results from this computer.',
     confirm: 'Remove',
+    destructive: true,
   );
   if (ok) {
     await q.delete(rule);
@@ -251,7 +253,7 @@ class _Scorecards extends StatelessWidget {
           key: const ValueKey<String>('q-card-all'),
           selected: q.selected == null,
           title: 'All tables',
-          subtitle: '${q.rules.length} rule(s) on ${q.assets.length} table(s)',
+          subtitle: '${countLabel(q.rules.length, 'rule')} on ${countLabel(q.assets.length, 'table')}',
           score: checked == 0 ? null : passed * 100 / checked,
           counts: (
             passed: passed,
@@ -325,8 +327,8 @@ class _CardRow extends StatelessWidget {
     final parts = <String>[
       if (n == null) 'every rule is off',
       if (n != null && n.failed > 0) '${n.failed} failed',
-      if (n != null && n.warnings > 0) '${n.warnings} warning(s)',
-      if (n != null && n.errors > 0) '${n.errors} error(s)',
+      if (n != null && n.warnings > 0) countLabel(n.warnings, 'warning'),
+      if (n != null && n.errors > 0) countLabel(n.errors, 'error'),
       if (n != null && n.notRun > 0) '${n.notRun} not run',
       if (n != null && n.failed + n.warnings + n.errors + n.notRun == 0 && n.passed > 0) 'all ${n.passed} passed',
     ];
@@ -386,12 +388,12 @@ String qualityRuleSummary(QualityRuleDto r) {
     'type' =>
       '${r.column}: ${(qualityValueTypes.where(((String, String) t) => t.$1 == r.valueType).firstOrNull?.$2 ?? r.valueType).toLowerCase()}',
     'range' => '${r.column} from ${r.min ?? '…'} to ${r.max ?? '…'}',
-    'allowed_values' => '${r.column} is one of ${r.values.length} value(s)',
+    'allowed_values' => '${r.column} is one of ${countLabel(r.values.length, 'value')}',
     'pattern' => '${r.column} matches ${r.pattern}',
     'references' => '${cols(r.columns)} → ${qualityTable(r.refAsset).table} (${cols(r.refColumns)})',
     'freshness' =>
       'newest ${r.column} at most ${r.maxAgeHours == r.maxAgeHours.roundToDouble() ? r.maxAgeHours.toInt() : r.maxAgeHours} h old',
-    'schema' => '${r.expectedColumns.length} expected column(s)${r.allowExtra ? ', others allowed' : ''}',
+    'schema' => '${countLabel(r.expectedColumns.length, 'expected column')}${r.allowExtra ? ', others allowed' : ''}',
     'row_count' => '${r.min ?? '0'} to ${r.max ?? 'any number of'} rows',
     'reconcile' => 'as many rows as ${qualityTable(r.refAsset).table} (±${r.tolerancePercent}%)',
     'custom_sql' => 'rows returned by a query',
@@ -399,7 +401,7 @@ String qualityRuleSummary(QualityRuleDto r) {
     _ => r.unreadable ?? 'a check this version cannot read',
   };
   final limits = <String>[
-    if (r.maxFailed != null) 'up to ${r.maxFailed} failing row(s)',
+    if (r.maxFailed != null) 'up to ${countLabel(r.maxFailed!, 'failing row')}',
     if (r.maxFailedPercent != null) 'up to ${r.maxFailedPercent}% failing',
   ];
   return limits.isEmpty ? check : '$check, ${limits.join(' and ')}';
@@ -427,8 +429,8 @@ class _RulesPane extends StatelessWidget {
             key: const ValueKey<String>('q-header'),
             title: asset == null ? 'All tables' : qualityTable(asset).table,
             subtitle: asset == null
-                ? '${q.rules.length} rule(s) on ${q.assets.length} table(s)'
-                : '${qualityTable(asset).place}, ${rules.length} rule(s)',
+                ? '${countLabel(q.rules.length, 'rule')} on ${countLabel(q.assets.length, 'table')}'
+                : '${qualityTable(asset).place}, ${countLabel(rules.length, 'rule')}',
             leading: const IconTile(icon: Icons.fact_check_outlined),
             actions: <Widget>[
               if (asset != null)
@@ -801,7 +803,7 @@ class _QualityTrendChartState extends State<QualityTrendChart> {
     final latest = rates.lastWhere((double? r) => r != null, orElse: () => null);
     return Semantics(
       label:
-          'Pass rate of the last ${pts.length} run(s)'
+          'Pass rate of the last ${countLabel(pts.length, 'run')}'
           '${latest == null ? '' : '; the latest ${latest.round()} percent'}',
       child: LayoutBuilder(
         builder: (BuildContext context, BoxConstraints box) {
@@ -876,7 +878,7 @@ class _QualityTrendChartState extends State<QualityTrendChart> {
               ),
               Text(rate == null ? 'Nothing checked' : '${rate.round()}% passed', style: const TextStyle(fontWeight: FontWeight.w600)),
               Text(
-                '${p.passed} passed, ${p.warnings} warning(s), ${p.failed} failed, ${p.errors} error(s)',
+                '${p.passed} passed, ${countLabel(p.warnings, 'warning')}, ${p.failed} failed, ${countLabel(p.errors, 'error')}',
                 style: const TextStyle(fontSize: HdsType.small),
               ),
             ],

@@ -152,7 +152,7 @@ void main() {
     await tester.tap(find.byKey(key('q-run')));
     await settle(tester);
     expect(engine.calls, contains('qualityRun:*:'));
-    expect(noticed(scope, 'Checked 1 rule(s): 0 passed, 1 failed'), isTrue);
+    expect(noticed(scope, 'Checked 1 rule: 0 passed, 1 failed'), isTrue);
     expect(inRule('every-order-has-an-email', find.text('Failed')), findsOneWidget);
     expect(find.byKey(key('q-observed-every-order-has-an-email')), findsOneWidget);
     expect(find.byKey(key('q-sample-every-order-has-an-email')), findsOneWidget);
@@ -353,7 +353,7 @@ void main() {
     expect(find.text('Stopping after the rule being checked…'), findsOneWidget);
     gate.complete();
     await settle(tester);
-    expect(noticed(scope, 'Stopped 0 rule(s)'), isTrue);
+    expect(noticed(scope, 'Stopped 0 rules'), isTrue);
     expect(find.byKey(key('q-run')), findsOneWidget);
 
     // Back to the asset.

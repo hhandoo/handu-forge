@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app/scope.dart';
 import '../connections/connection_dialogs.dart' show confirmAction;
 import '../engine/engine.dart';
+import '../explorer/workspace_parts.dart' show countLabel;
 import '../shell/actions.dart';
 import 'catalog_controller.dart';
 import 'catalog_dialogs.dart';
@@ -129,6 +130,7 @@ Future<bool> _leaveEdit(BuildContext context, CatalogController ctl) async {
     title: 'Discard your changes to ${ctl.asset?.name ?? 'this asset'}?',
     message: 'What you changed in its description, classification, tags or column notes is not saved yet.',
     confirm: 'Discard',
+    destructive: true,
   );
 }
 
@@ -573,7 +575,7 @@ class _HitRow extends StatelessWidget {
             if (h.openDrift > 0) ...<Widget>[
               const SizedBox(width: HdsSpace.xs),
               Tooltip(
-                message: '${h.openDrift} schema change(s) to review',
+                message: '${countLabel(h.openDrift, 'schema change')} to review',
                 child: StatusBadge(label: '${h.openDrift}', icon: Icons.difference_outlined, tone: HdsTone.warning),
               ),
             ],
@@ -714,7 +716,7 @@ class _AssetDetail extends StatelessWidget {
               _Banner(
                 key: const ValueKey<String>('cat-drift-banner'),
                 tone: HdsTone.warning,
-                text: '${a.openDrift} schema change(s) since it was last reviewed. See "Schema changes" below.',
+                text: '${countLabel(a.openDrift, 'schema change')} since it was last reviewed. See "Schema changes" below.',
                 actions: <Widget>[
                   TextButton(
                     key: const ValueKey<String>('cat-review'),
@@ -803,6 +805,7 @@ Future<void> _forgetFlow(BuildContext context, CatalogController ctl, CatalogAss
         'It is removed from this computer\'s list of assets, with its schema history. What the project says about it '
         '(description, tags, column notes) is kept, and it comes back if it is found again.',
     confirm: 'Forget',
+    destructive: true,
   );
   if (ok) {
     await ctl.forget();
@@ -1442,7 +1445,7 @@ class _GlossaryView extends StatelessWidget {
                     ToolbarIconButton(
                       key: ValueKey<String>('cat-term-delete-${t.id}'),
                       icon: Icons.delete_outline,
-                      tooltip: t.usedBy > 0 ? 'Used by ${t.usedBy} asset(s); take it off them first' : 'Remove ${t.name}',
+                      tooltip: t.usedBy > 0 ? 'Used by ${countLabel(t.usedBy, 'asset')}; take it off first' : 'Remove ${t.name}',
                       onPressed: idle && t.usedBy == 0
                           ? () async {
                               final ok = await confirmAction(
@@ -1450,6 +1453,7 @@ class _GlossaryView extends StatelessWidget {
                                 title: 'Remove "${t.name}" from the glossary?',
                                 message: 'No asset uses it. Its definition is removed from the project\'s glossary.',
                                 confirm: 'Remove',
+                                destructive: true,
                               );
                               if (ok) {
                                 await ctl.deleteTerm(t);

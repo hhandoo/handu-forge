@@ -38,6 +38,18 @@ class SlowTestEngine extends FakeEngine {
   }
 }
 
+/// Holds the answer of a reconnect until the test lets it go.
+class SlowReconnect extends FakeEngine {
+  Completer<void>? gate;
+
+  @override
+  Future<SessionInfoDto> reconnect(String id) async {
+    final s = await super.reconnect(id);
+    await gate?.future;
+    return s;
+  }
+}
+
 /// Refuses to save, like the engine when the credential file is locked.
 class RefusingEngine extends FakeEngine {
   String? refusal;
@@ -748,13 +760,13 @@ void main() {
     final r = await ctl.connect('conn-0');
     expect(r.status, ConnectStatus.connected);
     await tester.pumpAndSettle();
-    expect(find.text('1 connection(s) open'), findsOneWidget);
+    expect(find.text('1 connection open'), findsOneWidget);
     await ctl.duplicate('conn-0');
     expect(engine.profiles.values.map((ConnectionProfileDto p) => p.name), contains('Main (copy)'));
     await ctl.disconnect('conn-0');
     await tester.pumpAndSettle();
     expect(engine.calls, contains('disconnect:conn-0'));
-    expect(find.text('1 connection(s) open'), findsNothing);
+    expect(find.text('1 connection open'), findsNothing);
   });
 
   ConnectionsFileEntryDto entry(String name, String host, TlsModeDto tls) =>
@@ -816,7 +828,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Encrypted passwords'), findsNothing);
     expect(engine.connectionImports, <(String?, bool)>[(null, false)]);
-    expect(scope.app.notifications.records.first.notice.message, contains('0 password(s)'));
+    expect(scope.app.notifications.records.first.notice.message, contains('0 passwords'));
 
     // Confirmed: the passphrase is asked for and the engine told.
     await tester.tap(find.byTooltip('Import connections'));
@@ -828,7 +840,7 @@ void main() {
     await tester.pumpAndSettle();
     await enterPassphrase(tester);
     expect(engine.connectionImports.last, ('export-pass', true));
-    expect(scope.app.notifications.records.first.notice.message, contains('1 password(s)'));
+    expect(scope.app.notifications.records.first.notice.message, contains('1 password.'));
 
     // Cancelling the review imports nothing.
     await tester.tap(find.byTooltip('Import connections'));
@@ -836,5 +848,68 @@ void main() {
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(engine.connectionImports, hasLength(2));
+  });
+
+  test('the fake engine refuses to keep a password for another server, as the engine does', () async {
+    final engine = FakeEngine();
+    final saved = await engine.saveConnection(request('Prod', password: 'secret'));
+    final s = saved.settings!;
+    SaveConnectionRequest keep(String host, {String? schema}) => SaveConnectionRequest(
+      id: saved.id,
+      name: 'Prod',
+      settings: ConnectionSettingsDto(
+        driver: s.driver,
+        auth: s.auth,
+        options: s.options,
+        host: host,
+        port: s.port,
+        database: schema ?? s.database,
+        username: s.username,
+        filePath: s.filePath,
+        tlsMode: s.tlsMode,
+        caCertPath: s.caCertPath,
+        clientCertPath: s.clientCertPath,
+        clientKeyPath: s.clientKeyPath,
+        readOnly: s.readOnly,
+        connectTimeoutSecs: s.connectTimeoutSecs,
+        queryTimeoutSecs: s.queryTimeoutSecs,
+      ),
+      favorite: false,
+      tags: const <String>[],
+      description: '',
+      passwordAction: PasswordAction.keep,
+      passwordStore: 'os',
+    );
+    await expectLater(engine.saveConnection(keep('elsewhere.example')), throwsA(isA<Exception>()));
+    expect(engine.profiles[saved.id]!.settings!.host, s.host);
+    await engine.saveConnection(keep(s.host, schema: 'other'));
+    expect(engine.savedPasswords[saved.id], 'secret');
+  });
+
+  testWidgets('settings saved while Reconnect runs do not leave a closed session shown as open', (WidgetTester tester) async {
+    final engine = SlowReconnect();
+    final scope = await pumpConnections(tester, engine);
+    final ctl = scope.connections;
+    final r = request('Main', password: 'secret');
+    await engine.saveConnection(r);
+    await ctl.load();
+    await ctl.connect('conn-0');
+    final gate = engine.gate = Completer<void>();
+    final done = ctl.reconnect('conn-0');
+    await tester.pump();
+    // The engine closes the session when the changed settings are saved.
+    engine.open.remove('conn-0');
+    gate.complete();
+    await done;
+    await tester.pumpAndSettle();
+    expect(ctl.isConnected('conn-0'), isFalse);
+    expect(scope.app.notifications.records.where((r) => r.notice.message.startsWith('Reconnected')), isEmpty);
+    // Without that it stays open and says so.
+    engine.gate = null;
+    await ctl.connect('conn-0');
+    await ctl.reconnect('conn-0');
+    await tester.pumpAndSettle();
+    expect(ctl.isConnected('conn-0'), isTrue);
+    expect(scope.app.notifications.records.first.notice.message, 'Reconnected to Main.');
   });
 }

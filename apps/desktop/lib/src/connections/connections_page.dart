@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app/app_controller.dart';
 import '../app/scope.dart';
 import '../engine/engine.dart';
+import '../explorer/workspace_parts.dart' show countLabel;
 import 'connection_dialogs.dart';
 import 'connections_controller.dart';
 import 'driver_catalog.dart';
@@ -199,7 +200,9 @@ Future<void> exportConnections(BuildContext context, ConnectionsController ctl, 
       }
       r = await scope.engine.exportConnectionsFile(dest, ids, passphrase: passphrase, overwrite: true);
     }
-    scope.app.notify('Exported ${r.connections} connection(s)${r.includesPasswords ? ' with encrypted passwords' : ''} to ${r.path}.');
+    scope.app.notify(
+      'Exported ${countLabel(r.connections, 'connection')}${r.includesPasswords ? ' with encrypted passwords' : ''} to ${r.path}.',
+    );
   } catch (e) {
     scope.app.notify('Export failed: ${describeError(e)}', isError: true);
   }
@@ -244,7 +247,9 @@ Future<void> importConnections(BuildContext context, ConnectionsController ctl) 
   }
   final r = await ctl.importFile(path, passphrase: passphrase, acceptUnboundPasswords: review.acceptUnbound);
   if (r != null) {
-    scope.app.notify('Imported ${r.connections} connection(s), ${r.folders} folder(s) and ${r.passwords} password(s).');
+    scope.app.notify(
+      'Imported ${countLabel(r.connections, 'connection')}, ${countLabel(r.folders, 'folder')} and ${countLabel(r.passwords, 'password')}.',
+    );
   }
 }
 
@@ -309,7 +314,7 @@ class _ImportReviewDialogState extends State<_ImportReviewDialog> {
         spacing: HdsSpace.lg,
         children: <Widget>[
           Text(
-            'Import ${s.connections} connection(s) and ${s.folders} folder(s) as new entries. Existing connections are not changed. '
+            'Import ${countLabel(s.connections, 'connection')} and ${countLabel(s.folders, 'folder')} as new entries. Existing connections are not changed. '
             'Check where each one connects:',
           ),
           ConstrainedBox(
@@ -741,7 +746,7 @@ class _DetailsPanel extends StatelessWidget {
         return EmptyState(
           icon: Icons.folder_outlined,
           title: ctl.folderPath(f.id),
-          message: '$count connection(s) in this folder.',
+          message: '${countLabel(count, 'connection')} in this folder.',
           actions: <Widget>[
             OutlinedButton(
               onPressed: () => newConnection(context, ctl, folderId: f.id),
@@ -1337,7 +1342,7 @@ class _PreviewViewState extends State<_PreviewView> {
           child: Text(
             src.rowCount >= ConnectionsController.previewLimit
                 ? 'First ${ConnectionsController.previewLimit} rows'
-                : '${src.rowCount} row(s)',
+                : countLabel(src.rowCount, 'row'),
             style: context.text.bodySmall?.copyWith(color: context.hds.textMuted),
           ),
         ),

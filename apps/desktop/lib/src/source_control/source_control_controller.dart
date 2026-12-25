@@ -31,6 +31,9 @@ class SourceControlController extends ChangeNotifier {
   bool loading = false;
   bool loaded = false;
 
+  /// Why the state could not be read, while there is none to show.
+  String? error;
+
   /// The running operation ("Pushing…"), if any.
   String? busy;
 
@@ -99,6 +102,7 @@ class SourceControlController extends ChangeNotifier {
     status = null;
     loading = false;
     loaded = false;
+    error = null;
     selectedPath = null;
     diff = null;
     conflict = null;
@@ -153,6 +157,7 @@ class SourceControlController extends ChangeNotifier {
         return;
       }
       status = st;
+      error = null;
       if (st.isRepository) {
         final b = await engine.gitBranches();
         final s = await engine.gitStashes();
@@ -176,6 +181,9 @@ class SourceControlController extends ChangeNotifier {
       }
     } catch (e) {
       if (!stale()) {
+        if (status == null) {
+          error = describeError(e);
+        }
         app.notify('Could not read the source control state: ${describeError(e)}', isError: true);
       }
     } finally {
@@ -289,7 +297,10 @@ class SourceControlController extends ChangeNotifier {
     final text = message.trim();
     final r = await _run('Committing…', () => engine.gitCommit(text, acceptWarnings: acceptWarnings));
     if (r?.commit != null) {
-      message = '';
+      // What was typed while the commit ran belongs to the next one.
+      if (message.trim() == text) {
+        message = '';
+      }
       app.notify('Committed ${r!.commit!.shortId}: ${r.commit!.summary}');
       _notify();
     }

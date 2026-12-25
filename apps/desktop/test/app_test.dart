@@ -323,7 +323,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(engine.calls, contains('sql:SELECT 42 AS answer'));
     expect(find.text('42'), findsOneWidget);
-    expect(find.textContaining('1 rows'), findsOneWidget);
+    expect(find.textContaining(RegExp(r'\b1 row\b')), findsOneWidget);
 
     tab.editor.text = 'SELECT boom';
     await tab.run();

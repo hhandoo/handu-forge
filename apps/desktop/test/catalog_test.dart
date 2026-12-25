@@ -30,7 +30,7 @@ FakeEngine withCatalog() {
     key: ordersKey,
     name: 'orders',
     source: 'warehouse:sales',
-    location: 'warehouse sales · main',
+    location: 'warehouse sales, main',
     columns: <CatalogAssetColumnDto>[
       col('id', 'BIGINT'),
       col(
@@ -45,7 +45,7 @@ FakeEngine withCatalog() {
     key: customersKey,
     name: 'customers',
     source: 'warehouse:sales',
-    location: 'warehouse sales · main',
+    location: 'warehouse sales, main',
     columns: <CatalogAssetColumnDto>[col('id', 'BIGINT'), col('name', 'VARCHAR')],
   );
   return e;
@@ -219,7 +219,7 @@ void main() {
       kind: 'db_view',
       name: 'v_sales',
       source: 'connection:Shop/main',
-      location: 'Shop · main',
+      location: 'Shop, main',
     );
     final scope = await pumpCatalog(tester, engine);
     expect(find.text('3 assets'), findsOneWidget);
@@ -233,7 +233,7 @@ void main() {
 
     await tester.tap(find.byKey(key('cat-filter-kind')));
     await settle(tester);
-    await tester.tap(find.text('Database view'));
+    await tester.tap(find.widgetWithText(CheckedPopupMenuItem<String>, 'Database view'));
     await settle(tester);
     expect(scope.catalog.filter.kinds, <String>['db_view']);
     expect(find.text('1 asset'), findsOneWidget);
@@ -403,7 +403,7 @@ void main() {
         kind: 'db_table',
         name: 'invoices',
         source: 'connection:Shop/app',
-        location: 'Shop · app · public',
+        location: 'Shop, app, public',
       ),
     ];
     await scope.connections.load();

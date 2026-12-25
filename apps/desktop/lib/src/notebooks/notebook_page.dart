@@ -193,6 +193,7 @@ class _Sidebar extends StatelessWidget {
       title: 'Remove notebook "${n.name}"?',
       message: 'The file is moved to "notebooks/.history" in the project. Nothing is erased.',
       confirm: 'Remove',
+      destructive: true,
     );
     if (ok) {
       await ctl.delete(n.path);
@@ -520,6 +521,7 @@ class _PythonPanel extends StatelessWidget {
       title: 'Remove environment "$name"?',
       message: 'Its folder is moved to "python-envs/.deleted" in the app\'s data folder. Nothing is erased.',
       confirm: 'Remove',
+      destructive: true,
     );
     if (ok) {
       await controller.retireEnv(name);
@@ -588,6 +590,7 @@ class _PackagesDialogState extends State<_PackagesDialog> {
       title: 'Remove ${p.name}?',
       message: 'It is uninstalled from "${widget.env}". You can install it again from its wheel file.',
       confirm: 'Remove',
+      destructive: true,
     );
     if (ok && await widget.controller.uninstall(widget.env, p.name)) {
       await _reload();

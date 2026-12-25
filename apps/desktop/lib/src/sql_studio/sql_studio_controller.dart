@@ -219,7 +219,7 @@ class SqlStudioTab extends ChangeNotifier {
   /// Functions for signature help: the curated built-ins of the target's
   /// SQL, plus the database's own functions where the connector reports
   /// their arguments.
-  List<SqlFunctionSignature> get functions => <SqlFunctionSignature>[...builtinSqlFunctions(dialect.name), ...catalog.functions];
+  List<SqlFunctionSignature> get functions => <SqlFunctionSignature>[...builtinSqlFunctions(dialect), ...catalog.functions];
 
   /// The lexical rules of the target database: statements are split,
   /// checked, formatted and highlighted as that database reads them.
@@ -852,7 +852,7 @@ class SqlStudioController extends ChangeNotifier {
   int _seq = 0;
   bool _disposed = false;
   String? _projectPath;
-  Set<String> _openSessions = <String>{};
+  Map<String, SessionInfoDto> _openSessions = <String, SessionInfoDto>{};
 
   List<HistoryEntryDto> history = <HistoryEntryDto>[];
   List<SavedQueryDto> saved = <SavedQueryDto>[];
@@ -885,10 +885,11 @@ class SqlStudioController extends ChangeNotifier {
       // Does nothing when the dialect is the same.
       t.editor.dialect = t.dialect;
     }
-    final open = connections.sessions.keys.toSet();
-    if (open.length != _openSessions.length || !open.containsAll(_openSessions)) {
-      final opened = open.difference(_openSessions);
-      _openSessions = open;
+    final open = connections.sessions;
+    // A reconnected session is another one: results of the old one cannot be exported.
+    if (open.length != _openSessions.length || open.entries.any((e) => !identical(_openSessions[e.key], e.value))) {
+      final opened = open.keys.toSet().difference(_openSessions.keys.toSet());
+      _openSessions = Map<String, SessionInfoDto>.of(open);
       for (final t in tabs) {
         final target = t.target;
         if (target is ConnectionTarget && opened.contains(target.profileId)) {
