@@ -138,12 +138,12 @@ void main() {
     final target = await sqlite('Empty target', '${tmp.path}/target.sqlite');
 
     // 1. Open the workspace from the navigation.
-    await tester.tap(find.text('Data Modeler').first);
+    await tester.tap(find.text('Data modeler').first);
     await shot('01-model-list');
-    expect(find.text('Import from Database'), findsOneWidget);
+    expect(find.text('Import from database'), findsOneWidget);
 
     // 2. Import from the connected database.
-    await tester.tap(find.text('Import from Database'));
+    await tester.tap(find.text('Import from database'));
     await settle();
     await pick(find.byKey(const ValueKey<String>('target-connection')), 'Shop database');
     await shot('02-import-dialog');
@@ -204,7 +204,7 @@ void main() {
     await pick(find.byKey(const ValueKey<String>('rel-parent')), 'customers');
     await pick(find.byKey(const ValueKey<String>('rel-child')), 'reviews');
     await shot('07-add-relationship');
-    await tester.tap(find.widgetWithText(FilledButton, 'Add'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Add relationship'));
     await settle();
     expect(modeler.model!.relationships, hasLength(4));
     expect(modeler.model!.entity(reviews)!.columns.map((ColumnDoc c) => c.name), contains('customer_id'));
@@ -267,8 +267,8 @@ void main() {
     await settle();
     await tester.tap(find.text('Save version…'));
     await settle();
-    await tester.enterText(find.descendant(of: find.byType(AlertDialog).last, matching: find.byType(TextField)), 'first draft');
-    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.enterText(find.byType(TextField).last, 'first draft');
+    await tester.tap(find.widgetWithText(FilledButton, 'Save version'));
     await settle();
     await tester.tap(find.byTooltip('Versions'));
     await shot('14-versions');
@@ -283,6 +283,28 @@ void main() {
     expect(find.textContaining('Shop database'), findsWidgets);
     final file = File('${tmp.path}/Shop.hdw/models/${m.id}.hdm.json');
     expect(ModelDoc.fromJson(file.readAsStringSync()).entities.map((EntityDoc e) => e.name), contains('reviews'));
+
+    // 11. Import a model file: a copy with its own id is stored and opened.
+    final shared = '${tmp.path}/shared.hdm.json';
+    await engine.exportModelFile(file.readAsStringSync(), shared);
+    final models = Directory('${tmp.path}/Shop.hdw/models');
+    List<String> stored() => <String>[for (final f in models.listSync().whereType<File>()) f.uri.pathSegments.last]..sort();
+    expect(await modeler.importFile(shared), isTrue);
+    await shot('16-imported-file');
+    final copy = modeler.model!;
+    expect(copy.id, isNot(m.id));
+    expect(copy.entities, hasLength(5));
+    expect(card('reviews'), findsOneWidget);
+    expect(stored(), containsAll(<String>['${m.id}.hdm.json', '${copy.id}.hdm.json']));
+
+    // A file that is no data model is refused and leaves nothing behind.
+    final kept = stored();
+    final broken = File('${tmp.path}/broken.json')..writeAsStringSync('{"name": "not a model"}');
+    expect(await modeler.importFile(broken.path), isFalse);
+    await settle();
+    expect(stored(), kept);
+    expect(modeler.model!.id, copy.id, reason: 'the open model stays open');
+    expect(scope.app.notifications.records.first.notice.isError, isTrue);
 
     await conns.disconnect(source);
     await conns.disconnect(target);
