@@ -41,6 +41,7 @@ void main() {
     ]) {
       expect(s!.fontFamily, HdsFonts.sansFamily);
       expect(s.fontFamilyFallback, HdsFonts.sansFallback);
+      expect(s.letterSpacing, 0);
     }
   });
 

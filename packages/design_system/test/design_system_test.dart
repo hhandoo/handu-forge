@@ -63,6 +63,8 @@ void main() {
     expect(mid.canvas, Color.lerp(dark.canvas, light.canvas, 0.5));
     expect(mid.textMuted, Color.lerp(dark.textMuted, light.textMuted, 0.5));
     expect(mid.danger, Color.lerp(dark.danger, light.danger, 0.5));
+    expect(mid.focusRing, Color.lerp(dark.focusRing, light.focusRing, 0.5));
+    expect(mid.scrim, Color.lerp(dark.scrim, light.scrim, 0.5));
     expect(dark.lerp(null, 0.5), dark);
   });
 

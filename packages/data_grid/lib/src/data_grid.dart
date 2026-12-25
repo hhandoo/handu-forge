@@ -89,7 +89,8 @@ class DataGridState extends State<DataGrid> {
   }
 
   double _defaultWidth(GridColumn c) {
-    final byName = c.name.length * 7.5 + 28;
+    // A character of the 13 px code font is 7.8 px wide.
+    final byName = c.name.length * 7.8 + 28;
     final byType = c.isNumeric ? 96.0 : 150.0;
     return math.min(320, math.max(byName, byType));
   }
@@ -201,11 +202,12 @@ class DataGridState extends State<DataGrid> {
       context: context,
       position: RelativeRect.fromLTRB(globalPosition.dx, globalPosition.dy, globalPosition.dx, globalPosition.dy),
       items: <PopupMenuEntry<String>>[
-        const PopupMenuItem<String>(value: 'cell', height: 30, child: Text('Copy value')),
-        const PopupMenuItem<String>(value: 'row', height: 30, child: Text('Copy row (TSV)')),
-        const PopupMenuItem<String>(value: 'rowh', height: 30, child: Text('Copy row with header')),
-        const PopupMenuItem<String>(value: 'col', height: 30, child: Text('Copy column name')),
-        if (value != null && value.length > 60) const PopupMenuItem<String>(value: 'view', height: 30, child: Text('View full value')),
+        const PopupMenuItem<String>(value: 'cell', height: HdsSize.controlHeight, child: Text('Copy value')),
+        const PopupMenuItem<String>(value: 'row', height: HdsSize.controlHeight, child: Text('Copy row (TSV)')),
+        const PopupMenuItem<String>(value: 'rowh', height: HdsSize.controlHeight, child: Text('Copy row with header')),
+        const PopupMenuItem<String>(value: 'col', height: HdsSize.controlHeight, child: Text('Copy column name')),
+        if (value != null && value.length > 60)
+          const PopupMenuItem<String>(value: 'view', height: HdsSize.controlHeight, child: Text('View full value')),
       ],
     );
     if (!mounted) {
@@ -257,7 +259,7 @@ class DataGridState extends State<DataGrid> {
     return Container(
       decoration: BoxDecoration(
         color: c.gridHeader,
-        border: Border(bottom: BorderSide(color: c.borderStrong)),
+        border: Border(bottom: BorderSide(color: c.borderInput)),
       ),
       child: Stack(
         children: <Widget>[
@@ -265,7 +267,7 @@ class DataGridState extends State<DataGrid> {
             child: InkWell(
               onTap: widget.onSortRequested == null ? null : () => widget.onSortRequested!(col.name),
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(HdsSpace.md, HdsSpace.xs, 10, HdsSpace.xs),
+                padding: const EdgeInsets.fromLTRB(HdsSpace.md, HdsSpace.xxs, 10, HdsSpace.xxs),
                 child: Row(
                   children: <Widget>[
                     Expanded(
@@ -282,7 +284,7 @@ class DataGridState extends State<DataGrid> {
                           if (col.dataType.isNotEmpty)
                             Row(
                               children: <Widget>[
-                                Icon(gridTypeIcon(col.dataType), size: 11, color: c.textSubtle),
+                                Icon(gridTypeIcon(col.dataType), size: HdsType.chip, color: c.textSubtle),
                                 const SizedBox(width: 3),
                                 Expanded(
                                   child: Text(
@@ -291,8 +293,8 @@ class DataGridState extends State<DataGrid> {
                                     maxLines: 1,
                                     style: context.text.labelSmall?.copyWith(
                                       color: c.textMuted,
+                                      fontSize: HdsType.chip,
                                       fontWeight: FontWeight.w500,
-                                      letterSpacing: 0.2,
                                     ),
                                   ),
                                 ),
@@ -304,7 +306,7 @@ class DataGridState extends State<DataGrid> {
                     if (sort != null)
                       Icon(
                         sort.direction == SortDirection.ascending ? Icons.arrow_upward : Icons.arrow_downward,
-                        size: 13,
+                        size: HdsSize.iconSm,
                         color: c.accent,
                       ),
                   ],
@@ -345,7 +347,7 @@ class DataGridState extends State<DataGrid> {
     } else if (value == null) {
       content = Text(
         'NULL',
-        style: context.mono.copyWith(color: c.nullValue, fontStyle: FontStyle.italic, fontSize: 11.5),
+        style: context.mono.copyWith(color: c.nullValue, fontStyle: FontStyle.italic, fontSize: HdsType.caption),
       );
     } else {
       content = Text(value.replaceAll('\n', '⏎'), maxLines: 1, overflow: TextOverflow.ellipsis, softWrap: false, style: context.mono);
@@ -415,7 +417,7 @@ class DataGridState extends State<DataGrid> {
                     child: Container(
                       decoration: BoxDecoration(
                         color: c.gridHeader,
-                        border: Border(bottom: BorderSide(color: c.borderStrong)),
+                        border: Border(bottom: BorderSide(color: c.borderInput)),
                       ),
                     ),
                   );
@@ -470,7 +472,7 @@ class _LoadErrorBanner extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm, vertical: HdsSpace.xs),
       child: Row(
         children: <Widget>[
-          Icon(Icons.error_outline, size: 16, color: c.danger),
+          Icon(Icons.error_outline, size: HdsSize.iconMd, color: c.danger),
           const SizedBox(width: HdsSpace.sm),
           Expanded(
             child: Text(

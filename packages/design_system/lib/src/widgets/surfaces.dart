@@ -15,6 +15,10 @@ extension HdsToneColors on HdsTone {
     HdsTone.danger => c.danger,
     HdsTone.info => c.info,
   };
+
+  /// The tone's quiet background. It is painted over the panel colour, so the
+  /// state of the row behind a badge never changes its contrast.
+  Color tint(HdsColors c) => this == HdsTone.neutral ? c.panelAlt : Color.alphaBlend(color(c).withValues(alpha: 0.12), c.panel);
 }
 
 /// Title row at the top of a workspace: icon, title, subtitle and actions,
@@ -453,13 +457,13 @@ class ToolbarButton extends StatelessWidget {
     final fg = !enabled
         ? c.textSubtle
         : primary
-        ? c.onAccent
+        ? c.onAccentFill
         : active
         ? c.accent
         : (color ?? Theme.of(context).colorScheme.onSurface);
     Widget button = Material(
       color: primary && enabled
-          ? c.accent
+          ? c.accentFill
           : active
           ? c.accentSoft
           : Colors.transparent,
@@ -467,7 +471,7 @@ class ToolbarButton extends StatelessWidget {
       child: InkWell(
         onTap: onPressed,
         borderRadius: BorderRadius.circular(HdsRadius.sm),
-        hoverColor: primary ? c.onAccent.withValues(alpha: 0.12) : c.hover,
+        hoverColor: primary ? c.onAccentFill.withValues(alpha: 0.12) : c.hover,
         child: Container(
           height: 28,
           padding: const EdgeInsets.symmetric(horizontal: 8),
