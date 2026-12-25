@@ -7,11 +7,19 @@
 //! <data_dir>/
 //!   app.sqlite          application metadata (preferences, recent projects,
 //!                       connection profiles, update state)
+//!   runtime.sqlite      schedules and run history
+//!   approval.key        this computer's secret for approvals
+//!   credentials.vault.json, trusted-notebooks.json,
+//!   approved-pipeline-activities.json
 //!   backups/            automatic backups taken before migrations
 //!   projects/           default location offered for new projects
+//!   warehouses/, python-envs/, kernels/, spark/, python-sdk/, bin/
 //! <log_dir>/            rotating local log files (never uploaded)
 //! <cache_dir>/          disposable data (downloaded updates, temp files)
 //! ```
+//!
+//! Ask [`AppPaths`] for these places instead of joining names to `data_dir`:
+//! where they are may change.
 //!
 //! `HDS_DATA_DIR` overrides the root for portable installs and tests.
 
@@ -31,6 +39,11 @@ pub const DATA_FOLDER_NAME: &str = "handuFORGE";
 /// The data folder's name before the rename (ADR-0055). An install that has
 /// data there keeps using it: see [`AppPaths::resolve`].
 pub const LEGACY_DATA_FOLDER_NAME: &str = "handu Data Studio";
+
+/// The organisation in the data folder's path on Windows and macOS. Kept only
+/// to find that folder; it is not the publisher
+/// ([`crate::identity::PUBLISHER`]).
+pub const LEGACY_ORGANISATION: &str = "Handu Corporation";
 
 impl AppPaths {
     /// Resolve platform-appropriate directories (or the `HDS_DATA_DIR` override).
@@ -58,7 +71,7 @@ impl AppPaths {
     }
 
     fn project(folder: &str) -> CoreResult<Self> {
-        let dirs = directories::ProjectDirs::from("com", "Handu Corporation", folder)
+        let dirs = directories::ProjectDirs::from("com", LEGACY_ORGANISATION, folder)
             .ok_or(CoreError::NoDataDirectory)?;
         Ok(Self {
             data_dir: dirs.data_dir().to_path_buf(),
@@ -67,10 +80,16 @@ impl AppPaths {
         })
     }
 
+    /// Whether the app has kept data here: its database is a regular file.
+    /// The folder alone says nothing, it can be empty.
+    fn has_data(&self) -> bool {
+        self.app_database().is_file()
+    }
+
     /// The folders in use: `legacy` only when it holds data and `current`
-    /// does not exist yet.
+    /// holds none yet.
     pub fn pick(current: Self, legacy: Self) -> Self {
-        if !current.data_dir.exists() && legacy.data_dir.exists() {
+        if !current.has_data() && legacy.has_data() {
             legacy
         } else {
             current
@@ -87,12 +106,74 @@ impl AppPaths {
         }
     }
 
+    /// Settings kept as files. Today the data folder.
+    pub fn config_dir(&self) -> PathBuf {
+        self.data_dir.clone()
+    }
+
+    /// What a running app keeps between its processes. Today the data folder.
+    pub fn state_dir(&self) -> PathBuf {
+        self.data_dir.clone()
+    }
+
     pub fn app_database(&self) -> PathBuf {
         self.data_dir.join("app.sqlite")
     }
 
+    /// Schedules and run history. The `hosts/` and `runtime/` lock folders
+    /// stay beside it.
+    pub fn runtime_database(&self) -> PathBuf {
+        self.data_dir.join("runtime.sqlite")
+    }
+
     pub fn backups_dir(&self) -> PathBuf {
         self.data_dir.join("backups")
+    }
+
+    pub fn warehouses_dir(&self) -> PathBuf {
+        self.data_dir.join("warehouses")
+    }
+
+    pub fn python_envs_dir(&self) -> PathBuf {
+        self.data_dir.join("python-envs")
+    }
+
+    /// Runtimes the app manages itself.
+    pub fn runtimes_dir(&self) -> PathBuf {
+        self.data_dir.join("runtimes")
+    }
+
+    /// The private copy of `hds-runtime` that background units start.
+    pub fn runtime_copy_dir(&self) -> PathBuf {
+        self.data_dir.join("bin")
+    }
+
+    pub fn trusted_notebooks_file(&self) -> PathBuf {
+        self.data_dir.join("trusted-notebooks.json")
+    }
+
+    pub fn pipeline_approvals_file(&self) -> PathBuf {
+        self.data_dir.join("approved-pipeline-activities.json")
+    }
+
+    /// The encrypted credential file, used when there is no OS vault.
+    pub fn credential_file(&self) -> PathBuf {
+        self.data_dir.join("credentials.vault.json")
+    }
+
+    /// Connection files and start-up scripts of running kernels.
+    pub fn kernels_dir(&self) -> PathBuf {
+        self.state_dir().join("kernels")
+    }
+
+    /// Spark's working files.
+    pub fn spark_scratch_dir(&self) -> PathBuf {
+        self.data_dir.join("spark")
+    }
+
+    /// The `hds` Python module, written from the program on each use.
+    pub fn python_sdk_dir(&self) -> PathBuf {
+        self.data_dir.join("python-sdk")
     }
 
     pub fn default_projects_dir(&self) -> PathBuf {
@@ -129,7 +210,7 @@ impl AppPaths {
 const LEGACY_CONTAINER: &str = "Library/Containers/com.handu.datastudio/Data";
 
 /// Copy the data of a sandboxed 0.1.0 alpha to `current`, once: only when
-/// neither `current` nor `legacy` exists. Since 0.2.1 the macOS app is not
+/// neither `current` nor `legacy` holds data. Since 0.2.1 the macOS app is not
 /// sandboxed (ADR-0060), so it no longer sees its container. The original is
 /// read and never changed, and `current` appears only when the copy is
 /// complete. Returns whether data was copied.
@@ -139,7 +220,12 @@ fn import_sandboxed(home: &Path, current: &AppPaths, legacy: &AppPaths) -> CoreR
         return Ok(false);
     };
     let source = home.join(LEGACY_CONTAINER).join(inside);
-    if current.data_dir.exists() || legacy.data_dir.exists() || !source.is_dir() {
+    if current.has_data() || legacy.has_data() || !source.is_dir() {
+        return Ok(false);
+    }
+    // An empty folder makes way for the copy. One with files in it stays, and
+    // `remove_dir` refuses it.
+    if current.data_dir.exists() && std::fs::remove_dir(&current.data_dir).is_err() {
         return Ok(false);
     }
     let (Some(parent), Some(name)) = (current.data_dir.parent(), current.data_dir.file_name())
@@ -259,15 +345,33 @@ mod tests {
             current.data_dir
         );
 
-        // Data from before the rename, and none under the new name: keep it.
+        // A folder without the app's database is not an install.
         std::fs::create_dir_all(&legacy.data_dir).expect("test step");
+        assert_eq!(
+            AppPaths::pick(current.clone(), legacy.clone()).data_dir,
+            current.data_dir
+        );
+
+        // Data from before the rename, and none under the new name: keep it.
+        std::fs::write(legacy.app_database(), "old").expect("test step");
         assert_eq!(
             AppPaths::pick(current.clone(), legacy.clone()).data_dir,
             legacy.data_dir
         );
 
-        // Once the new folder exists it wins.
-        std::fs::create_dir_all(&current.data_dir).expect("test step");
+        // A new folder that holds no database does not hide the old data
+        // (HDS-149): empty, with the folders `ensure` makes, or with
+        // something else under the database's name.
+        current.ensure().expect("test step");
+        std::fs::create_dir(current.app_database()).expect("test step");
+        assert_eq!(
+            AppPaths::pick(current.clone(), legacy.clone()).data_dir,
+            legacy.data_dir
+        );
+
+        // Once the new folder has data it wins.
+        std::fs::remove_dir(current.app_database()).expect("test step");
+        std::fs::write(current.app_database(), "new").expect("test step");
         assert_eq!(
             AppPaths::pick(current.clone(), legacy.clone()).data_dir,
             current.data_dir
@@ -295,6 +399,9 @@ mod tests {
         std::fs::create_dir_all(old.join("projects/P.hdw")).expect("test step");
         std::fs::write(old.join("app.sqlite"), "old").expect("test step");
         std::fs::write(old.join("projects/P.hdw/q.sql"), "SELECT 1").expect("test step");
+        // Empty folders do not hide the old data (HDS-149).
+        std::fs::create_dir_all(&current.data_dir).expect("test step");
+        std::fs::create_dir_all(&legacy.data_dir).expect("test step");
         assert!(import_sandboxed(home, &current, &legacy).expect("copied"));
         let read = |p: PathBuf| std::fs::read_to_string(p).expect("test step");
         assert_eq!(read(current.data_dir.join("app.sqlite")), "old");
@@ -306,7 +413,7 @@ mod tests {
         let left = std::fs::read_dir(home.join("Library/Application Support"))
             .expect("test step")
             .count();
-        assert_eq!(left, 1, "no unfinished copy is left");
+        assert_eq!(left, 2, "the two data folders; no unfinished copy is left");
 
         // Never again: what the app wrote since then is not replaced.
         std::fs::write(current.data_dir.join("app.sqlite"), "new").expect("test step");
@@ -318,6 +425,41 @@ mod tests {
     fn folder_names() {
         assert_eq!(DATA_FOLDER_NAME, "handuFORGE");
         assert_eq!(LEGACY_DATA_FOLDER_NAME, "handu Data Studio");
+        assert_eq!(LEGACY_ORGANISATION, "Handu Corporation");
+    }
+
+    #[test]
+    fn every_place_is_where_0_2_1_has_it() {
+        let p = AppPaths::rooted_at("root");
+        let data = Path::new("root").join("data");
+        for (place, name) in [
+            (p.app_database(), "app.sqlite"),
+            (p.runtime_database(), "runtime.sqlite"),
+            (p.backups_dir(), "backups"),
+            (p.default_projects_dir(), "projects"),
+            (p.warehouses_dir(), "warehouses"),
+            (p.python_envs_dir(), "python-envs"),
+            (p.runtimes_dir(), "runtimes"),
+            (p.runtime_copy_dir(), "bin"),
+            (p.trusted_notebooks_file(), "trusted-notebooks.json"),
+            (
+                p.pipeline_approvals_file(),
+                "approved-pipeline-activities.json",
+            ),
+            (p.credential_file(), "credentials.vault.json"),
+            (p.approval_key_file(), "approval.key"),
+            (p.kernels_dir(), "kernels"),
+            (p.spark_scratch_dir(), "spark"),
+            (p.python_sdk_dir(), "python-sdk"),
+        ] {
+            assert_eq!(place, data.join(name));
+        }
+        assert_eq!(p.config_dir(), data);
+        assert_eq!(p.state_dir(), data);
+        assert_eq!(
+            p.updates_dir(),
+            Path::new("root").join("cache").join("updates")
+        );
     }
 
     #[test]
