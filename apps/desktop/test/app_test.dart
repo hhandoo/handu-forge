@@ -197,6 +197,24 @@ void main() {
       expect(a.writes.last.$2, 'and later');
     });
 
+    test('a new name asked for in one project is not given to the next', () async {
+      final (app, engine) = await start();
+      engine.openGate = Completer<void>();
+      final opening = app.openProject('/home/projects/second.hdw');
+      await pumpEventQueue();
+      final renaming = app.renameProject('First, renamed');
+      await pumpEventQueue();
+      engine.openGate!.complete();
+      await opening;
+      await renaming;
+      expect(engine.project!.path, '/home/projects/second.hdw');
+      expect(engine.project!.name, isNot('First, renamed'));
+      expect(app.project!.name, engine.project!.name);
+      expect(app.notifications.records.map((r) => r.notice.message), contains(contains('was not renamed')));
+      await app.renameProject('Second, renamed');
+      expect(app.project!.name, 'Second, renamed');
+    });
+
     test('two at once run one after the other', () async {
       final (app, engine) = await start();
       engine.openGate = Completer<void>();

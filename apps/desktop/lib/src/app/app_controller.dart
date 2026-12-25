@@ -412,6 +412,13 @@ class AppController extends ChangeNotifier {
 
   Future<void> renameProject(String name) async {
     await _guard(() async {
+      final path = project?.path;
+      while (_change != null) {
+        await _change!.over;
+      }
+      if (project?.path != path) {
+        throw Exception('Another project is open now, so it was not renamed.');
+      }
       project = await engine.renameProject(name);
       await _refreshRecent();
     });

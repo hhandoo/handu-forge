@@ -1184,6 +1184,32 @@ void main() {
     expect(engine.modelFiles.keys, <String>['m1']);
   });
 
+  testWidgets('while the engine changes the project a drag moves nothing and a result that comes back is refused aloud', (
+    WidgetTester tester,
+  ) async {
+    final engine = _TroubledEngine();
+    final scope = await pumpModeler(tester, engine);
+    engine.modelFiles['m1'] = shopJson();
+    engine.modelVersions['m1'] = <(String, String)>[('first', (ModelDoc.fromJson(shopJson())..name = 'Older').toJson())];
+    final ctl = scope.modeler;
+    await ctl.open('m1');
+    engine.openGate = Completer<void>();
+    // Begun after the modeler's page had saved.
+    scope.app.addBeforeProjectChange(() async => ctl.beginDrag('e2'));
+    final opening = scope.app.openProject('/nowhere/missing.hdw');
+    await tester.pump();
+    expect(ctl.locked, isTrue);
+    final before = ctl.model!.toJson();
+    ctl.dragBy(const Offset(160, 160));
+    expect(ctl.model!.toJson(), before);
+    expect(await ctl.restoreVersion('m1#0'), isFalse);
+    expect(ctl.model!.toJson(), before);
+    engine.openGate!.complete();
+    expect(await opening, isFalse);
+    await settleTimers(tester);
+    expect(ctl.dirty, isFalse);
+  });
+
   testWidgets('versions and suggestions that cannot be read are not shown as "none"', (WidgetTester tester) async {
     final engine = _TroubledEngine()..refuse = true;
     final scope = await pumpModeler(tester, engine);

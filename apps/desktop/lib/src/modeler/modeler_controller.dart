@@ -330,8 +330,11 @@ class ModelerController extends ChangeNotifier {
   void _replace(ModelDoc doc) {
     final m = model;
     // The engine worked on a copy; the model may be closed by now.
-    if (m == null || m.id != doc.id || locked) {
+    if (m == null || m.id != doc.id) {
       return;
+    }
+    if (locked) {
+      throw Exception('The project is being changed, so the data model was left as it was.');
     }
     _pushUndo(m.toJson());
     model = doc;
@@ -446,7 +449,7 @@ class ModelerController extends ChangeNotifier {
   /// (edges or centres), it is pulled into line and [guides] show it.
   void dragBy(Offset delta) {
     final m = model;
-    if (m == null || _dragStart == null) {
+    if (m == null || _dragStart == null || locked) {
       return;
     }
     _dragTotal += delta;
