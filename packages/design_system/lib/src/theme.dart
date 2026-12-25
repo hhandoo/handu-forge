@@ -417,7 +417,10 @@ ThemeData buildHdsTheme(Brightness brightness) {
       elevation: 6,
       shadowColor: menuShadow,
       menuPadding: const EdgeInsets.symmetric(vertical: 4),
-      textStyle: body,
+      // Material 3 reads this one, not textStyle.
+      labelTextStyle: WidgetStateProperty.resolveWith(
+        (Set<WidgetState> s) => body.copyWith(fontWeight: FontWeight.w400, color: unlessDisabled(c.text).resolve(s)),
+      ),
       shape: popoverShape,
     ),
     menuTheme: MenuThemeData(style: menuStyle),

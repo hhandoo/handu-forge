@@ -73,6 +73,7 @@ class BusyButton extends StatelessWidget {
       button: true,
       enabled: !busy && onPressed != null,
       label: busy ? '$label, in progress' : label,
+      onTap: busy ? null : onPressed,
       child: ExcludeSemantics(
         child: FilledButton.icon(onPressed: busy ? null : onPressed, icon: leading, label: Text(label)),
       ),

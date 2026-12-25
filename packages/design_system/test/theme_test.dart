@@ -81,4 +81,22 @@ void main() {
     expect(side().width, HdsSize.focusWidth);
     expect(tester.getSize(find.byType(OutlinedButton)), before);
   });
+
+  testWidgets('a popup menu shows body text, quiet when an item is disabled', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      _host(
+        PopupMenuButton<int>(
+          itemBuilder: (_) => const <PopupMenuEntry<int>>[
+            PopupMenuItem<int>(value: 1, child: Text('Copy')),
+            PopupMenuItem<int>(value: 2, enabled: false, child: Text('Paste')),
+          ],
+        ),
+      ),
+    );
+    await tester.tap(find.byType(PopupMenuButton<int>));
+    await tester.pumpAndSettle();
+    TextStyle style(String label) => tester.renderObject<RenderParagraph>(find.text(label)).text.style!;
+    expect((style('Copy').fontSize, style('Copy').fontWeight, style('Copy').color), (HdsType.body, FontWeight.w400, HdsColors.light.text));
+    expect(style('Paste').color, isNot(HdsColors.light.text));
+  });
 }

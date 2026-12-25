@@ -170,31 +170,45 @@ class _DocumentTabStripState extends State<DocumentTabStrip> {
 
   Future<void> _menu(BuildContext context, int index, Offset position) async {
     final n = widget.tabs.length;
+    final id = widget.tabs[index].id;
     final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
     final choice = await showMenu<String>(
       context: context,
       position: RelativeRect.fromRect(position & const Size(1, 1), Offset.zero & overlay.size),
       items: <PopupMenuEntry<String>>[
-        const PopupMenuItem<String>(value: 'close', child: Text('Close')),
-        PopupMenuItem<String>(value: 'others', enabled: widget.onCloseOthers != null && n > 1, child: const Text('Close Others')),
+        const PopupMenuItem<String>(value: 'close', height: HdsSize.controlHeight, child: Text('Close')),
+        PopupMenuItem<String>(
+          value: 'others',
+          height: HdsSize.controlHeight,
+          enabled: widget.onCloseOthers != null && n > 1,
+          child: const Text('Close Others'),
+        ),
         PopupMenuItem<String>(
           value: 'right',
+          height: HdsSize.controlHeight,
           enabled: widget.onCloseToRight != null && index < n - 1,
           child: const Text('Close to the Right'),
         ),
-        PopupMenuItem<String>(value: 'all', enabled: widget.onCloseAll != null, child: const Text('Close All')),
+        PopupMenuItem<String>(
+          value: 'all',
+          height: HdsSize.controlHeight,
+          enabled: widget.onCloseAll != null,
+          child: const Text('Close All'),
+        ),
       ],
     );
     if (!mounted) {
       return;
     }
+    // Tabs may have come, gone or moved while the menu was open.
+    final now = widget.tabs.indexWhere((DocumentTab t) => t.id == id);
     switch (choice) {
-      case 'close':
-        widget.onClose(index);
-      case 'others':
-        widget.onCloseOthers?.call(index);
-      case 'right':
-        widget.onCloseToRight?.call(index);
+      case 'close' when now >= 0:
+        widget.onClose(now);
+      case 'others' when now >= 0:
+        widget.onCloseOthers?.call(now);
+      case 'right' when now >= 0:
+        widget.onCloseToRight?.call(now);
       case 'all':
         widget.onCloseAll?.call();
     }

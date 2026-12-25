@@ -220,4 +220,17 @@ void main() {
     expect(find.bySemanticsLabel('Connected'), findsOneWidget);
     expect(tester.getSize(find.byType(HdsDot)), const Size(8, 8));
   });
+
+  testWidgets('a BusyButton can be pressed by a screen reader, but not while busy', (WidgetTester tester) async {
+    final handle = tester.ensureSemantics();
+    var pressed = 0;
+    Widget button(bool busy) => _host(BusyButton(label: 'Test', busy: busy, onPressed: () => pressed++));
+    await tester.pumpWidget(button(false));
+    expect(tester.getSemantics(find.bySemanticsLabel('Test')).getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+    tester.semantics.tap(find.semantics.byLabel('Test'));
+    expect(pressed, 1);
+    await tester.pumpWidget(button(true));
+    expect(tester.getSemantics(find.bySemanticsLabel('Test, in progress')).getSemanticsData().hasAction(SemanticsAction.tap), isFalse);
+    handle.dispose();
+  });
 }

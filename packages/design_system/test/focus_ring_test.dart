@@ -111,4 +111,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(log, <String>['double', 'menu']);
   });
+
+  testWidgets('the focus stays when the tooltip comes or goes, as in a toolbar that hides its labels', (WidgetTester tester) async {
+    Widget button(bool labels) => _host(ToolbarButton(icon: Icons.play_arrow, label: 'Run', showLabel: labels, onPressed: () {}));
+    await tester.pumpWidget(button(true));
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    for (final labels in <bool>[false, true]) {
+      await tester.pumpWidget(button(labels));
+      await tester.pump();
+      expect(_ring, findsOneWidget);
+      expect(Focus.of(tester.element(find.byIcon(Icons.play_arrow))).hasFocus, isTrue, reason: 'labels: $labels');
+    }
+  });
 }

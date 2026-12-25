@@ -54,4 +54,16 @@ void main() {
     expect(find.text('12'), findsOneWidget);
     handle.dispose();
   });
+
+  testWidgets('the error may come and go while someone types', (WidgetTester tester) async {
+    Widget field(String? error) => _host(HdsField(label: 'Name', error: error, child: const TextField()));
+    await tester.pumpWidget(field(null));
+    await tester.enterText(find.byType(TextField), 'sales');
+    for (final error in <String?>['Already in use.', null]) {
+      await tester.pumpWidget(field(error));
+      await tester.pump();
+      expect(find.text('sales'), findsOneWidget, reason: 'error: $error');
+      expect(tester.state<EditableTextState>(find.byType(EditableText)).widget.focusNode.hasFocus, isTrue, reason: 'error: $error');
+    }
+  });
 }

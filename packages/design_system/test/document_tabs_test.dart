@@ -19,6 +19,12 @@ class _HostState extends State<_Host> {
   final List<String> tabs = <String>['a', 'b', 'c', 'd'];
   int active = 0;
 
+  /// Takes a tab out as the app itself may do, not through the strip.
+  void removeTab(String id) => setState(() {
+    tabs.remove(id);
+    active = active.clamp(0, tabs.length - 1);
+  });
+
   @override
   Widget build(BuildContext context) => DocumentTabStrip(
     tabs: <DocumentTab>[for (final t in tabs) DocumentTab(id: t, title: 'File $t', icon: Icons.description, dirty: t == 'c')],
@@ -162,5 +168,31 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
     expect(log.last, 'close d');
+  });
+
+  testWidgets('the context menu acts on its own tab when the tabs change while it is open', (WidgetTester tester) async {
+    final log = await _pump(tester);
+    final host = tester.state<_HostState>(find.byType(_Host));
+    Future<void> open(String tab) async {
+      await tester.tap(find.text('File $tab'), buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+    }
+
+    await open('b');
+    expect(tester.getSize(find.widgetWithText(PopupMenuItem<String>, 'Close')).height, HdsSize.controlHeight);
+    host.removeTab('a');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    expect(log, <String>['close b']);
+
+    // Its tab is gone: the menu closes nothing in its place.
+    await open('c');
+    host.removeTab('c');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    expect(log, <String>['close b']);
+    expect(find.text('File d'), findsOneWidget);
   });
 }

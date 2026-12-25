@@ -27,21 +27,22 @@ class HdsField extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.hds;
-    Widget control = Semantics(label: label, isRequired: required ? true : null, child: child);
-    if (error != null) {
-      final theme = Theme.of(context);
-      final deco = theme.inputDecorationTheme;
-      control = Theme(
-        data: theme.copyWith(
-          inputDecorationTheme: deco.copyWith(
-            enabledBorder: deco.errorBorder,
-            focusedBorder: deco.focusedErrorBorder,
-            border: deco.errorBorder,
-          ),
-        ),
-        child: control,
-      );
-    }
+    final theme = Theme.of(context);
+    final deco = theme.inputDecorationTheme;
+    // The Theme is there without an error too: if it came and went, the
+    // control would be built anew and lose its focus and typed text.
+    final control = Theme(
+      data: error == null
+          ? theme
+          : theme.copyWith(
+              inputDecorationTheme: deco.copyWith(
+                enabledBorder: deco.errorBorder,
+                focusedBorder: deco.focusedErrorBorder,
+                border: deco.errorBorder,
+              ),
+            ),
+      child: Semantics(label: label, isRequired: required ? true : null, child: child),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,

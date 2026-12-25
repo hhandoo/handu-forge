@@ -146,6 +146,8 @@ class HdsPressable extends StatefulWidget {
 }
 
 class _HdsPressableState extends State<HdsPressable> {
+  /// Keeps the focus when a tooltip around the [InkWell] comes or goes.
+  final GlobalKey _ink = GlobalKey();
   bool _focused = false;
 
   @override
@@ -171,6 +173,7 @@ class _HdsPressableState extends State<HdsPressable> {
       );
     }
     Widget result = InkWell(
+      key: _ink,
       onTap: widget.onPressed,
       onDoubleTap: enabled ? widget.onDoubleTap : null,
       onSecondaryTapUp: widget.onSecondaryTapUp,
