@@ -78,7 +78,7 @@ void main() {
   testWidgets('pipelines need a project', (WidgetTester tester) async {
     await pumpPipelines(tester, FakeEngine(), project: false);
     expect(find.text('Pipelines are kept in a project'), findsOneWidget);
-    expect(find.text('New Project'), findsOneWidget);
+    expect(find.text('New project'), findsOneWidget);
   });
 
   testWidgets('a new pipeline takes activities, reports problems until they are fixed, saves and undoes', (WidgetTester tester) async {
@@ -120,7 +120,7 @@ void main() {
     await tester.tap(find.byTooltip('All pipelines'));
     await settle(tester);
     expect(find.text('Nightly load'), findsOneWidget);
-    expect(find.textContaining('1 activity · '), findsOneWidget);
+    expect(find.textContaining('1 activity, '), findsOneWidget);
   });
 
   testWidgets('dependencies are added, given conditions and removed with the activity', (WidgetTester tester) async {
@@ -185,7 +185,7 @@ void main() {
     // A table narrows the rules offered; ticking one checks only it.
     await tester.tap(find.byKey(key('field-data_quality_1-asset')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('orders · warehouse sales').last);
+    await tester.tap(find.text('orders (warehouse sales, main)').last);
     await settle(tester);
     expect(find.byKey(key('field-data_quality_1-rule-names')), findsNothing);
     await tester.tap(find.byKey(key('field-data_quality_1-rule-ids')));
@@ -235,6 +235,7 @@ void main() {
 
     // A merge needs its keys; the delete option only shows for merges.
     expect(find.byKey(key('field-warehouse_load_1-keys')), findsNothing);
+    await tester.ensureVisible(find.byKey(key('field-warehouse_load_1-mode')));
     await tester.tap(find.byKey(key('field-warehouse_load_1-mode')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Merge on key columns').last);
@@ -543,6 +544,44 @@ void main() {
     expect(scope.pipelines.canUndo, isFalse);
   });
 
+  testWidgets('a box can be selected and opened from the keyboard', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    final scope = await pumpPipelines(tester, engine);
+    await openPipeline(tester, scope, engine, <Map<String, Object?>>[
+      <String, Object?>{'id': 'w', 'name': 'Pause', 'type': 'wait', 'seconds': 1},
+    ]);
+    final node = tester.element(find.descendant(of: find.byKey(key('node-w')), matching: find.text('Pause')));
+    Focus.of(node).requestFocus();
+    await tester.pump();
+    expect(scope.pipelines.selected, isNull);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await settle(tester);
+    expect(scope.pipelines.selected, 'w');
+    expect(find.byKey(key('field-w-seconds')), findsOneWidget);
+    // The shortcuts of the canvas work from the box too.
+    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+    await settle(tester);
+    expect(scope.pipelines.pipeline!.activities, isEmpty);
+  });
+
+  testWidgets('typing goes on in a field while the problems above it change', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    final scope = await pumpPipelines(tester, engine);
+    await openPipeline(tester, scope, engine, <Map<String, Object?>>[
+      <String, Object?>{'id': 's', 'name': 'Script', 'type': 'sql', 'connection_id': '', 'database': '', 'sql': ''},
+    ]);
+    scope.pipelines.select('s');
+    await settle(tester);
+    expect(scope.pipelines.issuesOf('s'), isNotEmpty);
+    final database = find.descendant(of: find.byKey(key('field-s-database')), matching: find.byType(TextField));
+    await tester.enterText(database, 'sal');
+    scope.pipelines.setField('s', 'sql', 'SELECT 1');
+    await settle(tester);
+    expect(scope.pipelines.issuesOf('s'), isEmpty);
+    expect(tester.widget<TextField>(database).controller!.text, 'sal');
+    expect(tester.widget<TextField>(database).focusNode!.hasFocus, isTrue);
+  });
+
   testWidgets('the canvas zooms, pans, fits the boxes and shows a minimap', (WidgetTester tester) async {
     final engine = FakeEngine();
     final scope = await pumpPipelines(tester, engine);
@@ -704,7 +743,7 @@ void main() {
     engine.pipelineGate!.complete();
     await finishRun(tester);
     expect(find.byKey(key('pipeline-stop')), findsNothing);
-    expect(find.descendant(of: find.byKey(key('run-status')), matching: find.text('Cancelled')), findsOneWidget);
+    expect(find.descendant(of: find.byKey(key('run-status')), matching: find.text('Canceled')), findsOneWidget);
     expect(find.byKey(key('pipeline-resume')), findsOneWidget);
   });
 

@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app/app_controller.dart';
 import '../app/scope.dart';
+import '../catalog/quality_table.dart';
 import '../connections/connection_dialogs.dart' show confirmAction;
 import '../engine/engine.dart';
 import '../modeler/model_inspector.dart' show CommitField;
@@ -74,8 +75,8 @@ class _PipelinesPageState extends State<PipelinesPage> {
               title: 'Pipelines are kept in a project',
               message: 'Create or open a project to chain SQL scripts, copies to files and recipes into pipelines you can run and resume.',
               actions: <Widget>[
-                FilledButton(onPressed: a.newProject, child: const Text('New Project')),
-                OutlinedButton(onPressed: a.openProject, child: const Text('Open Project')),
+                FilledButton(onPressed: a.newProject, child: const Text('New project')),
+                OutlinedButton(onPressed: a.openProject, child: const Text('Open project')),
               ],
             ),
           );
@@ -121,15 +122,15 @@ class _NameDialogState extends State<_NameDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(widget.title),
-    content: SizedBox(
-      width: 380,
+  Widget build(BuildContext context) => HdsDialog(
+    title: widget.title,
+    width: HdsSize.dialogSm,
+    content: HdsField(
+      label: 'Name',
       child: TextField(
         key: const ValueKey<String>('pipeline-name-field'),
         controller: _text,
         autofocus: true,
-        decoration: const InputDecoration(labelText: 'Name'),
         onSubmitted: (String v) => Navigator.pop(context, v),
       ),
     ),
@@ -204,9 +205,9 @@ class _PipelineList extends StatelessWidget {
                       FilledButton(
                         key: const ValueKey<String>('new-pipeline'),
                         onPressed: ctl.busy ? null : () => newPipelineFlow(context, ctl),
-                        child: const Text('New Pipeline'),
+                        child: const Text('New pipeline'),
                       ),
-                      OutlinedButton(onPressed: ctl.busy ? null : () => _importPipeline(context, ctl), child: const Text('Import File')),
+                      OutlinedButton(onPressed: ctl.busy ? null : () => _importPipeline(context, ctl), child: const Text('Import file')),
                     ],
                   )
                 : ListView(
@@ -220,14 +221,14 @@ class _PipelineList extends StatelessWidget {
                           ),
                           title: Text(p.name),
                           subtitle: Text(
-                            p.error ?? '${p.activities} activit${p.activities == 1 ? 'y' : 'ies'} · ${describeTime(p.modified)}',
+                            p.error ?? '${p.activities} activit${p.activities == 1 ? 'y' : 'ies'}, ${describeTime(p.modified)}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
                           onTap: p.error == null && !ctl.busy ? () => ctl.open(p.id) : null,
                           trailing: IconButton(
                             tooltip: 'Delete pipeline',
-                            icon: const Icon(Icons.delete_outline, size: 18),
+                            icon: const Icon(Icons.delete_outline),
                             onPressed: ctl.busy ? null : () => _deletePipeline(context, ctl, p.id, p.name),
                           ),
                         ),
@@ -247,7 +248,7 @@ class _PipelineList extends StatelessWidget {
   'reused' => ('Reused', HdsTone.success),
   'failed' => ('Failed', HdsTone.danger),
   'timed_out' => ('Timed out', HdsTone.danger),
-  'cancelled' => ('Cancelled', HdsTone.warning),
+  'cancelled' => ('Canceled', HdsTone.warning),
   'interrupted' => ('Interrupted', HdsTone.warning),
   'skipped' => ('Skipped', HdsTone.neutral),
   'disabled' => ('Disabled', HdsTone.neutral),
@@ -393,124 +394,156 @@ class _PipelineEditorState extends State<_PipelineEditor> {
     final shown = ctl.shown;
     final canResume = !ctl.running && shown != null && const <String>{'failed', 'cancelled', 'interrupted'}.contains(shown.status);
     final canRun = !busy && !ctl.running && ctl.issues.isEmpty && p.activities.isNotEmpty;
-    return HdsToolbar(
-      children: <Widget>[
-        ToolbarIconButton(icon: Icons.arrow_back, tooltip: 'All pipelines', onPressed: busy ? null : ctl.close),
-        const SizedBox(width: HdsSpace.sm),
-        ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 320),
-          child: InkWell(
-            onTap: busy ? null : _rename,
-            child: Tooltip(
-              message: 'Rename',
-              child: Text(p.name, overflow: TextOverflow.ellipsis, style: context.text.titleSmall),
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints box) {
+        // Commands other than Run keep only their icon in a small window.
+        final compact = box.maxWidth < 760;
+        return HdsToolbar(
+          children: <Widget>[
+            Expanded(
+              child: Row(
+                children: <Widget>[
+                  ToolbarIconButton(icon: Icons.arrow_back, tooltip: 'All pipelines', onPressed: busy ? null : ctl.close),
+                  const SizedBox(width: HdsSpace.sm),
+                  Flexible(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 320),
+                      child: HdsPressable(
+                        key: const ValueKey<String>('pipeline-title'),
+                        onPressed: busy ? null : _rename,
+                        tooltip: 'Rename',
+                        radius: HdsRadius.sm,
+                        padding: const EdgeInsets.symmetric(horizontal: HdsSpace.xs, vertical: HdsSpace.xxs),
+                        child: Text(p.name, overflow: TextOverflow.ellipsis, style: context.text.titleSmall),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: HdsSpace.sm),
+                  Text(
+                    status,
+                    key: const ValueKey<String>('pipeline-status'),
+                    style: context.text.bodySmall?.copyWith(color: ctl.saveError != null ? c.danger : c.textMuted),
+                  ),
+                  const ToolbarSeparator(),
+                  ToolbarIconButton(icon: Icons.undo, tooltip: 'Undo', onPressed: ctl.canUndo && !busy ? ctl.undo : null),
+                  ToolbarIconButton(icon: Icons.redo, tooltip: 'Redo', onPressed: ctl.canRedo && !busy ? ctl.redo : null),
+                  const ToolbarSeparator(),
+                  PopupMenuButton<String>(
+                    key: const ValueKey<String>('add-activity'),
+                    tooltip: 'Add an activity',
+                    enabled: !busy,
+                    onSelected: (String t) => ctl.addActivity(t),
+                    itemBuilder: (_) => <PopupMenuEntry<String>>[
+                      for (final t in activityTypes)
+                        PopupMenuItem<String>(
+                          key: ValueKey<String>('add-${t.type}'),
+                          value: t.type,
+                          enabled: !isPlannedHere(t.type),
+                          child: ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(t.icon, size: HdsSize.iconMd),
+                            title: Text(isPlannedHere(t.type) ? '${t.label} (planned)' : t.label),
+                            subtitle: Text(isPlannedHere(t.type) ? 'Spark comes with the Linux packages only for now' : t.summary),
+                          ),
+                        ),
+                    ],
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Icon(Icons.add, size: HdsSize.iconMd, color: busy ? c.textMuted : null),
+                          if (!compact) const SizedBox(width: HdsSpace.xs),
+                          if (!compact) Text('Add activity', style: context.text.labelLarge?.copyWith(color: busy ? c.textMuted : null)),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-        ),
-        const SizedBox(width: HdsSpace.sm),
-        Text(
-          status,
-          key: const ValueKey<String>('pipeline-status'),
-          style: context.text.bodySmall?.copyWith(color: ctl.saveError != null ? c.danger : c.textMuted),
-        ),
-        const ToolbarSeparator(),
-        ToolbarIconButton(icon: Icons.undo, tooltip: 'Undo', onPressed: ctl.canUndo && !busy ? ctl.undo : null),
-        ToolbarIconButton(icon: Icons.redo, tooltip: 'Redo', onPressed: ctl.canRedo && !busy ? ctl.redo : null),
-        const ToolbarSeparator(),
-        PopupMenuButton<String>(
-          key: const ValueKey<String>('add-activity'),
-          tooltip: 'Add an activity',
-          enabled: !busy,
-          onSelected: (String t) => ctl.addActivity(t),
-          itemBuilder: (_) => <PopupMenuEntry<String>>[
-            for (final t in activityTypes)
-              PopupMenuItem<String>(
-                key: ValueKey<String>('add-${t.type}'),
-                value: t.type,
-                enabled: !isPlannedHere(t.type),
-                child: ListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(t.icon, size: 18),
-                  title: Text(isPlannedHere(t.type) ? '${t.label} (planned)' : t.label),
-                  subtitle: Text(isPlannedHere(t.type) ? 'Spark comes with the Linux packages only for now' : t.summary),
+            if (ctl.issues.isNotEmpty)
+              Tooltip(
+                message: [for (final i in ctl.issues) i.activity == null ? i.message : '${i.activity}: ${i.message}'].join('\n'),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm),
+                  child: StatusBadge(
+                    key: const ValueKey<String>('pipeline-issues'),
+                    label: '${ctl.issues.length} problem${ctl.issues.length == 1 ? '' : 's'}',
+                    tone: HdsTone.danger,
+                    icon: Icons.error_outline,
+                  ),
                 ),
               ),
-          ],
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Icon(Icons.add, size: 18, color: busy ? c.textMuted : null),
-                const SizedBox(width: HdsSpace.xs),
-                const Text('Add activity'),
-              ],
-            ),
-          ),
-        ),
-        const Spacer(),
-        if (ctl.issues.isNotEmpty)
-          Tooltip(
-            message: [for (final i in ctl.issues) i.activity == null ? i.message : '${i.activity}: ${i.message}'].join('\n'),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm),
-              child: StatusBadge(
-                key: const ValueKey<String>('pipeline-issues'),
-                label: '${ctl.issues.length} problem${ctl.issues.length == 1 ? '' : 's'}',
-                tone: HdsTone.danger,
-                icon: Icons.error_outline,
+            if (ctl.running)
+              if (compact)
+                ToolbarIconButton(
+                  key: const ValueKey<String>('pipeline-stop'),
+                  icon: Icons.stop_circle_outlined,
+                  tooltip: 'Stop run',
+                  color: c.danger,
+                  onPressed: ctl.cancelRun,
+                )
+              else
+                TextButton.icon(
+                  key: const ValueKey<String>('pipeline-stop'),
+                  onPressed: ctl.cancelRun,
+                  icon: Icon(Icons.stop_circle_outlined, color: c.danger),
+                  label: const Text('Stop run'),
+                ),
+            if (canResume)
+              if (compact)
+                ToolbarIconButton(
+                  key: const ValueKey<String>('pipeline-resume'),
+                  icon: Icons.replay,
+                  tooltip: 'Resume: run again, reusing what succeeded in run #${shown.id}',
+                  onPressed: busy ? null : () => ctl.startRun(resumeFrom: shown.id),
+                )
+              else
+                Tooltip(
+                  message: 'Run again, reusing what succeeded in run #${shown.id}',
+                  child: TextButton.icon(
+                    key: const ValueKey<String>('pipeline-resume'),
+                    onPressed: busy ? null : () => ctl.startRun(resumeFrom: shown.id),
+                    icon: const Icon(Icons.replay),
+                    label: const Text('Resume'),
+                  ),
+                ),
+            const SizedBox(width: HdsSpace.xs),
+            Tooltip(
+              message: 'Save and run the pipeline now (a debug run)',
+              child: FilledButton.icon(
+                key: const ValueKey<String>('pipeline-run'),
+                onPressed: canRun ? ctl.startRun : null,
+                icon: const Icon(Icons.play_arrow),
+                label: const Text('Run'),
               ),
             ),
-          ),
-        if (ctl.running)
-          TextButton.icon(
-            key: const ValueKey<String>('pipeline-stop'),
-            onPressed: ctl.cancelRun,
-            icon: Icon(Icons.stop_circle_outlined, size: 16, color: c.danger),
-            label: const Text('Stop run'),
-          ),
-        if (canResume)
-          Tooltip(
-            message: 'Run again, reusing what succeeded in run #${shown.id}',
-            child: TextButton.icon(
-              key: const ValueKey<String>('pipeline-resume'),
-              onPressed: busy ? null : () => ctl.startRun(resumeFrom: shown.id),
-              icon: const Icon(Icons.replay, size: 16),
-              label: const Text('Resume'),
+            PopupMenuButton<String>(
+              tooltip: 'More',
+              icon: const Icon(Icons.more_horiz),
+              onSelected: (String v) => switch (v) {
+                'rename' => _rename(),
+                'export' => _export(),
+                'delete' => _deletePipeline(context, ctl, p.id, p.name),
+                _ => null,
+              },
+              itemBuilder: (_) => const <PopupMenuEntry<String>>[
+                PopupMenuItem<String>(value: 'rename', child: Text('Rename…')),
+                PopupMenuItem<String>(value: 'export', child: Text('Export pipeline file…')),
+                PopupMenuItem<String>(value: 'delete', child: Text('Delete pipeline…')),
+              ],
             ),
-          ),
-        const SizedBox(width: HdsSpace.xs),
-        Tooltip(
-          message: 'Save and run the pipeline now (a debug run)',
-          child: FilledButton.icon(
-            key: const ValueKey<String>('pipeline-run'),
-            onPressed: canRun ? ctl.startRun : null,
-            icon: const Icon(Icons.play_arrow, size: 16),
-            label: const Text('Run'),
-          ),
-        ),
-        PopupMenuButton<String>(
-          tooltip: 'More',
-          icon: const Icon(Icons.more_horiz, size: HdsSize.iconMd),
-          onSelected: (String v) => switch (v) {
-            'rename' => _rename(),
-            'export' => _export(),
-            'delete' => _deletePipeline(context, ctl, p.id, p.name),
-            _ => null,
-          },
-          itemBuilder: (_) => const <PopupMenuEntry<String>>[
-            PopupMenuItem<String>(value: 'rename', child: Text('Rename…')),
-            PopupMenuItem<String>(value: 'export', child: Text('Export pipeline file…')),
-            PopupMenuItem<String>(value: 'delete', child: Text('Delete pipeline…')),
           ],
-        ),
-      ],
+        );
+      },
     );
   }
 }
 
-const Size _nodeSize = Size(208, 66);
+/// Holds the name, what the activity does and how it last ended.
+const Size _nodeSize = Size(208, 72);
 
 /// The activities as boxes, with arrows from each activity to those that
 /// depend on it. Drag a box to move it; click it to select it.
@@ -586,7 +619,7 @@ class _PipelineCanvasState extends State<_PipelineCanvas> {
             OutlinedButton.icon(
               key: ValueKey<String>('empty-add-${t.type}'),
               onPressed: () => ctl.addActivity(t.type),
-              icon: Icon(t.icon, size: 16),
+              icon: Icon(t.icon),
               label: Text(t.label),
             ),
         ],
@@ -621,7 +654,8 @@ class _PipelineCanvasState extends State<_PipelineCanvas> {
                           _Edge(positions[d['activity']]!, positions[a['id']]!, (d['condition'] as String?) ?? 'succeeded'),
                   ],
                   colors: c,
-                  labelStyle: context.text.labelSmall?.copyWith(color: c.textMuted) ?? const TextStyle(fontSize: 10),
+                  labelStyle:
+                      context.text.labelSmall?.copyWith(color: c.textMuted) ?? HdsFonts.sansStyle(size: HdsType.chip, color: c.textMuted),
                 ),
                 children: <Widget>[
                   for (final a in p.activities)
@@ -740,7 +774,6 @@ class _LinkHandle extends StatelessWidget {
     final c = context.hds;
     return Tooltip(
       message: 'Drag onto another activity to make it run after this one',
-      waitDuration: const Duration(milliseconds: 600),
       child: MouseRegion(
         cursor: SystemMouseCursors.precise,
         child: RawGestureDetector(
@@ -763,7 +796,7 @@ class _LinkHandle extends StatelessWidget {
             height: _handle,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: active ? c.accent : c.panel,
+              color: active ? c.accentFill : c.panel,
               border: Border.all(color: c.accent, width: 1.6),
             ),
           ),
@@ -844,7 +877,6 @@ class _ActivityNode extends StatelessWidget {
         : look?.$2.color(c) ?? c.borderStrong;
     return GestureDetector(
       key: ValueKey<String>('node-$id'),
-      onTap: () => ctl.select(id),
       onPanStart: (_) {
         ctl
           ..select(id)
@@ -858,47 +890,51 @@ class _ActivityNode extends StatelessWidget {
         child: Container(
           width: _nodeSize.width,
           height: _nodeSize.height,
-          padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm, vertical: HdsSpace.xs),
           decoration: BoxDecoration(
-            color: selected ? c.selection : c.panel,
+            color: c.panel,
             borderRadius: BorderRadius.circular(HdsRadius.md),
             border: Border.all(color: border, width: linkTarget ? 2.4 : (selected || look != null || problems > 0 ? 1.6 : 1)),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: <Widget>[
-              Row(
-                children: <Widget>[
-                  Icon(type?.icon ?? Icons.help_outline, size: 16, color: c.accent),
-                  const SizedBox(width: HdsSpace.xs),
-                  Expanded(
-                    child: Text(activity['name'] as String? ?? id, overflow: TextOverflow.ellipsis, style: context.text.labelLarge),
-                  ),
-                  if (problems > 0) Icon(Icons.error_outline, size: 14, color: c.danger),
-                ],
-              ),
-              const SizedBox(height: HdsSpace.xxs),
-              Text(
-                describeActivity(
-                  activity,
-                  connectionName: (String cid) => connections.connections.where((x) => x.id == cid).firstOrNull?.name,
-                  pipelineName: (String pid) => ctl.pipelines.where((PipelineSummaryDto p) => p.id == pid).firstOrNull?.name,
+          child: HdsPressable(
+            onPressed: () => ctl.select(id),
+            selected: selected,
+            padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm, vertical: HdsSpace.xs),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Icon(type?.icon ?? Icons.help_outline, size: HdsSize.iconMd, color: c.textMuted),
+                    const SizedBox(width: HdsSpace.xs),
+                    Expanded(
+                      child: Text(activity['name'] as String? ?? id, overflow: TextOverflow.ellipsis, style: context.text.labelLarge),
+                    ),
+                    if (problems > 0) Icon(Icons.error_outline, size: HdsSize.iconSm, color: c.danger),
+                  ],
                 ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: context.text.bodySmall?.copyWith(color: c.textMuted),
-              ),
-              if (look != null || !enabled)
-                Padding(
-                  padding: const EdgeInsets.only(top: HdsSpace.xxs),
-                  child: Text(
-                    !enabled ? 'Disabled' : '${look!.$1}${attempt!.attempt > 1 ? ' · attempt ${attempt!.attempt}' : ''}',
-                    key: ValueKey<String>('node-status-$id'),
-                    style: context.text.labelSmall?.copyWith(color: !enabled ? c.textMuted : look!.$2.color(c)),
+                const SizedBox(height: HdsSpace.xxs),
+                Text(
+                  describeActivity(
+                    activity,
+                    connectionName: (String cid) => connections.connections.where((x) => x.id == cid).firstOrNull?.name,
+                    pipelineName: (String pid) => ctl.pipelines.where((PipelineSummaryDto p) => p.id == pid).firstOrNull?.name,
                   ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.text.bodySmall?.copyWith(color: c.textMuted),
                 ),
-            ],
+                if (look != null || !enabled)
+                  Padding(
+                    padding: const EdgeInsets.only(top: HdsSpace.xxs),
+                    child: Text(
+                      !enabled ? 'Disabled' : '${look!.$1}${attempt!.attempt > 1 ? ', attempt ${attempt!.attempt}' : ''}',
+                      key: ValueKey<String>('node-status-$id'),
+                      style: context.text.labelSmall?.copyWith(color: !enabled ? c.textMuted : look!.$2.color(c)),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -957,7 +993,7 @@ class _EdgePainter extends CustomPainter {
         )..layout();
         final mid = Offset((start.dx + end.dx) / 2, (start.dy + end.dy) / 2);
         final rect = Rect.fromCenter(center: mid, width: tp.width + 8, height: tp.height + 2);
-        canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(3)), Paint()..color = colors.canvas);
+        canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(HdsRadius.sm)), Paint()..color = colors.canvas);
         tp
           ..paint(canvas, rect.topLeft + const Offset(4, 1))
           ..dispose();
@@ -1019,7 +1055,7 @@ class _PipelineSettings extends StatelessWidget {
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        Icon(Icons.error_outline, size: 14, color: c.danger),
+                        Icon(Icons.error_outline, size: HdsSize.iconSm, color: c.danger),
                         const SizedBox(width: HdsSpace.xs),
                         Expanded(child: Text(i.activity == null ? i.message : '${i.activity}: ${i.message}')),
                       ],
@@ -1234,70 +1270,75 @@ class _ActivityInspectorState extends State<_ActivityInspector> {
           ],
         ),
         Expanded(
-          child: ListView(
+          // Not a lazy list: Tab must reach the fields below the edge too.
+          child: SingleChildScrollView(
+            primary: false,
             padding: const EdgeInsets.all(HdsSpace.lg),
-            children: <Widget>[
-              for (final m in problems)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: HdsSpace.sm),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Icon(Icons.error_outline, size: 14, color: c.danger),
-                      const SizedBox(width: HdsSpace.xs),
-                      Expanded(
-                        child: Text(m, style: TextStyle(color: c.danger)),
-                      ),
-                    ],
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                for (final m in problems)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: HdsSpace.sm),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Icon(Icons.error_outline, size: HdsSize.iconSm, color: c.danger),
+                        const SizedBox(width: HdsSpace.xs),
+                        Expanded(
+                          child: Text(m, style: TextStyle(color: c.danger)),
+                        ),
+                      ],
+                    ),
                   ),
+                CommitField(
+                  key: k('name'),
+                  label: 'Name',
+                  value: a['name'] as String? ?? '',
+                  onCommit: (String v) => ctl.setField(id, 'name', v.trim().isEmpty ? id : v.trim()),
                 ),
-              CommitField(
-                key: k('name'),
-                label: 'Name',
-                value: a['name'] as String? ?? '',
-                onCommit: (String v) => ctl.setField(id, 'name', v.trim().isEmpty ? id : v.trim()),
-              ),
-              const SizedBox(height: HdsSpace.xs),
-              Text('Id: $id', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
-              gap(),
-              ..._parameters(context, a, k),
-              const SizedBox(height: HdsSpace.lg),
-              Text('Depends on', style: context.text.titleSmall),
-              const SizedBox(height: HdsSpace.xs),
-              ..._dependencies(context, p, a),
-              const SizedBox(height: HdsSpace.lg),
-              Text('Run settings', style: context.text.titleSmall),
-              CheckboxListTile(
-                key: k('enabled'),
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                controlAffinity: ListTileControlAffinity.leading,
-                title: const Text('Enabled'),
-                subtitle: const Text('A disabled activity is passed over; what depends on it runs as if it had succeeded.'),
-                value: a['enabled'] != false,
-                onChanged: (bool? v) => ctl.setField(id, 'enabled', v == false ? false : null),
-              ),
-              _number(
-                k('timeout'),
-                'Timeout in seconds (empty: none)',
-                a['timeout_secs'],
-                (int? n) => ctl.setField(id, 'timeout_secs', n == null || n == 0 ? null : n),
-                allowEmpty: true,
-              ),
-              gap(),
-              _number(k('retries'), 'Retries after a failure', (a['retry'] as Map<String, Object?>?)?['count'] ?? 0, (int? n) {
-                ctl.setRetry(id, 'count', n ?? 0);
-              }),
-              if (((a['retry'] as Map<String, Object?>?)?['count'] as num? ?? 0) > 0) ...<Widget>[
+                const SizedBox(height: HdsSpace.xs),
+                Text('Id: $id', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
                 gap(),
-                _number(
-                  k('retry-interval'),
-                  'Seconds between retries',
-                  (a['retry']! as Map<String, Object?>)['interval_secs'] ?? 0,
-                  (int? n) => ctl.setRetry(id, 'interval_secs', n ?? 0),
+                ..._parameters(context, a, k),
+                const SizedBox(height: HdsSpace.lg),
+                Text('Depends on', style: context.text.titleSmall),
+                const SizedBox(height: HdsSpace.xs),
+                ..._dependencies(context, p, a),
+                const SizedBox(height: HdsSpace.lg),
+                Text('Run settings', style: context.text.titleSmall),
+                CheckboxListTile(
+                  key: k('enabled'),
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: const Text('Enabled'),
+                  subtitle: const Text('A disabled activity is passed over; what depends on it runs as if it had succeeded.'),
+                  value: a['enabled'] != false,
+                  onChanged: (bool? v) => ctl.setField(id, 'enabled', v == false ? false : null),
                 ),
+                _number(
+                  k('timeout'),
+                  'Timeout in seconds (empty: none)',
+                  a['timeout_secs'],
+                  (int? n) => ctl.setField(id, 'timeout_secs', n == null || n == 0 ? null : n),
+                  allowEmpty: true,
+                ),
+                gap(),
+                _number(k('retries'), 'Retries after a failure', (a['retry'] as Map<String, Object?>?)?['count'] ?? 0, (int? n) {
+                  ctl.setRetry(id, 'count', n ?? 0);
+                }),
+                if (((a['retry'] as Map<String, Object?>?)?['count'] as num? ?? 0) > 0) ...<Widget>[
+                  gap(),
+                  _number(
+                    k('retry-interval'),
+                    'Seconds between retries',
+                    (a['retry']! as Map<String, Object?>)['interval_secs'] ?? 0,
+                    (int? n) => ctl.setRetry(id, 'interval_secs', n ?? 0),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
       ],
@@ -1343,21 +1384,24 @@ class _ActivityInspectorState extends State<_ActivityInspector> {
       hint: 'Where to write the result',
       value: text('dest'),
       onCommit: (String v) => ctl.setField(id, 'dest', v.trim()),
-      suffix: IconButton(tooltip: 'Choose…', icon: const Icon(Icons.folder_open, size: 18), onPressed: () => _browse(a)),
+      suffix: IconButton(tooltip: 'Choose…', icon: const Icon(Icons.folder_open), onPressed: () => _browse(a)),
     );
     // Rows from a connection arrive as text, so Parquet is only offered on Local DuckDB.
     final formats = <(String, String)>[
       for (final f in pipelineFormats)
         if (f.$1 != 'parquet' || a['type'] != 'copy' || (a['connection_id'] as String? ?? '').isEmpty) f,
     ];
-    Widget format() => DropdownButtonFormField<String>(
-      key: k('format'),
-      initialValue: formats.any(((String, String) f) => f.$1 == a['format']) ? a['format']! as String : null,
-      isDense: true,
-      isExpanded: true,
-      decoration: const InputDecoration(labelText: 'Format', isDense: true),
-      items: <DropdownMenuItem<String>>[for (final f in formats) DropdownMenuItem<String>(value: f.$1, child: Text(f.$2))],
-      onChanged: (String? v) => v == null ? null : ctl.setField(id, 'format', v),
+    Widget format() => HdsField(
+      key: ValueKey<Key>(k('format')),
+      label: 'Format',
+      child: DropdownButtonFormField<String>(
+        key: k('format'),
+        initialValue: formats.any(((String, String) f) => f.$1 == a['format']) ? a['format']! as String : null,
+        isDense: true,
+        isExpanded: true,
+        items: <DropdownMenuItem<String>>[for (final f in formats) DropdownMenuItem<String>(value: f.$1, child: Text(f.$2))],
+        onChanged: (String? v) => v == null ? null : ctl.setField(id, 'format', v),
+      ),
     );
     Widget overwrite() => CheckboxListTile(
       key: k('overwrite'),
@@ -1409,30 +1453,30 @@ class _ActivityInspectorState extends State<_ActivityInspector> {
     final connections = AppScope.of(context).connections;
     final current = a['connection_id'] as String? ?? '';
     final known = current.isEmpty || connections.connections.any((x) => x.id == current);
-    return DropdownButtonFormField<String>(
-      key: k('connection'),
-      initialValue: known ? current : null,
-      isDense: true,
-      isExpanded: true,
-      decoration: InputDecoration(
-        labelText: 'Run on',
+    return HdsField(
+      key: ValueKey<Key>(k('connection')),
+      label: 'Run on',
+      helper: current.isEmpty
+          ? 'Local DuckDB: an in-memory database for this run that can read local files.'
+          : connections.isConnected(current)
+          ? null
+          : 'Connect it before running the pipeline.',
+      error: known ? null : 'Unknown connection $current',
+      child: DropdownButtonFormField<String>(
+        key: k('connection'),
+        initialValue: known ? current : null,
         isDense: true,
-        helperText: current.isEmpty
-            ? 'Local DuckDB: an in-memory database for this run that can read local files.'
-            : connections.isConnected(current)
-            ? null
-            : 'Connect it before running the pipeline.',
-        errorText: known ? null : 'Unknown connection $current',
+        isExpanded: true,
+        items: <DropdownMenuItem<String>>[
+          const DropdownMenuItem<String>(value: '', child: Text('Local DuckDB')),
+          for (final x in connections.connections)
+            DropdownMenuItem<String>(
+              value: x.id,
+              child: Text('${x.name}${connections.isConnected(x.id) ? '' : ' (not connected)'}', overflow: TextOverflow.ellipsis),
+            ),
+        ],
+        onChanged: (String? v) => v == null ? null : _ctl.setField(widget.id, 'connection_id', v),
       ),
-      items: <DropdownMenuItem<String>>[
-        const DropdownMenuItem<String>(value: '', child: Text('Local DuckDB')),
-        for (final x in connections.connections)
-          DropdownMenuItem<String>(
-            value: x.id,
-            child: Text('${x.name}${connections.isConnected(x.id) ? '' : ' (not connected)'}', overflow: TextOverflow.ellipsis),
-          ),
-      ],
-      onChanged: (String? v) => v == null ? null : _ctl.setField(widget.id, 'connection_id', v),
     );
   }
 
@@ -1443,25 +1487,25 @@ class _ActivityInspectorState extends State<_ActivityInspector> {
       return const HdsActivityBar();
     }
     final known = recipes.any((RecipeSummaryDto r) => r.id == current);
-    return DropdownButtonFormField<String>(
-      key: k('recipe'),
-      initialValue: known ? current : null,
-      isDense: true,
-      isExpanded: true,
-      decoration: InputDecoration(
-        labelText: 'Recipe',
+    return HdsField(
+      key: ValueKey<Key>(k('recipe')),
+      label: 'Recipe',
+      helper: recipes.isEmpty ? 'This project has no recipes yet.' : null,
+      error: current.isEmpty || known ? null : 'The recipe "$current" is not in this project',
+      child: DropdownButtonFormField<String>(
+        key: k('recipe'),
+        initialValue: known ? current : null,
         isDense: true,
-        errorText: current.isEmpty || known ? null : 'The recipe "$current" is not in this project',
-        helperText: recipes.isEmpty ? 'This project has no recipes yet.' : null,
+        isExpanded: true,
+        items: <DropdownMenuItem<String>>[
+          for (final r in recipes)
+            DropdownMenuItem<String>(
+              value: r.id,
+              child: Text(r.name, overflow: TextOverflow.ellipsis),
+            ),
+        ],
+        onChanged: (String? v) => v == null ? null : _ctl.setField(widget.id, 'recipe_id', v),
       ),
-      items: <DropdownMenuItem<String>>[
-        for (final r in recipes)
-          DropdownMenuItem<String>(
-            value: r.id,
-            child: Text(r.name, overflow: TextOverflow.ellipsis),
-          ),
-      ],
-      onChanged: (String? v) => v == null ? null : _ctl.setField(widget.id, 'recipe_id', v),
     );
   }
 
@@ -1474,25 +1518,25 @@ class _ActivityInspectorState extends State<_ActivityInspector> {
     ];
     final current = a['pipeline_id'] as String? ?? '';
     final known = others.any((PipelineSummaryDto p) => p.id == current);
-    return DropdownButtonFormField<String>(
-      key: k('pipeline'),
-      initialValue: known ? current : null,
-      isDense: true,
-      isExpanded: true,
-      decoration: InputDecoration(
-        labelText: 'Pipeline',
+    return HdsField(
+      key: ValueKey<Key>(k('pipeline')),
+      label: 'Pipeline',
+      helper: others.isEmpty ? 'This project has no other pipelines.' : null,
+      error: current.isEmpty || known ? null : 'The pipeline "$current" is not in this project',
+      child: DropdownButtonFormField<String>(
+        key: k('pipeline'),
+        initialValue: known ? current : null,
         isDense: true,
-        errorText: current.isEmpty || known ? null : 'The pipeline "$current" is not in this project',
-        helperText: others.isEmpty ? 'This project has no other pipelines.' : null,
+        isExpanded: true,
+        items: <DropdownMenuItem<String>>[
+          for (final p in others)
+            DropdownMenuItem<String>(
+              value: p.id,
+              child: Text(p.name, overflow: TextOverflow.ellipsis),
+            ),
+        ],
+        onChanged: (String? v) => v == null ? null : _ctl.setField(widget.id, 'pipeline_id', v),
       ),
-      items: <DropdownMenuItem<String>>[
-        for (final p in others)
-          DropdownMenuItem<String>(
-            value: p.id,
-            child: Text(p.name, overflow: TextOverflow.ellipsis),
-          ),
-      ],
-      onChanged: (String? v) => v == null ? null : _ctl.setField(widget.id, 'pipeline_id', v),
     );
   }
 
@@ -1548,22 +1592,25 @@ class _ActivityInspectorState extends State<_ActivityInspector> {
         onCommit: (String v) => _ctl.setField(id, 'reference', v.trim()),
       ),
       const SizedBox(height: HdsSpace.md),
-      DropdownButtonFormField<String>(
-        key: k('op'),
-        initialValue: ifOperators.any(((String, String) o) => o.$1 == op) ? op : null,
-        isDense: true,
-        isExpanded: true,
-        decoration: const InputDecoration(labelText: 'Comparison', isDense: true),
-        items: <DropdownMenuItem<String>>[for (final o in ifOperators) DropdownMenuItem<String>(value: o.$1, child: Text(o.$2))],
-        onChanged: (String? v) {
-          if (v == null) {
-            return;
-          }
-          _ctl.setField(id, 'op', v);
-          if (v == 'empty' || v == 'not_empty') {
-            _ctl.setField(id, 'value', null);
-          }
-        },
+      HdsField(
+        key: ValueKey<Key>(k('op')),
+        label: 'Comparison',
+        child: DropdownButtonFormField<String>(
+          key: k('op'),
+          initialValue: ifOperators.any(((String, String) o) => o.$1 == op) ? op : null,
+          isDense: true,
+          isExpanded: true,
+          items: <DropdownMenuItem<String>>[for (final o in ifOperators) DropdownMenuItem<String>(value: o.$1, child: Text(o.$2))],
+          onChanged: (String? v) {
+            if (v == null) {
+              return;
+            }
+            _ctl.setField(id, 'op', v);
+            if (v == 'empty' || v == 'not_empty') {
+              _ctl.setField(id, 'value', null);
+            }
+          },
+        ),
       ),
       if (takesValue) ...<Widget>[
         const SizedBox(height: HdsSpace.md),
@@ -1602,31 +1649,31 @@ class _ActivityInspectorState extends State<_ActivityInspector> {
     final known = scripts.any((ScriptSummaryDto s) => s.path == current);
     final doc = _script?.path == current ? _script : null;
     return <Widget>[
-      DropdownButtonFormField<String>(
-        key: k('script'),
-        initialValue: known ? current : null,
-        isDense: true,
-        isExpanded: true,
-        decoration: InputDecoration(
-          labelText: 'Script',
+      HdsField(
+        key: ValueKey<Key>(k('script')),
+        label: 'Script',
+        helper: scripts.isEmpty ? 'Put .py files in the project\'s scripts folder to run them here.' : null,
+        error: current.isEmpty || known ? null : 'The script "$current" is not in this project',
+        child: DropdownButtonFormField<String>(
+          key: k('script'),
+          initialValue: known ? current : null,
           isDense: true,
-          errorText: current.isEmpty || known ? null : 'The script "$current" is not in this project',
-          helperText: scripts.isEmpty ? 'Put .py files in the project\'s scripts folder to run them here.' : null,
+          isExpanded: true,
+          items: <DropdownMenuItem<String>>[
+            for (final s in scripts)
+              DropdownMenuItem<String>(
+                value: s.path,
+                child: Text(s.path, overflow: TextOverflow.ellipsis),
+              ),
+          ],
+          onChanged: (String? v) {
+            if (v == null) {
+              return;
+            }
+            _ctl.setField(id, 'script', v);
+            unawaited(_openScript(v));
+          },
         ),
-        items: <DropdownMenuItem<String>>[
-          for (final s in scripts)
-            DropdownMenuItem<String>(
-              value: s.path,
-              child: Text(s.path, overflow: TextOverflow.ellipsis),
-            ),
-        ],
-        onChanged: (String? v) {
-          if (v == null) {
-            return;
-          }
-          _ctl.setField(id, 'script', v);
-          unawaited(_openScript(v));
-        },
       ),
       if (doc != null) ...<Widget>[
         const SizedBox(height: HdsSpace.md),
@@ -1634,7 +1681,7 @@ class _ActivityInspectorState extends State<_ActivityInspector> {
           children: <Widget>[
             Icon(
               doc.trusted ? Icons.verified_user_outlined : Icons.gpp_maybe_outlined,
-              size: 16,
+              size: HdsSize.iconMd,
               color: doc.trusted ? c.success : c.warning,
             ),
             const SizedBox(width: HdsSpace.xs),
@@ -1801,25 +1848,25 @@ class _ActivityInspectorState extends State<_ActivityInspector> {
     final known = notebooks.any((NotebookSummaryDto n) => n.path == current);
     final params = a['parameters'] is Map ? a['parameters']! as Map<Object?, Object?> : const <Object?, Object?>{};
     return <Widget>[
-      DropdownButtonFormField<String>(
-        key: k('notebook'),
-        initialValue: known ? current : null,
-        isDense: true,
-        isExpanded: true,
-        decoration: InputDecoration(
-          labelText: 'Notebook',
+      HdsField(
+        key: ValueKey<Key>(k('notebook')),
+        label: 'Notebook',
+        helper: notebooks.isEmpty ? 'This project has no notebooks yet.' : null,
+        error: current.isEmpty || known ? null : 'The notebook "$current" is not in this project',
+        child: DropdownButtonFormField<String>(
+          key: k('notebook'),
+          initialValue: known ? current : null,
           isDense: true,
-          errorText: current.isEmpty || known ? null : 'The notebook "$current" is not in this project',
-          helperText: notebooks.isEmpty ? 'This project has no notebooks yet.' : null,
+          isExpanded: true,
+          items: <DropdownMenuItem<String>>[
+            for (final n in notebooks)
+              DropdownMenuItem<String>(
+                value: n.path,
+                child: Text(n.path, overflow: TextOverflow.ellipsis),
+              ),
+          ],
+          onChanged: (String? v) => v == null ? null : _ctl.setField(id, 'notebook', v),
         ),
-        items: <DropdownMenuItem<String>>[
-          for (final n in notebooks)
-            DropdownMenuItem<String>(
-              value: n.path,
-              child: Text(n.path, overflow: TextOverflow.ellipsis),
-            ),
-        ],
-        onChanged: (String? v) => v == null ? null : _ctl.setField(id, 'notebook', v),
       ),
       const SizedBox(height: HdsSpace.md),
       CommitField(
@@ -1874,20 +1921,19 @@ class _ActivityInspectorState extends State<_ActivityInspector> {
     final mode = a['mode'] as String? ?? 'replace';
     final keys = <String>[for (final x in a['keys'] as List<Object?>? ?? const <Object?>[]) '$x'];
     return <Widget>[
-      DropdownButtonFormField<String>(
-        key: k('warehouse'),
-        initialValue: current.isNotEmpty && known ? current : null,
-        isDense: true,
-        isExpanded: true,
-        decoration: InputDecoration(
-          labelText: 'Warehouse',
+      HdsField(
+        key: ValueKey<Key>(k('warehouse')),
+        label: 'Warehouse',
+        helper: warehouses.isEmpty ? 'There are no warehouses yet; create one in Warehouse.' : null,
+        error: known ? null : 'There is no warehouse $current any more',
+        child: DropdownButtonFormField<String>(
+          key: k('warehouse'),
+          initialValue: current.isNotEmpty && known ? current : null,
           isDense: true,
-          errorText: known ? null : 'There is no warehouse $current any more',
-          helperText: warehouses.isEmpty ? 'There are no warehouses yet; create one in Warehouse.' : null,
-          helperMaxLines: 2,
+          isExpanded: true,
+          items: <DropdownMenuItem<String>>[for (final w in warehouses) DropdownMenuItem<String>(value: w, child: Text(w))],
+          onChanged: (String? v) => v == null ? null : _ctl.setField(id, 'warehouse', v),
         ),
-        items: <DropdownMenuItem<String>>[for (final w in warehouses) DropdownMenuItem<String>(value: w, child: Text(w))],
-        onChanged: (String? v) => v == null ? null : _ctl.setField(id, 'warehouse', v),
       ),
       gap(),
       field('schema', 'Schema', hint: 'main'),
@@ -1900,27 +1946,33 @@ class _ActivityInspectorState extends State<_ActivityInspector> {
         hint: 'A file or a pattern such as /data/orders-*.csv',
         value: a['source'] as String? ?? '',
         onCommit: (String v) => _ctl.setField(id, 'source', v.trim()),
-        suffix: IconButton(tooltip: 'Choose…', icon: const Icon(Icons.folder_open, size: 18), onPressed: () => _browseSource()),
+        suffix: IconButton(tooltip: 'Choose…', icon: const Icon(Icons.folder_open), onPressed: () => _browseSource()),
       ),
       gap(),
-      DropdownButtonFormField<String>(
-        key: k('format'),
-        initialValue: pipelineFormats.any(((String, String) f) => f.$1 == a['format']) ? a['format']! as String : null,
-        isDense: true,
-        isExpanded: true,
-        decoration: const InputDecoration(labelText: 'Format', isDense: true),
-        items: <DropdownMenuItem<String>>[for (final f in pipelineFormats) DropdownMenuItem<String>(value: f.$1, child: Text(f.$2))],
-        onChanged: (String? v) => v == null ? null : _ctl.setField(id, 'format', v),
+      HdsField(
+        key: ValueKey<Key>(k('format')),
+        label: 'Format',
+        child: DropdownButtonFormField<String>(
+          key: k('format'),
+          initialValue: pipelineFormats.any(((String, String) f) => f.$1 == a['format']) ? a['format']! as String : null,
+          isDense: true,
+          isExpanded: true,
+          items: <DropdownMenuItem<String>>[for (final f in pipelineFormats) DropdownMenuItem<String>(value: f.$1, child: Text(f.$2))],
+          onChanged: (String? v) => v == null ? null : _ctl.setField(id, 'format', v),
+        ),
       ),
       gap(),
-      DropdownButtonFormField<String>(
-        key: k('mode'),
-        initialValue: warehouseLoadModes.any(((String, String) m) => m.$1 == mode) ? mode : null,
-        isDense: true,
-        isExpanded: true,
-        decoration: const InputDecoration(labelText: 'Load', isDense: true),
-        items: <DropdownMenuItem<String>>[for (final m in warehouseLoadModes) DropdownMenuItem<String>(value: m.$1, child: Text(m.$2))],
-        onChanged: (String? v) => v == null ? null : _ctl.setField(id, 'mode', v),
+      HdsField(
+        key: ValueKey<Key>(k('mode')),
+        label: 'Load',
+        child: DropdownButtonFormField<String>(
+          key: k('mode'),
+          initialValue: warehouseLoadModes.any(((String, String) m) => m.$1 == mode) ? mode : null,
+          isDense: true,
+          isExpanded: true,
+          items: <DropdownMenuItem<String>>[for (final m in warehouseLoadModes) DropdownMenuItem<String>(value: m.$1, child: Text(m.$2))],
+          onChanged: (String? v) => v == null ? null : _ctl.setField(id, 'mode', v),
+        ),
       ),
       if (mode == 'incremental') ...<Widget>[
         gap(),
@@ -1972,37 +2024,36 @@ class _ActivityInspectorState extends State<_ActivityInspector> {
     void setRules(List<String> ids) => _ctl.setField(id, 'rule_ids', ids.isEmpty ? null : ids);
     final failOn = a['fail_on'] as String? ?? 'failure';
     return <Widget>[
-      DropdownButtonFormField<String>(
-        key: k('asset'),
-        initialValue: asset.isEmpty || tables.contains(asset) ? asset : null,
-        isDense: true,
-        isExpanded: true,
-        decoration: InputDecoration(
-          labelText: 'Table',
+      HdsField(
+        key: ValueKey<Key>(k('asset')),
+        label: 'Table',
+        helper: rules.isEmpty ? 'This project has no data-quality rules yet; add them in Catalog, Quality.' : null,
+        error: asset.isEmpty || tables.contains(asset) ? null : 'No rule is about ${qualityTableLabel(asset)} any more',
+        child: DropdownButtonFormField<String>(
+          key: k('asset'),
+          initialValue: asset.isEmpty || tables.contains(asset) ? asset : null,
           isDense: true,
-          errorText: asset.isEmpty || tables.contains(asset) ? null : 'No rule is about ${qualityTableLabel(asset)} any more',
-          helperText: rules.isEmpty ? 'This project has no data-quality rules yet; add them in Catalogue, Quality.' : null,
-          helperMaxLines: 2,
+          isExpanded: true,
+          items: <DropdownMenuItem<String>>[
+            const DropdownMenuItem<String>(value: '', child: Text('Every table with rules')),
+            for (final t in tables)
+              DropdownMenuItem<String>(
+                value: t,
+                child: Text(qualityTableLabel(t), overflow: TextOverflow.ellipsis),
+              ),
+          ],
+          onChanged: (String? v) {
+            if (v == null) {
+              return;
+            }
+            _ctl.setField(id, 'asset', v.isEmpty ? null : v);
+            // Rules about other tables would never be checked.
+            setRules(<String>[
+              for (final r in chosen)
+                if (v.isEmpty || rules.any((QualityRuleDto x) => x.id == r && x.asset == v)) r,
+            ]);
+          },
         ),
-        items: <DropdownMenuItem<String>>[
-          const DropdownMenuItem<String>(value: '', child: Text('Every table with rules')),
-          for (final t in tables)
-            DropdownMenuItem<String>(
-              value: t,
-              child: Text(qualityTableLabel(t), overflow: TextOverflow.ellipsis),
-            ),
-        ],
-        onChanged: (String? v) {
-          if (v == null) {
-            return;
-          }
-          _ctl.setField(id, 'asset', v.isEmpty ? null : v);
-          // Rules about other tables would never be checked.
-          setRules(<String>[
-            for (final r in chosen)
-              if (v.isEmpty || rules.any((QualityRuleDto x) => x.id == r && x.asset == v)) r,
-          ]);
-        },
       ),
       const SizedBox(height: HdsSpace.md),
       Text('Rules', style: context.text.titleSmall),
@@ -2036,11 +2087,11 @@ class _ActivityInspectorState extends State<_ActivityInspector> {
           title: Text(r.name, overflow: TextOverflow.ellipsis),
           subtitle: Text(
             <String>[
-              if (asset.isEmpty) qualityTableLabel(r.asset).split(' · ').first,
+              if (asset.isEmpty) qualityTable(r.asset).table,
               r.severity,
               if (!r.enabled) 'turned off',
               if (r.kind == 'custom_sql' && !r.approved) 'not approved on this computer',
-            ].join(' · '),
+            ].join(', '),
             overflow: TextOverflow.ellipsis,
           ),
           value: chosen.contains(r.id),
@@ -2051,24 +2102,27 @@ class _ActivityInspectorState extends State<_ActivityInspector> {
           ]),
         ),
       const SizedBox(height: HdsSpace.md),
-      DropdownButtonFormField<String>(
-        key: k('fail-on'),
-        initialValue: qualityFailOn.any(((String, String) f) => f.$1 == failOn) ? failOn : null,
-        isDense: true,
-        isExpanded: true,
-        decoration: const InputDecoration(labelText: 'Fail the activity when', isDense: true),
-        items: <DropdownMenuItem<String>>[
-          for (final f in qualityFailOn)
-            DropdownMenuItem<String>(
-              value: f.$1,
-              child: Text(f.$2, overflow: TextOverflow.ellipsis),
-            ),
-        ],
-        onChanged: (String? v) => v == null ? null : _ctl.setField(id, 'fail_on', v == 'failure' ? null : v),
+      HdsField(
+        key: ValueKey<Key>(k('fail-on')),
+        label: 'Fail the activity when',
+        child: DropdownButtonFormField<String>(
+          key: k('fail-on'),
+          initialValue: qualityFailOn.any(((String, String) f) => f.$1 == failOn) ? failOn : null,
+          isDense: true,
+          isExpanded: true,
+          items: <DropdownMenuItem<String>>[
+            for (final f in qualityFailOn)
+              DropdownMenuItem<String>(
+                value: f.$1,
+                child: Text(f.$2, overflow: TextOverflow.ellipsis),
+              ),
+          ],
+          onChanged: (String? v) => v == null ? null : _ctl.setField(id, 'fail_on', v == 'failure' ? null : v),
+        ),
       ),
       const SizedBox(height: HdsSpace.sm),
       Text(
-        'Results are recorded in Catalogue, Quality. A rule that cannot be checked, or custom SQL not approved on this computer, '
+        'Results are recorded in Catalog, Quality. A rule that cannot be checked, or custom SQL not approved on this computer, '
         'also fails the activity. To remediate, add activities that depend on this one on failure. Warehouses are read as the app '
         'has them; connection tables need their connection open (or, in the background runtime, allowed for runs without the app).',
         style: context.text.bodySmall?.copyWith(color: c.textMuted),
@@ -2113,7 +2167,7 @@ class _ActivityInspectorState extends State<_ActivityInspector> {
               ),
               IconButton(
                 tooltip: 'Remove dependency',
-                icon: const Icon(Icons.close, size: 16),
+                icon: const Icon(Icons.close),
                 onPressed: () => ctl.removeDependency(id, d['activity']! as String),
               ),
             ],
@@ -2139,9 +2193,9 @@ class _ActivityInspectorState extends State<_ActivityInspector> {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  Icon(Icons.add, size: 16, color: c.accent),
+                  const Icon(Icons.add, size: HdsSize.iconMd),
                   const SizedBox(width: HdsSpace.xs),
-                  Text('Add dependency', style: TextStyle(color: c.accent)),
+                  Text('Add dependency', style: context.text.labelLarge),
                 ],
               ),
             ),
@@ -2199,7 +2253,7 @@ class _RunMonitor extends StatelessWidget {
                                   ],
                                 ),
                                 subtitle: Text(
-                                  '${describeTime(r.startedAt)} · v${r.version}${r.resumedFrom == null ? '' : ' · resumes #${r.resumedFrom}'}',
+                                  '${describeTime(r.startedAt)}, version ${r.version}${r.resumedFrom == null ? '' : ', resumes #${r.resumedFrom}'}',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                 ),
@@ -2256,91 +2310,100 @@ class _RunDetail extends StatelessWidget {
       return ms < 1000 ? '$ms ms' : '${(ms / 1000).toStringAsFixed(ms < 10000 ? 1 : 0)} s';
     }
 
-    final look = statusLook(run.status);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    Widget label(ActivityAttemptDto a) => Text(
+      '${p.activity(a.activityId)?['name'] ?? a.activityId}${a.attempt > 1 ? ' (try ${a.attempt})' : ''}',
+      overflow: TextOverflow.ellipsis,
+    );
+    Widget message(ActivityAttemptDto a) => Tooltip(
+      message: a.message,
+      child: Text(
+        a.message,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: context.text.bodySmall?.copyWith(color: a.status == 'failed' ? c.danger : c.textMuted),
+      ),
+    );
+    // A small window has no room for the time line; the message goes below.
+    Widget facts(ActivityAttemptDto a, bool narrow) => Row(
       children: <Widget>[
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md, vertical: HdsSpace.sm),
-          child: Row(
-            children: <Widget>[
-              Text('Run #${run.id}', style: context.text.titleSmall),
-              const SizedBox(width: HdsSpace.sm),
-              StatusBadge(key: const ValueKey<String>('run-status'), label: look.$1, tone: look.$2, dot: true),
-              const SizedBox(width: HdsSpace.sm),
-              Expanded(
-                child: Text(
-                  run.message.isEmpty ? 'Started ${describeTime(run.startedAt)} by ${run.startedBy}' : run.message,
-                  key: const ValueKey<String>('run-message'),
-                  overflow: TextOverflow.ellipsis,
-                  style: context.text.bodySmall?.copyWith(color: run.status == 'failed' ? c.danger : c.textMuted),
-                ),
-              ),
-            ],
+        if (narrow) Expanded(child: label(a)) else SizedBox(width: 180, child: label(a)),
+        SizedBox(
+          width: 104,
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: StatusBadge(label: statusLook(a.status).$1, tone: statusLook(a.status).$2),
           ),
         ),
-        Divider(height: 1, color: c.border),
-        Expanded(
-          child: controller.attempts.isEmpty
-              ? Center(
-                  child: Text('No activity has started yet.', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
-                )
-              : ListView(
-                  children: <Widget>[
-                    for (final a in controller.attempts)
-                      Padding(
-                        key: ValueKey<String>('attempt-${a.activityId}-${a.attempt}'),
-                        padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md, vertical: 3),
-                        child: Row(
-                          children: <Widget>[
-                            SizedBox(
-                              width: 180,
-                              child: Text(
-                                '${p.activity(a.activityId)?['name'] ?? a.activityId}${a.attempt > 1 ? ' (try ${a.attempt})' : ''}',
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            SizedBox(
-                              width: 104,
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: StatusBadge(label: statusLook(a.status).$1, tone: statusLook(a.status).$2),
-                              ),
-                            ),
-                            SizedBox(
-                              width: 64,
-                              child: Text(duration(a), style: context.text.bodySmall?.copyWith(color: c.textMuted)),
-                            ),
-                            Expanded(
-                              flex: 2,
-                              child: _TimelineBar(
-                                start: start == null
-                                    ? 0
-                                    : (DateTime.tryParse(a.startedAt) ?? start).difference(start).inMilliseconds / span,
-                                end: start == null ? 1 : endOf(a).difference(start).inMilliseconds / span,
-                                color: statusLook(a.status).$2.color(c),
-                              ),
-                            ),
-                            const SizedBox(width: HdsSpace.md),
-                            Expanded(
-                              flex: 3,
-                              child: Tooltip(
-                                message: a.message,
-                                child: Text(
-                                  a.message,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: context.text.bodySmall?.copyWith(color: a.status == 'failed' ? c.danger : c.textMuted),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
-                ),
+        SizedBox(
+          width: 64,
+          child: Text(duration(a), style: context.text.bodySmall?.copyWith(color: c.textMuted)),
         ),
+        if (!narrow) ...<Widget>[
+          Expanded(
+            flex: 2,
+            child: _TimelineBar(
+              start: start == null ? 0 : (DateTime.tryParse(a.startedAt) ?? start).difference(start).inMilliseconds / span,
+              end: start == null ? 1 : endOf(a).difference(start).inMilliseconds / span,
+              color: statusLook(a.status).$2.color(c),
+            ),
+          ),
+          const SizedBox(width: HdsSpace.md),
+          Expanded(flex: 3, child: message(a)),
+        ],
       ],
+    );
+
+    final look = statusLook(run.status);
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints box) {
+        final narrow = box.maxWidth < 560;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md, vertical: HdsSpace.sm),
+              child: Row(
+                children: <Widget>[
+                  Text('Run #${run.id}', style: context.text.titleSmall),
+                  const SizedBox(width: HdsSpace.sm),
+                  StatusBadge(key: const ValueKey<String>('run-status'), label: look.$1, tone: look.$2, dot: true),
+                  const SizedBox(width: HdsSpace.sm),
+                  Expanded(
+                    child: Text(
+                      run.message.isEmpty ? 'Started ${describeTime(run.startedAt)} by ${run.startedBy}' : run.message,
+                      key: const ValueKey<String>('run-message'),
+                      overflow: TextOverflow.ellipsis,
+                      style: context.text.bodySmall?.copyWith(color: run.status == 'failed' ? c.danger : c.textMuted),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Divider(height: 1, color: c.border),
+            Expanded(
+              child: controller.attempts.isEmpty
+                  ? Center(
+                      child: Text('No activity has started yet.', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
+                    )
+                  : ListView(
+                      children: <Widget>[
+                        for (final a in controller.attempts)
+                          Padding(
+                            key: ValueKey<String>('attempt-${a.activityId}-${a.attempt}'),
+                            padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md, vertical: HdsSpace.xs),
+                            child: narrow
+                                ? Column(
+                                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                                    children: <Widget>[facts(a, true), if (a.message.isNotEmpty) message(a)],
+                                  )
+                                : facts(a, false),
+                          ),
+                      ],
+                    ),
+            ),
+          ],
+        );
+      },
     );
   }
 }

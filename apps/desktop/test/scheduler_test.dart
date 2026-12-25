@@ -11,7 +11,7 @@ import 'package:handu_forge/src/app/app_controller.dart';
 import 'package:handu_forge/src/app/scope.dart';
 import 'package:handu_forge/src/app/shutdown.dart';
 import 'package:handu_forge/src/engine/engine.dart' show CalendarEntryDto, RunReviewItemDto;
-import 'package:handu_forge/src/pipelines/pipeline_doc.dart' show qualityTableLabel;
+import 'package:handu_forge/src/catalog/quality_table.dart';
 import 'package:handu_forge/src/scheduler/schedule_draft.dart';
 import 'package:handu_forge/src/scheduler/scheduler_page.dart';
 import 'package:handu_forge/src/shell/shell.dart';
@@ -179,7 +179,7 @@ void main() {
           ).toJson(),
           tableName: qualityTableLabel,
         ),
-        'When data-quality rules fail or warn on orders · warehouse sales',
+        'When data-quality rules fail or warn on orders (warehouse sales, main)',
       );
       expect(ScheduleDraft(kind: ScheduleKind.qualityResult).problem, isNull);
 
@@ -307,7 +307,7 @@ void main() {
     expect((def['missed']! as Map<String, Object?>)['policy'], 'run_latest');
     expect(find.byKey(key('sch-item-Morning load')), findsOneWidget);
     expect(find.text('Weekdays at 07:30, Europe/Berlin'), findsOneWidget);
-    expect(find.text('Nightly load · version 1'), findsOneWidget);
+    expect(find.text('Nightly load, version 1'), findsOneWidget);
     expect(find.byKey(key('sch-history-empty')), findsOneWidget);
     expect(scope.app.notifications.records.any((r) => r.notice.message.contains('Trigger "Morning load" created')), isTrue);
     await leave(tester, scope);
@@ -388,8 +388,8 @@ void main() {
     await settle(tester);
     expect(engine.calls, contains('schedulerCalendar:7'));
     expect(find.byKey(key('sch-calendar-day-2027-01-04')), findsOneWidget);
-    expect(find.text('Mon 4 Jan · 1 run'), findsOneWidget);
-    expect(find.text('Tue 5 Jan · 1 run'), findsOneWidget);
+    expect(find.text('Mon 4 Jan, 1 run'), findsOneWidget);
+    expect(find.text('Tue 5 Jan, 1 run'), findsOneWidget);
     expect(find.text('07:30'), findsNWidgets(2));
     expect(find.text('skipped: due in the maintenance window "Backups"'), findsOneWidget);
     await tester.tap(find.byKey(key('sch-calendar-t1-${local.toUtc().toIso8601String()}')));
@@ -491,20 +491,20 @@ void main() {
     await tester.tap(find.byKey(key('sch-quality-asset')));
     await settle(tester);
     expect(find.text('Any table').hitTestable(), findsWidgets);
-    expect(find.text('orders · warehouse sales').hitTestable(), findsOneWidget);
-    expect(find.text('customers · Prod/EU').hitTestable(), findsOneWidget);
-    await tester.tap(find.text('orders · warehouse sales').last);
+    expect(find.text('orders (warehouse sales, main)').hitTestable(), findsOneWidget);
+    expect(find.text('customers (Prod/EU, shop, public)').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('orders (warehouse sales, main)').last);
     await settle(tester);
     await choose<QualityOn>(tester, 'sch-quality-on', 'A rule fails or warns');
-    expect(find.textContaining('any rule about orders · warehouse sales does not hold, warnings included:'), findsOneWidget);
+    expect(find.textContaining('any rule about orders (warehouse sales, main) does not hold, warnings included:'), findsOneWidget);
     await tester.tap(find.byKey(key('sch-save')));
     await settle(tester);
     final def = jsonDecode(engine.triggerRows['t1']!['definition']! as String) as Map<String, Object?>;
     expect(def['schedule'], <String, Object?>{'type': 'quality_result', 'asset': orders, 'on': 'warning'});
-    const described = 'When data-quality rules fail or warn on orders · warehouse sales';
+    const described = 'When data-quality rules fail or warn on orders (warehouse sales, main)';
     expect(find.text(described), findsNWidgets(2), reason: 'in the list and the facts');
     expect(find.text('Next run'), findsNothing);
-    expect(find.text('checks from the Catalogue and from pipelines, not those of the runs it starts'), findsOneWidget);
+    expect(find.text('checks from the Catalog and from pipelines, not those of the runs it starts'), findsOneWidget);
 
     // Results it cannot read are shown in the list and the detail.
     engine.triggerProblems['t1'] = 'the project database cannot be opened';
@@ -775,7 +775,7 @@ void main() {
     await tester.tap(find.byKey(key('sch-save')));
     await settle(tester);
     expect(engine.calls, contains('schedulerSaveTrigger:t1:Morning load:p1:2:true'));
-    expect(find.text('Nightly load · version 2'), findsOneWidget);
+    expect(find.text('Nightly load, version 2'), findsOneWidget);
     expect(find.text('run up to 5, oldest first'), findsOneWidget);
     await leave(tester, scope);
   });
@@ -863,14 +863,14 @@ void main() {
     expect(engine.calls, contains('schedulerRunNow:t1'));
     final row = find.byKey(key('sch-history-0'));
     expect(find.descendant(of: row, matching: find.text('run now, by you')), findsOneWidget);
-    expect(find.descendant(of: row, matching: find.text('succeeded')), findsOneWidget);
+    expect(find.descendant(of: row, matching: find.text('Succeeded')), findsOneWidget);
     expect(find.descendant(of: row, matching: find.textContaining('Run 1, ended')), findsOneWidget);
 
     engine.schedulerRunFailure = 'load: the table is missing';
     await tester.tap(find.byKey(key('sch-run-now')));
     await settle(tester);
     final failed = find.byKey(key('sch-history-0'));
-    expect(find.descendant(of: failed, matching: find.text('failed')), findsOneWidget);
+    expect(find.descendant(of: failed, matching: find.text('Failed')), findsOneWidget);
     expect(find.descendant(of: failed, matching: find.textContaining('the table is missing')), findsOneWidget);
 
     await tester.tap(find.byKey(key('sch-toggle')));
