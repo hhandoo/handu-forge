@@ -15,10 +15,11 @@
 //! (`hds_metadata::migrate`), in WAL mode with a busy timeout.
 
 use std::path::Path;
+use std::time::{Duration as StdDuration, SystemTime};
 
 use chrono::{DateTime, Duration, Utc};
 use hds_metadata::{Migration, MigrationSet, open_and_migrate};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 
 use crate::policy::{Plan, TriggerDefinition};
 
@@ -300,15 +301,109 @@ pub struct HistoryRow {
     pub run_finished_at: Option<DateTime<Utc>>,
 }
 
+/// The event of a trigger that was turned off because its pinned pipeline
+/// names the data folder it was moved from.
+pub const PAUSED_BY_MOVE: &str = "paused_by_move";
+
+/// Turn `trigger_id` off because the app's data moved and its pinned
+/// pipeline still names the old folder: runs would read or change the copy
+/// left there. Requests still queued are cancelled, since a queued run
+/// starts even when its trigger is off. `detail` says what the user has to
+/// change; it is recorded as a [`PAUSED_BY_MOVE`] event. Returns false, and
+/// changes nothing, for a trigger that is off or removed.
+///
+/// Works on the caller's connection, in the caller's transaction: the
+/// relocation changes several tables of its copy at once.
+pub fn pause_by_move(
+    conn: &Connection,
+    trigger_id: &str,
+    detail: &str,
+    now: DateTime<Utc>,
+) -> LedgerResult<bool> {
+    let at = fmt_time(now);
+    let n = conn.execute(
+        "UPDATE triggers SET enabled = 0, updated_at = ?2
+         WHERE id = ?1 AND enabled = 1 AND deleted_at IS NULL",
+        params![trigger_id, at],
+    )?;
+    if n == 0 {
+        return Ok(false);
+    }
+    conn.execute(
+        "UPDATE execution_requests SET state = 'cancelled' WHERE trigger_id = ?1 AND state = 'queued'",
+        params![trigger_id],
+    )?;
+    conn.execute(
+        "INSERT INTO scheduler_events (trigger_id, at, kind, detail) VALUES (?1, ?2, ?3, ?4)",
+        params![trigger_id, at, PAUSED_BY_MOVE, detail],
+    )?;
+    Ok(true)
+}
+
+/// Write what is still in the `-wal` file of the database at `path` into the
+/// database itself, for an orderly exit: a copy of the one file is then
+/// complete. Other processes may have it open. Returns false when one of
+/// them was in the middle of something, or when there is no database; the
+/// data is safe in either case.
+pub fn checkpoint(path: &Path) -> LedgerResult<bool> {
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(StdDuration::from_secs(2))?;
+    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+    Ok(busy == 0)
+}
+
+/// Lock files younger than this are left alone: their process may have made
+/// the file and not locked it yet.
+const HOST_LOCK_SETTLED: StdDuration = StdDuration::from_secs(3600);
+
+/// Remove the lock files of run hosts that ended without tidying up. A file
+/// a process holds, or one that cannot be checked, stays. A host without a
+/// file counts as ended, which is what an unheld file says too.
+fn sweep_host_locks(hosts: &Path) {
+    let Ok(entries) = std::fs::read_dir(hosts) else {
+        return;
+    };
+    for path in entries.flatten().map(|e| e.path()) {
+        if path.extension().is_none_or(|e| e != "lock") {
+            continue;
+        }
+        let settled = std::fs::symlink_metadata(&path).is_ok_and(|m| {
+            m.is_file()
+                && m.modified()
+                    .ok()
+                    .and_then(|t| SystemTime::now().duration_since(t).ok())
+                    .is_some_and(|age| age > HOST_LOCK_SETTLED)
+        });
+        if !settled {
+            continue;
+        }
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path);
+        if file.is_ok_and(|f| f.try_lock().is_ok()) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 pub struct Ledger {
     conn: Connection,
 }
 
 impl Ledger {
     /// Open (creating or migrating) `runtime.sqlite`. Pending migrations of
-    /// an existing database are preceded by a backup in `backup_dir`.
+    /// an existing database are preceded by a backup in `backup_dir`. Old
+    /// lock files of ended processes in `hosts/` beside it are removed.
     pub fn open(path: &Path, backup_dir: &Path) -> LedgerResult<Self> {
         let (conn, _) = open_and_migrate(path, &RUNTIME_MIGRATIONS, backup_dir)?;
+        sweep_host_locks(&path.with_file_name("hosts"));
         Ok(Self { conn })
     }
 
@@ -410,6 +505,21 @@ impl Ledger {
             return Err(LedgerError::NoTrigger(id.to_string()));
         }
         Ok(())
+    }
+
+    /// [`pause_by_move`] in a transaction of its own.
+    pub fn pause_by_move(
+        &mut self,
+        trigger_id: &str,
+        detail: &str,
+        now: DateTime<Utc>,
+    ) -> LedgerResult<bool> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let paused = pause_by_move(&tx, trigger_id, detail, now)?;
+        tx.commit()?;
+        Ok(paused)
     }
 
     pub fn triggers(&self, enabled_only: bool) -> LedgerResult<Vec<TriggerRow>> {
