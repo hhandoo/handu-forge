@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart';
@@ -144,7 +145,7 @@ Future<void> _openAsset(BuildContext context, CatalogController ctl, String key)
 }
 
 /// The toolbar's width from which its commands show their labels.
-const double _labelledWidth = 680;
+const double _labelledWidth = 760;
 
 /// A toolbar command that shows its label where there is room for it, and only
 /// its icon in a small window.
@@ -185,12 +186,19 @@ class _Workspace extends StatelessWidget {
           LayoutBuilder(
             builder: (BuildContext context, BoxConstraints box) => HdsToolbar(
               children: <Widget>[
-                HdsViewTabs(
-                  key: const ValueKey<String>('cat-views'),
-                  labels: const <String>['Assets', 'Lineage', 'Quality', 'Glossary'],
-                  counts: <int?>[ctl.result?.total, null, null, ctl.glossary.length],
-                  selected: ctl.view.index,
-                  onChanged: (int i) => ctl.setView(CatalogView.values[i]),
+                // The commands beside the tabs always fit; with large counts
+                // or text the tabs scroll instead.
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: math.max(0, box.maxWidth - (box.maxWidth < _labelledWidth ? 160 : 440))),
+                  child: IntrinsicWidth(
+                    child: HdsViewTabs(
+                      key: const ValueKey<String>('cat-views'),
+                      labels: const <String>['Assets', 'Lineage', 'Quality', 'Glossary'],
+                      counts: <int?>[ctl.result?.total, null, null, ctl.glossary.length],
+                      selected: ctl.view.index,
+                      onChanged: (int i) => ctl.setView(CatalogView.values[i]),
+                    ),
+                  ),
                 ),
                 const ToolbarSeparator(),
                 _ToolbarCommand(
