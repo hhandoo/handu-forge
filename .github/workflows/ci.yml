@@ -87,6 +87,9 @@ jobs:
         run: scripts/check_version.sh
       - name: No former names
         run: scripts/ci/check-identity.sh
+      - name: Icons
+        # Without Pillow the comparison with freshly made icons is skipped.
+        run: python3 scripts/brand/test_make_icons.py
       - name: Free disk space
         run: scripts/ci/free-disk.sh
       - name: System packages

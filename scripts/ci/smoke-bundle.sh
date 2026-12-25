@@ -4,7 +4,8 @@
 # Checks that it is a release (AOT) build with every library resolvable, that
 # the background runtime reports the workspace version, that the versions the
 # app lists in Settings > About > Components (`handu_forge --print-components`)
-# match the bundle's own files, and that the app starts and keeps running for
+# match the bundle's own files, that a bundled Python is sealed (its file list
+# matches, and pip refuses to change it), and that the app starts and keeps running for
 # 15 seconds under a virtual display, with its own empty home folder and no
 # session bus, so no real user data and no running copy is touched.
 set -euo pipefail
@@ -64,7 +65,21 @@ expect "Background runtime (hds-runtime)" "$version"
 py="$bundle/python/bin/python3"
 if [[ -d "$bundle/python" ]]; then
   [[ -x "$py" ]] || fail "python/bin/python3 is missing"
-  pyv="$("$py" --version 2>&1)"; expect Python "${pyv#Python }"
+  # ADR-0065: every file is as listed at packaging, and pip leaves it alone.
+  # -B, so that these checks write no byte code into it.
+  site=("$bundle"/python/lib/python3.*)
+  [[ ${#site[@]} -eq 1 && -f "${site[0]}/EXTERNALLY-MANAGED" ]] || fail "the bundled Python is not marked as externally managed"
+  manifest() { "$py" -I -B "$root/scripts/package/python_manifest.py" --check "$bundle/python"; }
+  manifest || fail "the bundled Python does not match its hds-manifest.json"
+  mkdir "$home/pkg"
+  printf '[project]\nname = "hds-smoke"\nversion = "1"\n' > "$home/pkg/pyproject.toml"
+  if out="$(HOME="$home" "$py" -I -B -m pip install --no-index --no-deps "$home/pkg" 2>&1)"; then
+    fail "pip could install into the bundled Python"
+  fi
+  [[ "$out" == *externally-managed-environment* ]] || fail "pip was refused for another reason: $out"
+  manifest >/dev/null || fail "the refused pip install changed the bundled Python"
+  py_checked=" bundled Python sealed,"
+  pyv="$("$py" -B --version 2>&1)"; expect Python "${pyv#Python }"
   for pkg in ipykernel pandas pyarrow; do
     meta=("$bundle"/python/lib/python3.*/site-packages/"$pkg"-*.dist-info)
     [[ ${#meta[@]} -eq 1 && -d "${meta[0]}" ]] || fail "the bundled Python has no single $pkg-*.dist-info"
@@ -104,4 +119,4 @@ if [[ $rc -ne 124 ]]; then
   cat "$home/app.log"
   fail "the app exited with $rc within 15 seconds"
 fi
-echo "smoke test passed: release build, libraries resolved, runtime $version, components match the bundle, app ran 15 s"
+echo "smoke test passed: release build, libraries resolved, runtime $version, components match the bundle,${py_checked:-} app ran 15 s"

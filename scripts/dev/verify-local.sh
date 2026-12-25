@@ -3,7 +3,7 @@
 # so a pull request is only opened once everything passes here.
 #
 #   scripts/dev/verify-local.sh            # every step
-#   scripts/dev/verify-local.sh quick      # version, fmt, clippy, Rust tests
+#   scripts/dev/verify-local.sh quick      # version, names, icons, fmt, clippy, Rust tests
 #   scripts/dev/verify-local.sh rust       # quick + databases + MSRV
 #   scripts/dev/verify-local.sh app        # Dart, licences, audit, e2e, build, smoke
 #
@@ -34,6 +34,8 @@ MARIAURL="host=127.0.0.1 port=3307 user=hds password=hds-test-pw dbname=hds_test
 
 if want quick; then
   step version; scripts/check_version.sh && ok version PASS || ok version FAIL
+  step names; scripts/ci/check-identity.sh && ok names PASS || ok names FAIL
+  step icons; python3 scripts/brand/test_make_icons.py && ok icons PASS || ok icons FAIL
   step fmt; cargo fmt --all -- --check && ok fmt PASS || ok fmt FAIL
   step clippy; cargo clippy --workspace --all-targets --locked -- -D warnings && ok clippy PASS || ok clippy FAIL
   step rust-tests; cargo test --workspace --locked --no-fail-fast && ok rust-tests PASS || ok rust-tests FAIL
