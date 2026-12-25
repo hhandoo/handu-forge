@@ -13,8 +13,8 @@ name: CI
 # counts for a release.
 #
 # Four jobs, one after the other (a failure skips the jobs after it):
-#   rust: version, format, clippy, tests, connectors against real database
-#         servers, MSRV.
+#   rust: version, former names, format, clippy, tests, connectors against
+#         real database servers, MSRV.
 #   app:  Dart format, analyze and tests; licence policy; the end-to-end tests
 #         through the release-built engine; the release build of the app and
 #         the background runtime; a smoke test of that bundle; uploads it for
@@ -85,6 +85,8 @@ jobs:
           persist-credentials: false
       - name: Version consistency
         run: scripts/check_version.sh
+      - name: No former names
+        run: scripts/ci/check-identity.sh
       - name: Free disk space
         run: scripts/ci/free-disk.sh
       - name: System packages
