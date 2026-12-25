@@ -68,7 +68,7 @@ fn entity_mut<'a>(m: &'a mut DataModel, name: &str) -> &'a mut Entity {
 fn scenario(t: &mut Target, prefix: &str, alter_types: bool) {
     // DuckDB foreign keys support neither CASCADE nor SET NULL.
     let duckdb = t.conn.driver() == Driver::DuckDb;
-    let mysql = matches!(t.conn.driver(), Driver::MySql | Driver::MariaDb);
+    let mysql = t.conn.driver().dialect() == hds_file_engine::sql_text::Dialect::MySql;
     let q = |n: &str| {
         if mysql {
             format!("`{prefix}{n}`")
@@ -181,15 +181,18 @@ fn scenario(t: &mut Target, prefix: &str, alter_types: bool) {
 
     let plan = diff(&model, &live, DiffOptions::default()).expect("valid");
     // Only expected engine limits are left for the user; on DuckDB that is the
-    // referenced customers table, which it cannot alter.
-    let expected_manual = |m: &[String]| {
-        if duckdb {
+    // referenced customers table, which it cannot alter, and on MySQL and
+    // MariaDB the type of orders.total, which is changed by hand (HDS-156).
+    let expected_manual = |m: &[String], retyped: bool| {
+        if mysql {
+            m.len() == usize::from(!retyped) && m.iter().all(|x| x.contains("orders.total: type"))
+        } else if duckdb {
             m.len() == 2 && m.iter().all(|x| x.contains("DuckDB cannot alter"))
         } else {
             m.is_empty()
         }
     };
-    assert!(expected_manual(&plan.manual), "{:?}", plan.manual);
+    assert!(expected_manual(&plan.manual, false), "{:?}", plan.manual);
     assert_eq!(
         plan.has_destructive(),
         !duckdb,
@@ -197,6 +200,12 @@ fn scenario(t: &mut Target, prefix: &str, alter_types: bool) {
     );
     for step in &plan.steps {
         run(t, &step.sql);
+    }
+    if mysql {
+        run(
+            t,
+            &format!("ALTER TABLE {orders} MODIFY COLUMN total DECIMAL(12,2)"),
+        );
     }
 
     let after = reverse(t, &names);
@@ -207,7 +216,7 @@ fn scenario(t: &mut Target, prefix: &str, alter_types: bool) {
         t.conn.driver().label(),
         again.script()
     );
-    assert!(expected_manual(&again.manual), "{:?}", again.manual);
+    assert!(expected_manual(&again.manual, true), "{:?}", again.manual);
 
     // The existing rows survived and the new column got its default.
     let out = t

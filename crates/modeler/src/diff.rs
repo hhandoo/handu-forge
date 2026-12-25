@@ -11,7 +11,9 @@
 //! narrowing a type). The caller shows that to the user and runs nothing
 //! without confirmation. Changes a dialect cannot make with `ALTER TABLE`
 //! (for example a type change on SQLite, which needs a table rebuild) are
-//! not attempted: they are listed in [`MigrationPlan::manual`].
+//! not attempted: they are listed in [`MigrationPlan::manual`]. So are the
+//! column changes of MySQL and MariaDB, whose `MODIFY` would drop what the
+//! model does not hold (HDS-156).
 
 use std::collections::HashSet;
 
@@ -79,6 +81,11 @@ pub struct DiffOptions {
     /// Drop live tables that the model does not have. Off by default: a
     /// model often covers only part of a database.
     pub drop_missing_tables: bool,
+    /// How many live tables were not read ([`crate::ReverseResult::truncated`]).
+    /// Unless it is 0, a table that is missing from the live side may exist
+    /// there, so no table is created or dropped, and the plan says so
+    /// (HDS-157).
+    pub live_tables_not_read: usize,
 }
 
 fn same_name(a: &str, b: &str) -> bool {
@@ -343,12 +350,27 @@ pub fn diff(
         .filter(|e| find_entity(live, e).is_none())
         .map(|e| e.id.as_str())
         .collect();
+    // A table that was not found may be one of those not read.
+    let unread = opts.live_tables_not_read;
+    let may_exist = |id: &str| unread > 0 && new_ids.contains(id);
+    if unread > 0 {
+        plan.manual.push(format!(
+            "{unread} live tables were not read (import limit), so this comparison is not complete: no table is created or dropped"
+        ));
+    }
     let mut created: HashSet<&str> = HashSet::new();
     let mut later_fks: Vec<(&Relationship, String)> = Vec::new();
     for e in creation_order(model)
         .into_iter()
         .filter(|e| new_ids.contains(e.id.as_str()))
     {
+        if unread > 0 {
+            plan.manual.push(format!(
+                "table {} was not found among the live tables that were read; it may be one of those that were not, so it is not created",
+                e.name
+            ));
+            continue;
+        }
         let mut inline = Vec::new();
         for r in fk_relationships(model).filter(|r| r.child == e.id) {
             let Some(clause) = fk_clause(model, r, d) else {
@@ -475,6 +497,12 @@ pub fn diff(
             .entity(&r.child)
             .map(|e| e.name.clone())
             .unwrap_or_default();
+        if may_exist(&r.parent) {
+            plan.manual.push(format!(
+                "foreign key {clause} on {child}: its parent table was not read, so the key is not added"
+            ));
+            continue;
+        }
         match d {
             Dialect::Postgres | Dialect::Mysql => later_fks.push((r, clause)),
             _ => plan.manual.push(format!(
@@ -530,7 +558,7 @@ pub fn diff(
         .iter()
         .filter(|l| find_entity(model, l).is_none())
         .collect();
-    if opts.drop_missing_tables {
+    if opts.drop_missing_tables && unread == 0 {
         // Children first, so foreign keys do not block the drops.
         let order = creation_order(live);
         extra.sort_by_key(|e| std::cmp::Reverse(order.iter().position(|o| o.id == e.id)));
@@ -599,21 +627,32 @@ fn alter_column(
             ));
         }
         Dialect::Mysql => {
-            // MODIFY restates the whole column, so one statement covers every change.
-            plan.steps.push(MigrationStep {
-                sql: format!("ALTER TABLE {t} MODIFY COLUMN {};", column_def(model, c)),
-                summary: if type_changed {
-                    format!(
-                        "Change {} ({} → {})",
-                        what("the column"),
-                        lc.data_type,
-                        c.data_type
-                    )
-                } else {
-                    format!("Change {}", what("nullability or default"))
-                },
-                destructive: type_changed && narrows(&lc.data_type, &c.data_type, d),
-            });
+            // MODIFY restates the whole column and drops what it leaves out:
+            // the comment, AUTO_INCREMENT, ON UPDATE, the character set, a
+            // generated value. The model does not hold those, so the change
+            // is left to the person (HDS-156).
+            let mut parts = Vec::new();
+            if type_changed {
+                let loses = narrows(&lc.data_type, &c.data_type, d);
+                parts.push(format!(
+                    "type ({} → {}{})",
+                    lc.data_type,
+                    c.data_type,
+                    if loses { ", may lose data" } else { "" }
+                ));
+            }
+            if null_changed {
+                parts.push("nullability".to_string());
+            }
+            if default_changed {
+                parts.push("default".to_string());
+            }
+            plan.manual.push(format!(
+                "{}.{}: {} differ; MySQL and MariaDB restate the whole column to change it, which would drop its comment, AUTO_INCREMENT, ON UPDATE and character set, so change it by hand",
+                e.name,
+                c.name,
+                parts.join(", ")
+            ));
         }
         Dialect::Postgres | Dialect::Duckdb => {
             if type_changed {
@@ -815,14 +854,15 @@ mod tests {
                     assert!(plan.steps.is_empty(), "{plan:?}");
                     assert!(plan.manual[0].contains("rebuilding the table"), "{plan:?}");
                 }
+                // HDS-156: MODIFY would drop what the model does not hold.
                 Dialect::Mysql => {
-                    assert_eq!(
-                        sqls(&plan),
-                        vec![
-                            "ALTER TABLE `orders` MODIFY COLUMN `total` DECIMAL(8,2) NOT NULL DEFAULT 0;"
-                        ]
-                    );
-                    assert!(plan.steps[0].destructive, "precision shrinks");
+                    assert!(plan.steps.is_empty(), "{plan:?}");
+                    assert_eq!(plan.manual.len(), 1, "{plan:?}");
+                    let m = &plan.manual[0];
+                    assert!(m.starts_with("orders.total: type ("), "{m}");
+                    assert!(m.contains("may lose data"), "precision shrinks: {m}");
+                    assert!(m.contains("nullability, default differ"), "{m}");
+                    assert!(m.contains("AUTO_INCREMENT"), "{m}");
                 }
                 _ => {
                     let s = sqls(&plan);
@@ -846,6 +886,12 @@ mod tests {
         let mut m = live.clone();
         m.entities[1].columns[2].data_type = to.into();
         diff(&m, &live, DiffOptions::default())
+    }
+
+    /// Whether the plan warns that a type change can lose values: a step
+    /// marked so, or on MySQL the text of the manual change.
+    fn warns_of_loss(p: &MigrationPlan) -> bool {
+        p.has_destructive() || p.manual.iter().any(|m| m.contains("may lose data"))
     }
 
     /// Security scan C88: changes within one family that can lose values
@@ -873,10 +919,7 @@ mod tests {
                     continue;
                 }
                 let plan = retype(d, from, to).expect("valid");
-                assert!(
-                    plan.steps.iter().any(|s| s.destructive),
-                    "{d:?} {from} -> {to}: {plan:?}"
-                );
+                assert!(warns_of_loss(&plan), "{d:?} {from} -> {to}: {plan:?}");
             }
             for (from, to) in [
                 ("integer", "bigint"),
@@ -889,17 +932,17 @@ mod tests {
             ] {
                 let plan = retype(d, from, to).expect("valid");
                 assert!(
-                    !plan.steps.is_empty() || d == Dialect::Duckdb,
+                    !plan.is_empty() || d == Dialect::Duckdb,
                     "{d:?} {from} -> {to}: {plan:?}"
                 );
-                assert!(!plan.has_destructive(), "{d:?} {from} -> {to}: {plan:?}");
+                assert!(!warns_of_loss(&plan), "{d:?} {from} -> {to}: {plan:?}");
             }
         }
         // Dropping the precision: unlimited on PostgreSQL, DECIMAL(10,0) on
         // MySQL and DECIMAL(18,3) on DuckDB.
         let p = |d, from| retype(d, from, "decimal").expect("valid");
         assert!(!p(Dialect::Postgres, "decimal(10,2)").has_destructive());
-        assert!(p(Dialect::Mysql, "decimal(10,2)").has_destructive());
+        assert!(warns_of_loss(&p(Dialect::Mysql, "decimal(10,2)")));
         assert!(!p(Dialect::Duckdb, "decimal(10,2)").has_destructive());
         assert!(p(Dialect::Duckdb, "decimal(20,2)").has_destructive());
         // A length dropped: unlimited, except MySQL's VARCHAR(255).
@@ -908,11 +951,9 @@ mod tests {
                 .expect("valid")
                 .has_destructive()
         );
-        assert!(
-            retype(Dialect::Mysql, "varchar(1000)", "varchar")
-                .expect("valid")
-                .has_destructive()
-        );
+        assert!(warns_of_loss(
+            &retype(Dialect::Mysql, "varchar(1000)", "varchar").expect("valid")
+        ));
         assert!(
             !retype(Dialect::Postgres, "varchar(20)", "text")
                 .expect("valid")
@@ -973,6 +1014,7 @@ mod tests {
             &live,
             DiffOptions {
                 drop_missing_tables: true,
+                ..DiffOptions::default()
             },
         )
         .expect("valid");
@@ -1041,6 +1083,56 @@ mod tests {
             plan.manual[0].contains("NOT NULL without a default"),
             "{plan:?}"
         );
+    }
+
+    /// HDS-157: when the live list was cut at the import limit, a table that
+    /// was not found may exist, so none is created, dropped or referred to.
+    #[test]
+    fn a_cut_list_of_live_tables_creates_and_drops_nothing() {
+        let mut model = DataModel {
+            dialect: Dialect::Postgres,
+            ..shop()
+        };
+        model.entities[1]
+            .columns
+            .push(Column::new("c9", "note", "text"));
+        // `customers` was not read; the model does not know `extra`.
+        let mut live = DataModel {
+            dialect: Dialect::Postgres,
+            ..shop()
+        };
+        live.relationships.clear();
+        live.entities[0].name = "extra".into();
+        let plan = |not_read| {
+            diff(
+                &model,
+                &live,
+                DiffOptions {
+                    drop_missing_tables: true,
+                    live_tables_not_read: not_read,
+                },
+            )
+            .expect("valid")
+        };
+        let whole = plan(0);
+        for start in ["CREATE TABLE \"customers\"", "DROP TABLE \"extra\""] {
+            assert!(
+                whole.steps.iter().any(|s| s.sql.starts_with(start)),
+                "{start}: {whole:?}"
+            );
+        }
+        let cut = plan(3);
+        assert_eq!(
+            sqls(&cut),
+            vec!["ALTER TABLE \"orders\" ADD COLUMN \"note\" TEXT;"],
+            "tables that were read are still compared"
+        );
+        let says = |text: &str| cut.manual.iter().any(|m| m.contains(text));
+        assert!(says("3 live tables were not read"), "{cut:?}");
+        assert!(says("table customers was not found"), "{cut:?}");
+        assert!(says("its parent table was not read"), "{cut:?}");
+        assert!(says("table extra is not in the model"), "{cut:?}");
+        assert!(cut.script().contains("-- Not changed: 3 live tables"));
     }
 
     #[test]
