@@ -8,6 +8,7 @@ import 'package:handu_forge/src/app/app_controller.dart';
 import 'package:handu_forge/src/app/scope.dart';
 import 'package:handu_forge/src/app/shutdown.dart';
 import 'package:handu_forge/src/explorer/explorer_tabs.dart';
+import 'package:handu_forge/src/modeler/model_doc.dart';
 import 'package:handu_forge/src/shell/shell.dart';
 import 'package:handu_forge/src/sql_studio/sql_studio_controller.dart';
 import 'package:material_ui/material_ui.dart';
@@ -27,6 +28,37 @@ Future<AppScope> _pump(WidgetTester tester, FakeEngine engine) async {
 /// Refuses or holds saves of the open tabs on demand.
 class _TroubledEngine extends FakeEngine {
   String? failure;
+
+  /// Why the saved tabs cannot be read.
+  String? readFailure;
+
+  /// Why data models cannot be saved.
+  String? modelFailure;
+
+  /// Called when a console or a recipe gives up its session.
+  VoidCallback? onSessionClosed;
+
+  @override
+  Future<String> openTabs() async {
+    if (readFailure case final String why) {
+      throw Exception(why);
+    }
+    return super.openTabs();
+  }
+
+  @override
+  Future<void> saveModel(String modelJson) async {
+    if (modelFailure case final String why) {
+      throw Exception(why);
+    }
+    await super.saveModel(modelJson);
+  }
+
+  @override
+  Future<void> closeSqlSession(int session) async {
+    onSessionClosed?.call();
+    await super.closeSqlSession(session);
+  }
 
   /// The saves that wait, in the order they came, when [hold] is set.
   bool hold = false;
@@ -197,6 +229,92 @@ void main() {
     await first;
     await second;
     expect(engine.openTabsJson, contains('SELECT 2'));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('saved tabs that could not be read at launch are not replaced by what is opened later', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    var scope = await _pump(tester, engine);
+    scope.sqlStudio.newTab(sql: 'SELECT precious');
+    await scope.openTabs.save();
+
+    engine.readFailure = 'the database is locked';
+    scope = await _relaunch(tester, engine);
+    expect(scope.sqlStudio.tabs, isEmpty);
+    scope.sqlStudio.newTab(sql: 'SELECT newer');
+    await tester.pump(const Duration(seconds: 1));
+    expect(engine.openTabsJson, contains('SELECT precious'), reason: 'the only copy');
+    expect(await scope.openTabs.save(), isFalse, reason: 'the new tab is not saved, and exit must say so');
+
+    // It can be read again: both are open, and both are saved.
+    engine.readFailure = null;
+    expect(await scope.openTabs.save(), isTrue);
+    expect(scope.sqlStudio.tabs.map((SqlStudioTab t) => t.editor.text), unorderedEquals(<String>['SELECT newer', 'SELECT precious']));
+    expect(scope.sqlStudio.active?.editor.text, 'SELECT newer', reason: 'the tab in use stays in front');
+    expect(engine.openTabsJson, allOf(contains('SELECT newer'), contains('SELECT precious')));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('an exit that is given up late leaves the open tabs open and saved', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await _pump(tester, engine);
+    await scope.app.createProject('/home/projects', 'Demo');
+    expect(await scope.modeler.create('Shop', 'sqlite'), isTrue);
+    expect(await scope.prep.create('Sales', await engine.newRecipeSource('/data/sales.csv')), isTrue);
+    final tab = scope.sqlStudio.newTab(sql: 'SELECT 1');
+    scope.explorer.openSqlConsole(initialSql: 'SELECT 2');
+    await tester.pumpAndSettle();
+
+    // The model is edited, and cannot be saved, once the closing has begun.
+    engine.onSessionClosed = () {
+      engine
+        ..onSessionClosed = null
+        ..modelFailure = 'the disk is full';
+      scope.modeler.edit((ModelDoc m) => m.name = 'Late');
+    };
+    expect(await prepareForExit(scope), isFalse);
+    expect(scope.modeler.model?.name, 'Late');
+    expect(scope.app.project, isNotNull);
+    expect(scope.sqlStudio.tabs, <SqlStudioTab>[tab]);
+    expect(scope.explorer.tabs, hasLength(1));
+
+    tab.editor.text = 'SELECT after';
+    await tester.pump(const Duration(seconds: 1));
+    expect(engine.openTabsJson, contains('SELECT after'));
+    engine.modelFailure = null;
+    expect(await scope.modeler.flush(), isTrue);
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('a slow closing that was given up does not close the tabs later', (WidgetTester tester) async {
+    final engine = _TroubledEngine();
+    final scope = await _pump(tester, engine);
+    final tab = scope.sqlStudio.newTab(sql: 'SELECT 1');
+    await scope.openTabs.save();
+    await scope.app.createProject('/home/projects', 'Demo');
+    expect(await scope.prep.create('Sales', await engine.newRecipeSource('/data/sales.csv')), isTrue);
+    await tester.pumpAndSettle();
+
+    // The tabs are changed once the closing has begun, and their save hangs.
+    engine.onSessionClosed = () {
+      engine
+        ..onSessionClosed = null
+        ..hold = true;
+      tab.editor.text = 'SELECT late';
+    };
+    bool? ready;
+    unawaited(prepareForExit(scope).then((bool r) => ready = r));
+    for (var i = 0; i < 30 && ready == null; i++) {
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+    expect(ready, isFalse);
+    engine.hold = false;
+    engine.held.single.complete();
+    await tester.pumpAndSettle();
+    expect(scope.sqlStudio.tabs, <SqlStudioTab>[tab]);
+    tab.editor.text = 'SELECT after';
+    await tester.pump(const Duration(seconds: 1));
+    expect(engine.openTabsJson, contains('SELECT after'));
     await tester.pumpAndSettle();
   });
 }

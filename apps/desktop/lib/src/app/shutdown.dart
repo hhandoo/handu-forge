@@ -50,9 +50,9 @@ Future<List<UnsavedWork>> saveOpenWork(AppScope scope, {Duration limit = const D
 
 /// Release native resources before the process exits (for example when an
 /// installer replaces the app): save what is open, stop running schedules
-/// (cancelling scheduled runs in progress), close Explorer and SQL Studio tabs
-/// and their engine handles, disconnect database sessions and close the
-/// project. Failures are reported by the controllers and never block the
+/// (cancelling scheduled runs in progress), close the project, close Explorer
+/// and SQL Studio tabs and their engine handles and disconnect database
+/// sessions. Failures are reported by the controllers and never block the
 /// exit; each step is bounded by [timeout].
 ///
 /// Only work that cannot be saved stops it: then nothing that holds edits is
@@ -77,7 +77,9 @@ Future<bool> prepareForExit(AppScope scope, {Duration timeout = const Duration(s
     return false;
   }
   final stopped = scope.scheduler.stop();
+  var staying = false;
   bool stay() {
+    staying = true;
     unawaited(stopped.then((_) => scope.scheduler.start()));
     return false;
   }
@@ -89,17 +91,25 @@ Future<bool> prepareForExit(AppScope scope, {Duration timeout = const Duration(s
   }
 
   Future<void> run() async {
-    // Remember the open tabs before they are closed.
-    if (!await scope.prep.closeAll() || !await scope.pipelines.closeAll() || !await scope.openTabs.stop()) {
+    if (!await scope.prep.closeAll() || !await scope.pipelines.closeAll()) {
+      return;
+    }
+    // Before the tabs, which must stay if work in the project cannot be saved.
+    if (scope.app.project != null) {
+      await scope.app.closeProject();
+      if (scope.app.project != null && (await saveOpenWork(scope, limit: timeout)).isNotEmpty) {
+        return;
+      }
+    }
+    // Remember the open tabs before they are closed. This may still be waiting
+    // when the app was told to stay open.
+    if (staying || !await scope.openTabs.stop(cancelled: () => staying)) {
       return;
     }
     await scope.explorer.closeAll();
     await scope.sqlStudio.closeAll();
     for (final id in scope.connections.sessions.keys.toList()) {
       await scope.connections.disconnect(id);
-    }
-    if (scope.app.project != null) {
-      await scope.app.closeProject();
     }
   }
 

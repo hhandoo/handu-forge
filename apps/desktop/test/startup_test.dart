@@ -737,6 +737,52 @@ void main() {
       await tester.pumpAndSettle();
     });
 
+    testWidgets('saves text that is still being typed in a data model when the project closes', (WidgetTester tester) async {
+      final engine = ExitEngine();
+      await pumpStart(tester, engine);
+      await tester.pumpAndSettle();
+      final scope = AppScope.of(tester.element(find.byType(Shell)));
+      await scope.app.createProject('/home/projects', 'Demo');
+      expect(await scope.modeler.create('Shop', 'sqlite'), isTrue);
+      scope.app.setWorkspace(Workspace.modeler);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Add table'));
+      await tester.pumpAndSettle();
+      await tester.enterText(key('entity-name-${scope.modeler.model!.entities.single.id}'), 'customers');
+      await scope.app.closeProject();
+      expect(engine.modelFiles.values.single, contains('"customers"'));
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('takes no more input once unsaved work was given up', (WidgetTester tester) async {
+      final engine = ExitEngine();
+      await pumpStart(tester, engine);
+      await tester.pumpAndSettle();
+      final scope = AppScope.of(tester.element(find.byType(Shell)));
+      await scope.app.createProject('/home/projects', 'Demo');
+      expect(await scope.pipelines.create('Nightly'), isTrue);
+      engine.documentFailure = 'the disk is full';
+      scope.pipelines.rename('Given up');
+      final gate = engine.stopGate = Completer<void>();
+      AppExitResponse? answer;
+      unawaited(tester.binding.handleRequestAppExit().then((AppExitResponse r) => answer = r));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(key('exit-anyway'));
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(answer, isNull, reason: 'the schedules are still being stopped');
+      expect(find.byType(Shell).hitTestable(), findsNothing, reason: 'what is typed now would be lost without a word');
+      gate.complete();
+      for (var i = 0; i < 20 && answer == null; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(answer, AppExitResponse.exit);
+      engine.documentFailure = null;
+      await tester.pumpAndSettle();
+    });
+
     testWidgets('keeps an edit made just before the window goes', (WidgetTester tester) async {
       final engine = ExitEngine();
       await pumpStart(tester, engine);

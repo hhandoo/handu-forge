@@ -101,7 +101,10 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
   void initState() {
     super.initState();
     _lifecycle = AppLifecycleListener(onExitRequested: _onExitRequested);
-    _app.addListener(_onApp);
+    // Before the controllers register theirs: they save what this hands over.
+    _app
+      ..addBeforeProjectChange(commitFocusedField)
+      ..addListener(_onApp);
     if (widget.trace case final StartupTrace trace) {
       unawaited(WidgetsBinding.instance.waitUntilFirstFrameRasterized.then((_) => trace.mark('first_frame')));
     }
@@ -198,6 +201,10 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
           return AppExitResponse.cancel;
         case final bool saved:
           leaving = saved;
+          if (!saved) {
+            // What is typed from here on would be lost without a question.
+            await _freeze();
+          }
       }
       stopped = _scheduler.stop();
       await stopped.timeout(const Duration(seconds: 8), onTimeout: () {});

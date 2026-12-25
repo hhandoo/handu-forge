@@ -57,7 +57,11 @@ class SaveProblem extends StatelessWidget {
           Icon(Icons.error_outline, size: HdsSize.iconMd, color: c.danger),
           const SizedBox(width: HdsSpace.md),
           Expanded(
-            child: Text('Your changes are still here, but this $kind is not saved: $error', maxLines: 3, overflow: TextOverflow.ellipsis),
+            // A small window cuts the end of a long reason, which often matters most.
+            child: Tooltip(
+              message: error,
+              child: Text('Your changes are still here, but this $kind is not saved: $error', maxLines: 3, overflow: TextOverflow.ellipsis),
+            ),
           ),
           const SizedBox(width: HdsSpace.md),
           TextButton(

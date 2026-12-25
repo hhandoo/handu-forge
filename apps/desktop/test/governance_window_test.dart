@@ -30,7 +30,9 @@ Future<AppScope> pumpSmall(WidgetTester tester, FakeEngine engine) async {
 class _FullDisk extends FakeEngine {
   bool full = false;
 
-  Never _refuse() => throw Exception('could not write /home/projects/Demo/file.json.tmp: No space left on device (os error 28)');
+  final String reason = 'could not write /home/projects/Demo/file.json.tmp: No space left on device (os error 28)';
+
+  Never _refuse() => throw Exception(reason);
 
   @override
   Future<void> savePipeline(String pipelineJson) async => full ? _refuse() : super.savePipeline(pipelineJson);
@@ -156,6 +158,7 @@ void main() {
       for (final what in <String>['discard', 'export', 'retry']) {
         expect(find.byKey(key('$kind-save-$what')).hitTestable(), findsOneWidget, reason: '$kind: $what');
       }
+      expect(find.byTooltip(engine.reason), findsOneWidget, reason: '$kind: the whole reason, also where it does not fit');
       expect(tester.takeException(), isNull);
     }
   });

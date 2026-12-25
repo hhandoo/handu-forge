@@ -186,7 +186,6 @@ class PrepController extends ChangeNotifier {
   }
 
   Future<void> _beforeProjectChange() async {
-    await commitFocusedField();
     if (!await flush()) {
       // What can be done about it is on the page.
       app
