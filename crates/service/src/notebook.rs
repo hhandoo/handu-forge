@@ -22,21 +22,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hds_core::AppPaths;
-use hds_kernel::env::EnvStore;
 use hds_kernel::sdk::{self, SdkRequest};
 use hds_kernel::{
-    CellType, ExecStatus, ExecuteHandler, Kernel, KernelLimits, KernelSpec, Notebook, Output,
-    OutputCollector, Protected, SparkRuntime, TrustStore,
+    CellType, ExecStatus, ExecuteHandler, Kernel, KernelError, KernelLimits, KernelSpec, Notebook,
+    Output, OutputCollector, Protected, SparkRuntime, TrustStore,
 };
 use hds_metadata::AppStore;
 use hds_runtime::{ActivityContext, notebook_path_ok, script_path_ok};
 use hds_warehouse::{ExportSource, FileFormat, LoadMode, LoadRequest, LoadSource};
 use serde_json::{Map, Value, json};
 
+pub use crate::python_setup::PREF_PYTHON;
+use crate::python_setup::{Bindings, NO_PYTHON, ProjectEnvironment, base_python, env_store};
 use crate::quality::{WarehouseHandle, Warehouses};
 
-/// Preference: the base Python interpreter (the app's own key).
-pub const PREF_PYTHON: &str = "python.interpreter";
 /// The most `hds.output` text one activity keeps, as JSON.
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 /// How long a kernel may take to start.
@@ -85,28 +84,12 @@ pub fn kernel_limits(store: &AppStore) -> KernelLimits {
 }
 
 impl NotebookSetup {
-    /// The base interpreter as the app chooses it: the one set in
-    /// Notebooks > Python, then a bundled one next to `exe`, then
-    /// `HDS_PYTHON` (development). The system is never searched.
+    /// The set-up the app and the background runtime share; `exe` is the
+    /// program that is running ([`base_python`]).
     pub fn from_app_settings(paths: &AppPaths, store: &AppStore, exe: Option<&Path>) -> Self {
-        let configured = store
-            .get_pref::<String>(PREF_PYTHON)
-            .ok()
-            .flatten()
-            .filter(|p| !p.is_empty())
-            .map(PathBuf::from);
-        let base_python = configured
-            .or_else(|| exe.and_then(hds_kernel::python::bundled_candidate))
-            .or_else(|| {
-                std::env::var_os("HDS_PYTHON")
-                    .filter(|p| !p.is_empty())
-                    .map(PathBuf::from)
-            })
-            .ok_or_else(|| {
-                "no Python is set up: choose a Python 3 interpreter with ipykernel in \
-                 Notebooks > Python"
-                    .to_string()
-            });
+        let base_python = base_python(store, exe, paths)
+            .map(|p| p.path)
+            .ok_or_else(|| NO_PYTHON.to_string());
         Self {
             protected: Protected::new(exe, &paths.data_dir),
             paths: paths.clone(),
@@ -136,16 +119,43 @@ impl NotebookSetup {
         TrustStore::new(self.paths.trusted_notebooks_file())
     }
 
-    /// The kernel for `notebook` in `environment` (or the base Python).
+    /// The interpreter of the environment that `project` calls `name`.
+    fn environment(&self, project: Option<&Path>, name: &str) -> Result<PathBuf, String> {
+        let local = match project {
+            Some(p) => Bindings::new(&self.paths).resolve(p, name)?,
+            None => name.to_string(),
+        };
+        env_store(&self.paths, self.protected.clone())
+            .interpreter(&local)
+            .map_err(|e| {
+                let known = if local == name {
+                    String::new()
+                } else {
+                    format!(" (this project's {name:?})")
+                };
+                let described = matches!(e, KernelError::NotFound(_))
+                    && project
+                        .is_some_and(|p| matches!(ProjectEnvironment::read(p, name), Ok(Some(_))));
+                let hint = if described {
+                    ". The project describes it, so it can be created from the project"
+                } else {
+                    ""
+                };
+                format!("Python environment {local}{known}: {e}{hint}")
+            })
+    }
+
+    /// The kernel for `notebook` in `environment` (or the base Python). The
+    /// name of the environment is the one `project` uses. The kernel locks
+    /// the environment for as long as it runs.
     pub fn kernel_spec(
         &self,
+        project: Option<&Path>,
         notebook: &Path,
         environment: Option<&str>,
     ) -> Result<KernelSpec, String> {
         let python = match environment {
-            Some(env) => EnvStore::new(self.paths.python_envs_dir(), self.protected.clone())
-                .interpreter(env)
-                .map_err(|e| format!("Python environment {env}: {e}"))?,
+            Some(name) => self.environment(project, name)?,
             None => self.base_python.clone()?,
         };
         let runtime_dir = self.paths.kernels_dir();
@@ -226,7 +236,9 @@ impl NotebookRun<'_> {
             .and_then(Value::as_str)
             .map(str::to_string);
         let environment = hds_meta(&nb, "environment").and_then(Value::as_str);
-        let spec = self.setup.kernel_spec(&path, environment)?;
+        let spec = self
+            .setup
+            .kernel_spec(Some(self.project), &path, environment)?;
         let cells: Vec<(usize, &str)> = nb
             .cells
             .iter()
@@ -327,7 +339,9 @@ impl ScriptRun<'_> {
             ));
         }
         let environment = Some(self.environment).filter(|e| !e.is_empty());
-        let spec = self.setup.kernel_spec(&path, environment)?;
+        let spec = self
+            .setup
+            .kernel_spec(Some(self.project), &path, environment)?;
         let warehouse = Some(self.warehouse.to_string()).filter(|w| !w.is_empty());
         // A Spark activity starts Spark first, so a missing or refused Spark
         // is reported before any of the script runs.
@@ -421,7 +435,7 @@ pub fn run_python_rule(
     ctx: &ActivityContext,
 ) -> Result<hds_governance::quality::PythonFound, String> {
     let anchor = setup.paths.kernels_dir().join("quality-rule.py");
-    let spec = setup.kernel_spec(&anchor, None)?;
+    let spec = setup.kernel_spec(None, &anchor, None)?;
     let name = serde_json::to_string(table).map_err(|e| e.to_string())?;
     let load = format!("_HDS_TABLE = {name}\n{QUALITY_LOAD}");
     let (_, outputs) = run_cells(
@@ -863,7 +877,7 @@ mod tests {
             base_python: Ok(PathBuf::from("/usr/bin/python3")),
             ..setup
         }
-        .kernel_spec(&dir.path().join("n.ipynb"), None)
+        .kernel_spec(None, &dir.path().join("n.ipynb"), None)
         .expect("spec");
         assert_eq!(spec.limits.memory_mb, Some(2048));
 
@@ -909,7 +923,7 @@ mod tests {
         let notebook = dir.path().join("n.ipynb");
         let runtime = std::fs::canonicalize(dir.path().join("app/python")).expect("real");
 
-        let spec = setup.kernel_spec(&notebook, None).expect("base");
+        let spec = setup.kernel_spec(None, &notebook, None).expect("base");
         assert!(spec.protected_base);
         assert_eq!(spec.runtime.as_ref(), Some(&runtime));
 
@@ -917,7 +931,9 @@ mod tests {
         let daemon = dir.path().join("app/lib/hds-runtime");
         let scheduled = NotebookSetup::from_app_settings(&paths, &store, Some(&daemon));
         assert_eq!(scheduled.base_python, Ok(bin.join("python3")));
-        let spec = scheduled.kernel_spec(&notebook, None).expect("scheduled");
+        let spec = scheduled
+            .kernel_spec(None, &notebook, None)
+            .expect("scheduled");
         assert!(spec.protected_base);
         assert_eq!(spec.runtime.as_ref(), Some(&runtime));
 
@@ -925,13 +941,13 @@ mod tests {
         std::fs::create_dir_all(env.join("bin")).expect("env");
         symlink(bin.join("python3"), env.join("bin/python3")).expect("link");
         let e = setup
-            .kernel_spec(&notebook, Some("work"))
+            .kernel_spec(None, &notebook, Some("work"))
             .expect_err("no pyvenv.cfg");
         assert!(e.contains("Python environment work: "), "{e}");
         let home = format!("home = {}\n", bin.display());
         std::fs::write(env.join("pyvenv.cfg"), home).expect("cfg");
         let spec = setup
-            .kernel_spec(&notebook, Some("work"))
+            .kernel_spec(None, &notebook, Some("work"))
             .expect("environment");
         assert!(!spec.protected_base);
         assert_eq!(spec.runtime.as_ref(), Some(&runtime));
@@ -940,7 +956,7 @@ mod tests {
             base_python: Ok(PathBuf::from("/usr/bin/python3")),
             ..setup
         };
-        let spec = chosen.kernel_spec(&notebook, None).expect("chosen");
+        let spec = chosen.kernel_spec(None, &notebook, None).expect("chosen");
         assert!(!spec.protected_base);
         assert_eq!(spec.runtime, None);
     }
