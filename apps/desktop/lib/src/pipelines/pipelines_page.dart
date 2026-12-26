@@ -783,6 +783,16 @@ class _PipelineCanvasState extends State<_PipelineCanvas> {
 
 const double _handle = 14;
 
+/// What moves a box or draws a link. Two fingers on a trackpad pan the view,
+/// wherever they start.
+const Set<PointerDeviceKind> _grabbing = <PointerDeviceKind>{
+  PointerDeviceKind.mouse,
+  PointerDeviceKind.touch,
+  PointerDeviceKind.stylus,
+  PointerDeviceKind.invertedStylus,
+  PointerDeviceKind.unknown,
+};
+
 class _LinkHandle extends StatelessWidget {
   const _LinkHandle({super.key, required this.active, required this.onStart, required this.onMove, required this.onEnd});
 
@@ -803,15 +813,16 @@ class _LinkHandle extends StatelessWidget {
           // The canvas pans and zooms on a drag; a drag that starts on a handle
           // draws a link instead, so the handle claims the pointer at once.
           gestures: <Type, GestureRecognizerFactory>{
-            _EagerPanGestureRecognizer: GestureRecognizerFactoryWithHandlers<_EagerPanGestureRecognizer>(_EagerPanGestureRecognizer.new, (
-              _EagerPanGestureRecognizer r,
-            ) {
-              r
-                ..onStart = ((_) => onStart())
-                ..onUpdate = ((DragUpdateDetails d) => onMove(d.globalPosition))
-                ..onEnd = ((_) => onEnd())
-                ..onCancel = onEnd;
-            }),
+            _EagerPanGestureRecognizer: GestureRecognizerFactoryWithHandlers<_EagerPanGestureRecognizer>(
+              () => _EagerPanGestureRecognizer(supportedDevices: _grabbing),
+              (_EagerPanGestureRecognizer r) {
+                r
+                  ..onStart = ((_) => onStart())
+                  ..onUpdate = ((DragUpdateDetails d) => onMove(d.globalPosition))
+                  ..onEnd = ((_) => onEnd())
+                  ..onCancel = onEnd;
+              },
+            ),
           },
           child: Container(
             width: _handle,
@@ -831,6 +842,8 @@ class _LinkHandle extends StatelessWidget {
 /// A pan recogniser that wins the gesture arena as soon as the pointer goes down,
 /// so the canvas underneath does not take the drag.
 class _EagerPanGestureRecognizer extends PanGestureRecognizer {
+  _EagerPanGestureRecognizer({super.supportedDevices});
+
   @override
   void addAllowedPointer(PointerDownEvent event) {
     super.addAllowedPointer(event);
@@ -899,6 +912,7 @@ class _ActivityNode extends StatelessWidget {
         : look?.$2.color(c) ?? c.borderStrong;
     return GestureDetector(
       key: ValueKey<String>('node-$id'),
+      supportedDevices: _grabbing,
       onPanStart: (_) {
         ctl
           ..select(id)

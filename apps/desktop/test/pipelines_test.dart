@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/app.dart';
 import 'package:handu_forge/src/app/app_controller.dart';
@@ -795,6 +796,32 @@ void main() {
       final r = tester.getRect(find.byKey(key('node-$id')));
       expect(canvas.contains(r.topLeft) && canvas.contains(r.bottomRight), isTrue, reason: '$id is in view after Fit');
       expect(r.overlaps(tester.getRect(find.byKey(key('pipe-minimap')))), isFalse, reason: 'the overview does not cover $id');
+    }
+  });
+
+  testWidgets('two fingers on a trackpad move the view, also above a box and its handle', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    final scope = await pumpPipelines(tester, engine);
+    await openPipeline(tester, scope, engine, <Map<String, Object?>>[
+      <String, Object?>{'id': 'a', 'name': 'First', 'type': 'wait', 'seconds': 1},
+      <String, Object?>{'id': 'b', 'name': 'Second', 'type': 'wait', 'seconds': 1},
+    ]);
+    final before = scope.pipelines.pipeline!.positionOf('a');
+    for (final (name, over) in <(String, String)>[('a', 'node-a'), ('b', 'node-link-b')]) {
+      scope.pipelines.select(null);
+      await settle(tester);
+      final shown = tester.getTopLeft(find.byKey(key('node-$name')));
+      final at = tester.getCenter(find.byKey(key(over)));
+      final fingers = await tester.createGesture(kind: PointerDeviceKind.trackpad);
+      await fingers.panZoomStart(at);
+      await fingers.panZoomUpdate(at, pan: const Offset(-40, -40));
+      await fingers.panZoomUpdate(at, pan: const Offset(-80, -80));
+      await fingers.panZoomEnd();
+      await settle(tester);
+      expect(tester.getTopLeft(find.byKey(key('node-$name'))).dx, lessThan(shown.dx - 20), reason: over);
+      expect(scope.pipelines.canUndo, isFalse, reason: over);
+      expect(scope.pipelines.selected, isNull, reason: over);
+      expect(scope.pipelines.pipeline!.positionOf('a'), before);
     }
   });
 
