@@ -389,7 +389,7 @@ class _GraphPaneState extends State<_GraphPane> {
     final dy = _viewport.height / 2 - centre.dy * scale;
     _view.value = Matrix4.identity()
       ..translateByDouble(dx, dy, 0, 1)
-      ..scaleByDouble(scale, scale, 1, 1);
+      ..scaleByDouble(scale, scale, scale, 1);
   }
 
   void _zoom(double by) {
@@ -398,7 +398,7 @@ class _GraphPaneState extends State<_GraphPane> {
     final scene = _view.toScene(centre);
     _view.value = Matrix4.identity()
       ..translateByDouble(centre.dx - scene.dx * s, centre.dy - scene.dy * s, 0, 1)
-      ..scaleByDouble(s, s, 1, 1);
+      ..scaleByDouble(s, s, s, 1);
   }
 
   @override

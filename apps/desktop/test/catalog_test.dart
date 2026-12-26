@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'connections_test.dart' show request;
 import 'fake_engine.dart';
+import 'lineage_test.dart' show pumpLineage, withLineage;
 import 'prep_test.dart' show QueueDialogs, settle;
 
 ValueKey<String> key(String k) => ValueKey<String>(k);
@@ -425,5 +426,25 @@ void main() {
     expect(engine.calls, contains('catalogScan:${p.id}:app:200'));
     expect(find.byKey(key('cat-hit-connection:Shop/app/public/invoices')), findsOneWidget);
     expect(noticed(scope, 'Catalog: 1 found, 1 new'), isTrue);
+  });
+
+  testWidgets('the lineage view goes on zooming out and in', (WidgetTester tester) async {
+    await pumpLineage(tester, withLineage(), ordersKey);
+    double scale() {
+      final m = tester.widget<InteractiveViewer>(find.byType(InteractiveViewer)).transformationController!.value;
+      expect(m.getMaxScaleOnAxis(), closeTo(m.entry(0, 0), 1e-9), reason: 'every axis has the same scale');
+      return m.entry(0, 0);
+    }
+
+    final seen = <double>[scale()];
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(find.byTooltip('Zoom out'));
+      await tester.pumpAndSettle();
+      expect(scale(), lessThan(seen.last), reason: 'step ${i + 1}');
+      seen.add(scale());
+    }
+    await tester.tap(find.byTooltip('Zoom in'));
+    await tester.pumpAndSettle();
+    expect(scale(), closeTo(seen[1], 1e-9));
   });
 }
