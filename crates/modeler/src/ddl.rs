@@ -129,6 +129,22 @@ pub(crate) fn fk_clause(model: &DataModel, r: &Relationship, names: &Names) -> O
     Some(s)
 }
 
+/// Whether `r` refers from a table to a key of the same table that only an
+/// index makes: the index is created after the table, so the foreign key
+/// must be added after both.
+pub(crate) fn refers_to_own_index(model: &DataModel, r: &Relationship) -> bool {
+    let Some(e) = model.entity(&r.parent).filter(|_| r.parent == r.child) else {
+        return false;
+    };
+    let used: HashSet<&str> = r.columns.iter().map(|p| p.parent.as_str()).collect();
+    let key: HashSet<&str> = e.primary_key().iter().map(|c| c.id.as_str()).collect();
+    let indexes = e.indexes.iter().filter(|i| i.unique);
+    key != used
+        && indexes
+            .map(|i| i.columns.iter().map(String::as_str).collect::<HashSet<_>>())
+            .any(|columns| columns == used)
+}
+
 /// The collation to write for `c`. Every engine has its own, so that of a
 /// column of another one is left out.
 pub(crate) fn collation(c: &Column, dialect: Dialect) -> Option<&str> {
@@ -190,12 +206,21 @@ pub(crate) fn is_constant(sql: &str) -> bool {
 }
 
 /// A default as `dialect` accepts it. SQLite and MySQL take expressions only
-/// in parentheses, and SQLite reports them without.
-pub(crate) fn default_sql(dialect: Dialect, sql: &str) -> String {
+/// in parentheses, and SQLite reports them without. `kind` is the type of the
+/// column as `dialect` spells it.
+pub(crate) fn default_sql(dialect: Dialect, sql: &str, kind: &str) -> String {
     let sql = sql.trim();
     let bare = match dialect {
         Dialect::Postgres | Dialect::Duckdb => true,
-        Dialect::Sqlite | Dialect::Mysql => is_simple_default(sql) || in_parentheses(sql),
+        Dialect::Sqlite => is_simple_default(sql) || in_parentheses(sql),
+        Dialect::Mysql => {
+            // There the date alone is an expression, and so is every value
+            // of a TEXT, JSON or BLOB.
+            let lower = sql.to_ascii_lowercase();
+            let date = ["current_date", "current_time"].contains(&lower.as_str());
+            let large = types::Kind::of(kind, Some(dialect)).is_large_object();
+            in_parentheses(sql) || lower == "null" || (is_simple_default(sql) && !date && !large)
+        }
     };
     if bare {
         sql.to_string()
@@ -246,14 +271,18 @@ pub(crate) fn translated_default(c: &Column, sql: &str, dialect: Dialect) -> Str
     }
 }
 
-/// A comment as a value: without NUL, which no engine takes, and at most
-/// as long as MySQL allows.
+/// What `dialect` keeps of a comment: all but NUL, which no engine takes, and
+/// at most as much as MySQL allows.
+pub(crate) fn kept_comment(dialect: Dialect, text: &str, longest: usize) -> String {
+    let kept = text.chars().filter(|&c| c != '\0');
+    match dialect.profile().comments {
+        CommentStyle::Inline => kept.take(longest).collect(),
+        CommentStyle::Statement | CommentStyle::None => kept.collect(),
+    }
+}
+
 fn comment_literal(dialect: Dialect, text: &str, longest: usize) -> String {
-    let text: String = text.chars().filter(|&c| c != '\0').collect();
-    let text = match dialect.profile().comments {
-        CommentStyle::Inline => text.chars().take(longest).collect(),
-        CommentStyle::Statement | CommentStyle::None => text,
-    };
+    let text = kept_comment(dialect, text, longest);
     dialect.profile().sql.literal(&text)
 }
 
@@ -307,7 +336,7 @@ pub(crate) fn column_line(c: &Column, dialect: Dialect) -> String {
     }
     if !c.nullable {
         s.push_str(" NOT NULL");
-    } else if dialect == Dialect::Mysql && types::is_moment(c, dialect) {
+    } else if dialect == Dialect::Mysql && !c.primary_key && types::is_moment(c, dialect) {
         // Without the word, older servers make a TIMESTAMP NOT NULL and
         // give it a default.
         s.push_str(" NULL");
@@ -315,7 +344,7 @@ pub(crate) fn column_line(c: &Column, dialect: Dialect) -> String {
     if let Some(d) = &c.default_value {
         let d = translated_default(c, d, dialect);
         let d = with_precision(&d, &kind, dialect);
-        s.push_str(&format!(" DEFAULT {}", default_sql(dialect, &d)));
+        s.push_str(&format!(" DEFAULT {}", default_sql(dialect, &d, &kind)));
     }
     if let (Some(x), Dialect::Mysql) = (&c.on_update, dialect) {
         s.push_str(&format!(" ON UPDATE {}", with_precision(x, &kind, dialect)));
@@ -491,7 +520,8 @@ pub fn generate(model: &DataModel) -> Result<String, Vec<Issue>> {
         let Some(clause) = fk_clause(model, r, &names) else {
             continue;
         };
-        if p > c && d.profile().foreign_keys == ForeignKeys::Alterable {
+        let later = p > c || refers_to_own_index(model, r);
+        if later && d.profile().foreign_keys == ForeignKeys::Alterable {
             deferred.push(format!(
                 "ALTER TABLE {} ADD {clause};",
                 table_name(d, order[c])
@@ -830,7 +860,7 @@ mod tests {
             (Dialect::Mysql, "b'0'", "b'0'"),
             (Dialect::Postgres, "1+1", "1+1"),
         ] {
-            assert_eq!(default_sql(d, sql), written);
+            assert_eq!(default_sql(d, sql, "INTEGER"), written);
         }
     }
 }

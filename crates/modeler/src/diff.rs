@@ -24,8 +24,9 @@ use hds_connectors::{ColumnMeta, Connector, ConnectorResult, ObjectKind, RowSink
 use serde::Serialize;
 
 use crate::ddl::{
-    column_line, comment_on, comments, create_index, create_table, creation_order, fk_clause,
-    fk_relationships, in_parentheses, quote, table_name,
+    MAX_COLUMN_COMMENT, MAX_TABLE_COMMENT, column_line, comment_on, comments, create_index,
+    create_table, creation_order, fk_clause, fk_relationships, in_parentheses, kept_comment, quote,
+    refers_to_own_index, table_name, translated_default,
 };
 use crate::dialect::ForeignKeys;
 use crate::model::{
@@ -127,6 +128,8 @@ pub struct LiveSchema {
     pub unreadable: Vec<(TableRef, String)>,
     /// Where tables of the model without a schema are.
     default_schema: Option<String>,
+    /// The schemas that were found, as the database spells them.
+    schemas: Vec<String>,
     facts: Facts,
     untested: bool,
 }
@@ -139,6 +142,9 @@ struct Facts {
     indexed: HashSet<String>,
     /// Columns that cannot be restated, with the reason.
     fixed: HashMap<String, String>,
+    /// Columns that a foreign key of a table outside the live model refers
+    /// to, with that table's name.
+    held: HashMap<String, String>,
 }
 
 /// Collects the rows of a small result.
@@ -205,6 +211,7 @@ pub fn read_live(
     let mut wanted: Vec<TableRef> = Vec::new();
     let mut extra_tables: Vec<TableRef> = Vec::new();
     let mut unreadable: Vec<(TableRef, String)> = Vec::new();
+    let mut found: Vec<Option<String>> = Vec::new();
     for schema in &schemas {
         let own: Vec<&Entity> = model
             .entities
@@ -222,13 +229,28 @@ pub fn read_live(
         };
         // Some engines answer with an empty list for a schema that is not
         // there or not open to this user.
-        if let Some(s) = schema
-            && !known.iter().any(|k| k.eq_ignore_ascii_case(s))
-        {
-            none(&format!("{s} does not exist, or this user cannot see it"));
-            continue;
+        // PostgreSQL tells `Sales` and `sales` apart.
+        let spelled = |s: &String| {
+            let any_case = |k: &&String| dialect != Dialect::Postgres && k.eq_ignore_ascii_case(s);
+            known
+                .iter()
+                .find(|k| *k == s)
+                .or(known.iter().find(any_case))
+        };
+        let schema = match schema {
+            None => None,
+            Some(s) => match spelled(s) {
+                Some(k) => Some(k.clone()),
+                None => {
+                    none(&format!("{s} does not exist, or this user cannot see it"));
+                    continue;
+                }
+            },
+        };
+        if !found.contains(&schema) {
+            found.push(schema.clone());
         }
-        let (db, in_schema) = place(schema);
+        let (db, in_schema) = place(&schema);
         let objects = match conn.list_objects(&db, in_schema.as_deref()) {
             Ok(objects) => objects,
             Err(e) if e.stops_everything() => return Err(e),
@@ -279,10 +301,29 @@ pub fn read_live(
             .filter(|(_, (_, details))| has_index(details))
             .map(|(e, _)| e.id.clone())
             .collect(),
-        fixed: HashMap::new(),
+        ..Facts::default()
     };
+    // What the import left out is still there, and a step would undo it.
+    for (e, (_, details)) in live.entities.iter().zip(&described) {
+        for (c, read) in e.columns.iter().zip(&details.columns) {
+            let default = read.default_value.as_deref().unwrap_or("null").trim();
+            let why = if read.generated.is_some() && c.expression.is_none() {
+                "the column is calculated in a way the model cannot hold"
+            } else if dialect == Dialect::Mysql
+                && read.generated.is_none()
+                && c.identity.is_none()
+                && c.default_value.is_none()
+                && !default.eq_ignore_ascii_case("null")
+            {
+                "the column has a default the model cannot hold"
+            } else {
+                continue;
+            };
+            facts.fixed.insert(c.id.clone(), why.into());
+        }
+    }
     if dialect == Dialect::Mysql {
-        for schema in &schemas {
+        for schema in &found {
             let (db, _) = place(schema);
             let sql = format!(
                 "SELECT TABLE_NAME, COLUMN_NAME, EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = {} AND EXTRA <> ''",
@@ -291,6 +332,33 @@ pub fn read_live(
             let mut rows = Rows(Vec::new());
             conn.stream_query_read_only(Some(database), &sql, &mut rows)?;
             let index = TableIndex::new(&live);
+            let sql = format!(
+                "SELECT REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME, TABLE_SCHEMA, TABLE_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE REFERENCED_TABLE_SCHEMA = {}",
+                profile.sql.literal(&db)
+            );
+            let mut keys = Rows(Vec::new());
+            conn.stream_query_read_only(Some(database), &sql, &mut keys)?;
+            for row in keys.0 {
+                let [Some(table), Some(column), Some(from), Some(child)] = row.as_slice() else {
+                    continue;
+                };
+                // The live model names the connection's own database not at all.
+                let read = |s: &Option<String>| {
+                    place(s).0.eq_ignore_ascii_case(from)
+                        && index
+                            .find(s.as_deref().unwrap_or_default(), child, "")
+                            .is_some()
+                };
+                if found.iter().any(read) {
+                    continue;
+                }
+                let column = index
+                    .find(schema.as_deref().unwrap_or_default(), table, "")
+                    .and_then(|i| live.entities[i].column_by_name(column));
+                if let Some(c) = column {
+                    facts.held.insert(c.id.clone(), format!("{from}.{child}"));
+                }
+            }
             for row in rows.0 {
                 let [Some(table), Some(column), Some(extra)] = row.as_slice() else {
                     continue;
@@ -316,6 +384,7 @@ pub fn read_live(
         extra_tables,
         unreadable,
         default_schema,
+        schemas: found.into_iter().flatten().collect(),
         facts,
         untested: !conn.driver().modeling.ddl_tested,
     })
@@ -345,6 +414,17 @@ pub fn diff_live(
             }
         }
     }
+    for s in model.entities.iter_mut().filter_map(|e| e.schema.as_mut()) {
+        if !live.schemas.contains(s)
+            && let Some(k) = live.schemas.iter().find(|k| k.eq_ignore_ascii_case(s))
+            && !live
+                .unreadable
+                .iter()
+                .any(|(t, _)| t.schema.as_ref() == Some(s))
+        {
+            s.clone_from(k);
+        }
+    }
     let mut plan = Differ::new(&model, &live.model, &live.facts, &live.unreadable)?.plan(opts);
     plan.untested = live.untested;
     let index = TableIndex::new(&live.model);
@@ -372,7 +452,7 @@ pub fn diff(
             .filter(|e| !e.indexes.is_empty())
             .map(|e| e.id.clone())
             .collect(),
-        fixed: HashMap::new(),
+        ..Facts::default()
     };
     let mut plan = Differ::new(model, live, &facts, &[])?.plan(opts);
     plan.untested = !model.dialect.ddl_tested();
@@ -437,7 +517,9 @@ fn canonical_expression(sql: &str) -> String {
 /// A default in canonical form: casts (`'a'::text`), outer parentheses and
 /// the quotes of a single value removed, so `('0')` and `0` compare equal.
 fn canonical_default(sql: &str, d: Dialect) -> String {
-    let mut s = sql.trim();
+    // It also writes `\'` for the `''` of a text in an expression.
+    let doubled = (d == Dialect::Mysql).then(|| sql.replace("\\'", "''"));
+    let mut s = doubled.as_deref().unwrap_or(sql).trim();
     loop {
         let before = s;
         if let Some(i) = s.rfind("::")
@@ -451,6 +533,16 @@ fn canonical_default(sql: &str, d: Dialect) -> String {
         if s == before {
             break;
         }
+    }
+    // MySQL names the character set of a text.
+    if d == Dialect::Mysql
+        && let Some(i) = s.find('\'')
+        && s.starts_with('_')
+        && s[..i]
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        s = &s[i..];
     }
     let text = s
         .strip_prefix('\'')
@@ -482,8 +574,9 @@ fn canonical_default(sql: &str, d: Dialect) -> String {
 
 fn defaults_differ(model: &Column, live: &Column, d: Dialect) -> bool {
     let given = |c: &Column| {
-        let v = c.default_value.clone();
-        v.filter(|v| !v.trim().eq_ignore_ascii_case("null"))
+        let v = c.default_value.as_deref();
+        let v = v.filter(|v| !v.trim().eq_ignore_ascii_case("null"));
+        v.map(|v| translated_default(c, v, d))
     };
     match (given(model), given(live)) {
         (None, None) => false,
@@ -499,7 +592,8 @@ fn defaults_differ(model: &Column, live: &Column, d: Dialect) -> bool {
             let (a, b) = (canonical_default(&m, d), canonical_default(&l, d));
             // Engines echo numeric defaults in their own form (0 → 0.00).
             match (a.parse::<f64>(), b.parse::<f64>()) {
-                (Ok(x), Ok(y)) => x != y,
+                // NaN is no number and equals nothing.
+                (Ok(x), Ok(y)) => x != y && a != b,
                 _ => a != b,
             }
         }
@@ -712,13 +806,14 @@ impl<'a> Differ<'a> {
                     continue;
                 };
                 let parent = r.parent.as_str();
+                let there = self.live_of.contains_key(parent)
+                    || created.contains(parent)
+                    || (parent == e.id && !refers_to_own_index(model, r));
                 if self.unread.contains_key(parent) {
                     self.not_read_parent(&clause, &e.name);
-                } else if self.live_of.contains_key(parent)
-                    || created.contains(parent)
-                    || parent == e.id
-                    || !self.alterable_keys()
-                {
+                } else if d != Dialect::Sqlite && self.lacks_key(r) {
+                    self.not_a_key(&clause, r);
+                } else if there || !self.alterable_keys() {
                     inline.push(clause);
                 } else {
                     self.fk_adds.push(add_key(d, e, &clause));
@@ -747,6 +842,34 @@ impl<'a> Differ<'a> {
         self.manual.push(format!(
             "foreign key {clause} on {child}: its parent table was not read, so the key is not added"
         ));
+    }
+
+    /// Whether the parent of `r` is a live table without the key that `r`
+    /// refers to: the plan adds no keys, so the database would refuse `r`.
+    fn lacks_key(&self, r: &Relationship) -> bool {
+        let (Some(live), Some(parent)) = (
+            self.live_of.get(r.parent.as_str()),
+            self.model.entity(&r.parent),
+        ) else {
+            return false;
+        };
+        let ids = r.columns.iter().map(|p| {
+            let c = parent.column(&p.parent)?;
+            live.column_by_name(&c.name).map(|c| c.id.as_str())
+        });
+        ids.collect::<Option<Vec<&str>>>().is_none_or(|mut ids| {
+            ids.sort_unstable();
+            !live.key_sets().contains(&ids)
+        })
+    }
+
+    fn not_a_key(&mut self, clause: &str, r: &Relationship) {
+        let name = |id: &str| self.model.entity(id).map_or("", |e| e.name.as_str());
+        let (parent, child) = (name(&r.parent), name(&r.child));
+        let line = format!(
+            "foreign key {clause} on {child}: what it refers to is not a key of {parent} in the database; add that key by hand first"
+        );
+        self.manual.push(line);
     }
 
     /// Changes to the tables both sides have. Returns the columns (their
@@ -810,7 +933,7 @@ impl<'a> Differ<'a> {
                     != l.on_update.as_deref().map(|x| canonical_default(x, d)),
             comment: d.profile().comments != crate::dialect::CommentStyle::None
                 && !c.description.is_empty()
-                && c.description != l.description,
+                && kept_comment(d, &c.description, MAX_COLUMN_COMMENT) != l.description,
         }
     }
 
@@ -830,13 +953,36 @@ impl<'a> Differ<'a> {
             Dialect::Sqlite => {
                 Some("SQLite cannot alter a column without rebuilding the table".into())
             }
+            _ if self.facts.fixed.contains_key(&lc.id)
+                && (self.d == Dialect::Mysql || only_comment.any()) =>
+            {
+                let why = self.facts.fixed.get(&lc.id);
+                why.map(|why| format!("{why}, which a change would undo"))
+            }
             _ if lc.expression.is_some() && only_comment.any() => {
                 Some("the column is calculated; change it by hand".into())
             }
+            Dialect::Postgres
+                if (change.kind || change.collation)
+                    && l.columns
+                        .iter()
+                        .filter_map(|c| c.expression.as_deref())
+                        .any(|x| mentions(x, &lc.name.to_lowercase())) =>
+            {
+                Some("a calculated column reads it; change it by hand".into())
+            }
             Dialect::Postgres => None,
             Dialect::Mysql => {
-                if let Some(why) = self.facts.fixed.get(&lc.id) {
-                    Some(format!("{why}, which a change would undo"))
+                let retyped = change.kind || change.collation;
+                if let Some(other) = self.held_by(lc).filter(|_| retyped) {
+                    Some(format!(
+                        "a foreign key of {other}, which is not in the model, refers to it"
+                    ))
+                } else if change.collation && self.in_foreign_key(lc) {
+                    Some(
+                        "a foreign key needs the same collation on both sides; change both by hand"
+                            .into(),
+                    )
                 } else if lc.expression.is_some() {
                     Some("the column is calculated; change it by hand".into())
                 } else if matches!(Kind::of_column(lc), Kind::Spatial(_)) {
@@ -862,6 +1008,30 @@ impl<'a> Differ<'a> {
             ),
             Dialect::Duckdb => None,
         }
+    }
+
+    /// A live table that the model does not have and that refers to the live
+    /// column `c`.
+    fn held_by(&self, c: &Column) -> Option<&str> {
+        let from_extra = || {
+            let refers = |r: &&Relationship| {
+                !self.matched.contains(r.child.as_str())
+                    && r.columns.iter().any(|p| p.parent == c.id)
+            };
+            let r = self.live.relationships.iter().find(refers)?;
+            self.live.entity(&r.child).map(|e| e.name.as_str())
+        };
+        self.facts
+            .held
+            .get(&c.id)
+            .map(String::as_str)
+            .or_else(from_extra)
+    }
+
+    /// Whether a live foreign key has the live column `c` on either side.
+    fn in_foreign_key(&self, c: &Column) -> bool {
+        let mut pairs = self.live.relationships.iter().flat_map(|r| &r.columns);
+        pairs.any(|p| p.parent == c.id || p.child == c.id)
     }
 
     /// Whether `c` is part of a key or foreign key of live table `l`.
@@ -989,9 +1159,12 @@ impl<'a> Differ<'a> {
                 },
             }
         }
-        for lc in &l.columns {
+        // Calculated columns first: they may read another one that goes.
+        let (calculated, plain): (Vec<&Column>, Vec<&Column>) =
+            l.columns.iter().partition(|c| c.expression.is_some());
+        for lc in calculated.into_iter().chain(plain) {
             if e.column_by_name(&lc.name).is_none() {
-                match self.cannot_drop(l, lc) {
+                match self.cannot_drop(e, l, lc) {
                     Some(why) => self.manual.push(format!("{}.{} {why}", e.name, lc.name)),
                     None => self.alters.push(MigrationStep {
                         sql: format!("ALTER TABLE {t} DROP COLUMN {};", quote(d, &lc.name)),
@@ -1004,7 +1177,9 @@ impl<'a> Differ<'a> {
                 }
             }
         }
-        if !e.description.is_empty() && e.description != l.description {
+        if !e.description.is_empty()
+            && kept_comment(d, &e.description, MAX_TABLE_COMMENT) != l.description
+        {
             let comment = match d {
                 Dialect::Mysql => Some(format!(
                     "ALTER TABLE {t} COMMENT = {};",
@@ -1096,7 +1271,7 @@ impl<'a> Differ<'a> {
     }
 
     /// Why live column `c` cannot be dropped by a step.
-    fn cannot_drop(&self, l: &Entity, c: &Column) -> Option<&'static str> {
+    fn cannot_drop(&self, e: &Entity, l: &Entity, c: &Column) -> Option<&'static str> {
         let name = c.name.to_lowercase();
         let indexed = |c: &Column| l.indexes.iter().any(|i| i.columns.contains(&c.id));
         let used = || {
@@ -1128,6 +1303,29 @@ impl<'a> Differ<'a> {
                     "cannot be dropped on DuckDB: a key, a foreign key or a check uses it or a column after it",
                 )
             }
+            Dialect::Mysql if self.held_by(c).is_some() => Some(
+                "cannot be dropped: a foreign key of a table that is not in the model refers to it",
+            ),
+            // PostgreSQL drops a check with its column, and so does MariaDB
+            // the one that is part of the column.
+            Dialect::Mysql
+                if l.checks.iter().any(|k| {
+                    !k.name.eq_ignore_ascii_case(&c.name) && mentions(&k.expression, &name)
+                }) =>
+            {
+                Some("cannot be dropped while a check uses it")
+            }
+            Dialect::Postgres | Dialect::Mysql
+                if l.columns.iter().any(|other| {
+                    e.column_by_name(&other.name).is_some()
+                        && other
+                            .expression
+                            .as_deref()
+                            .is_some_and(|x| mentions(x, &name))
+                }) =>
+            {
+                Some("cannot be dropped while a calculated column reads it")
+            }
             Dialect::Sqlite | Dialect::Duckdb | Dialect::Postgres | Dialect::Mysql => None,
         }
     }
@@ -1141,6 +1339,8 @@ impl<'a> Differ<'a> {
         let col = quote(d, &c.name);
         let what = |s: &str| format!("{s} of {}.{}", e.name, c.name);
         let sql_type = types::render_column(c, d).sql;
+        let default = c.default_value.as_deref();
+        let default = default.map(|v| translated_default(c, v, d));
         let loses = change.kind && types::narrows(&types::render_column(l, d).sql, &sql_type, d);
         let same_family =
             types::family(&sql_type) == types::family(&types::render_column(l, d).sql);
@@ -1151,6 +1351,7 @@ impl<'a> Differ<'a> {
                 name: l.name.clone(),
                 data_type: sql_type,
                 native: Some(d),
+                default_value: default,
                 collation: match crate::ddl::collation(c, d) {
                     Some(name) => Some(name.to_string()),
                     None => l.collation.clone().filter(|_| text),
@@ -1185,8 +1386,7 @@ impl<'a> Differ<'a> {
             let alter = format!("ALTER COLUMN {col} TYPE {sql_type}{collate}");
             let sql = match d {
                 Dialect::Postgres if default_first => {
-                    let set = c
-                        .default_value
+                    let set = default
                         .as_deref()
                         .map(|v| format!(", ALTER COLUMN {col} SET DEFAULT {v}"));
                     format!(
@@ -1213,7 +1413,7 @@ impl<'a> Differ<'a> {
             });
         }
         if change.default && !default_first {
-            let sql = match &c.default_value {
+            let sql = match &default {
                 Some(v) => format!("ALTER TABLE {t} ALTER COLUMN {col} SET DEFAULT {v};"),
                 None => format!("ALTER TABLE {t} ALTER COLUMN {col} DROP DEFAULT;"),
             };
@@ -1393,6 +1593,8 @@ impl<'a> Differ<'a> {
             };
             if self.unread.contains_key(r.parent.as_str()) {
                 self.not_read_parent(&clause, &child.name);
+            } else if self.alterable_keys() && self.lacks_key(r) {
+                self.not_a_key(&clause, r);
             } else if !self.alterable_keys() {
                 self.manual.push(format!(
                     "foreign key {clause} on {}: {} cannot add foreign keys to an existing table",
@@ -2213,5 +2415,94 @@ mod tests {
         let s = sqls(&plan);
         assert!(s[0].contains("DROP CONSTRAINT"), "{s:?}");
         assert_eq!(s.iter().filter(|s| s.starts_with("DROP TABLE")).count(), 2);
+    }
+
+    /// A model whose dialect was changed keeps the defaults of the old one.
+    #[test]
+    fn defaults_of_another_dialect_are_compared_and_written_translated() {
+        let flag = |default: &str, native: Dialect, ty: &str| Column {
+            native: Some(native),
+            default_value: Some(default.into()),
+            ..Column::new("n", "flag", ty)
+        };
+        for (live_default, steps) in [("true", 0), ("false", 1)] {
+            let plan = edited(Dialect::Postgres, |m, live| {
+                let live_flag = flag(live_default, Dialect::Postgres, "boolean");
+                live.entities[0].columns.push(live_flag);
+                let mine = flag("1", Dialect::Mysql, "tinyint(1)");
+                m.entities[0].columns.push(mine);
+            });
+            assert_eq!(plan.steps.len(), steps, "{plan:?}");
+            for sql in sqls(&plan) {
+                assert!(sql.ends_with("SET DEFAULT TRUE;"), "{sql}");
+            }
+        }
+        let plan = edited(Dialect::Mysql, |m, live| {
+            let live_flag = flag("'b'", Dialect::Mysql, "varchar(5)");
+            live.entities[0].columns.push(live_flag);
+            let ty = "character varying(9)";
+            let mine = flag("'a'::character varying", Dialect::Postgres, ty);
+            m.entities[0].columns.push(mine);
+        });
+        assert_eq!(
+            sqls(&plan),
+            ["ALTER TABLE `customers` MODIFY COLUMN `flag` VARCHAR(9) DEFAULT 'a';"]
+        );
+    }
+
+    /// `NaN` is no number to compare, and equals itself.
+    #[test]
+    fn equal_defaults_never_differ() {
+        for text in ["'nan'", "'NaN'::double precision", "'inf'", "'x'"] {
+            let plan = edited(Dialect::Postgres, |m, live| {
+                for m in [m, live] {
+                    m.entities[0].columns[1].default_value = Some(text.into());
+                }
+            });
+            assert!(plan.is_empty(), "{text}: {plan:?}");
+        }
+    }
+
+    /// MySQL has the beginning of a long description; that is all it can.
+    #[test]
+    fn descriptions_that_were_cut_are_not_changes() {
+        let plan = edited(Dialect::Mysql, |m, live| {
+            m.entities[0].description = "t".repeat(2_100);
+            live.entities[0].description = "t".repeat(2_048);
+            m.entities[0].columns[1].description = "ä".repeat(1_100);
+            live.entities[0].columns[1].description = "ä".repeat(1_024);
+        });
+        assert!(plan.steps.is_empty(), "{plan:?}");
+    }
+
+    /// Unique keys are added by hand, so a foreign key to one that is not
+    /// there would fail after the steps before it ran.
+    #[test]
+    fn foreign_keys_wait_for_the_key_they_refer_to() {
+        let plan = edited(Dialect::Postgres, |m, _| {
+            m.entities[0].columns[1].unique = true;
+            m.entities[1]
+                .columns
+                .push(Column::new("cn", "customer_name", "varchar(80)"));
+            let to_name = |id: &str, child: &str, column: &str| Relationship {
+                columns: vec![ColumnPair {
+                    parent: "c2".into(),
+                    child: column.into(),
+                }],
+                ..Relationship::new(id, "e1", child)
+            };
+            let mut new = Entity::new("e3", "notes");
+            new.columns
+                .push(Column::new("n1", "customer_name", "varchar(80)"));
+            m.entities.push(new);
+            m.relationships.push(to_name("r2", "e2", "cn"));
+            m.relationships.push(to_name("r3", "e3", "n1"));
+        });
+        assert!(
+            sqls(&plan).iter().all(|s| !s.contains("FOREIGN KEY")),
+            "{plan:?}"
+        );
+        let waiting = plan.manual.iter().filter(|m| m.contains("is not a key of"));
+        assert_eq!(waiting.count(), 2, "{plan:?}");
     }
 }

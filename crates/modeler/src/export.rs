@@ -213,7 +213,9 @@ impl Writer {
                     settings.push("not null".into());
                 }
                 if let Some(d) = &c.default_value {
-                    settings.push(format!("default: `{}`", d.replace('`', "\"")));
+                    // It has no way to write these, and ends with the line.
+                    let d = d.replace('`', "\"").replace(char::is_control, " ");
+                    settings.push(format!("default: `{d}`"));
                 }
                 let mut note = c.description.clone();
                 if let Some(x) = &c.expression {
@@ -626,6 +628,11 @@ Ref: "crm"."customers"."id" < "my orders"."customer_id" [delete: set null]
         let out = export_text(&m, ExportFormat::Dbml, None).expect("export");
         assert!(out.text.contains("Table \"crm\".\"a'b\""), "{}", out.text);
         assert!(!out.warnings.is_empty());
+        // An expression ends with its line there.
+        let mut m = sample();
+        m.entities[1].columns[2].default_value = Some("(1\n+ 2)".into());
+        let out = text(&m, ExportFormat::Dbml);
+        assert!(out.contains("[default: `(1 + 2)`]"), "{out}");
     }
 
     #[test]

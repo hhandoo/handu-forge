@@ -166,4 +166,20 @@ mod tests {
         let issues = crate::generate_ddl(&out.model).expect_err("refused");
         assert_eq!(issues[0].code, "type_not_available");
     }
+
+    /// PostgreSQL's `numeric(2,5)` holds up to 0.00099; MySQL and DuckDB
+    /// want at least as many digits in all as after the point.
+    #[test]
+    fn decimals_with_more_places_than_digits_are_widened() {
+        for (target, sql) in [
+            (Dialect::Mysql, "DECIMAL(5,5)"),
+            (Dialect::Duckdb, "DECIMAL(5,5)"),
+        ] {
+            let c = Column {
+                native: Some(Dialect::Postgres),
+                ..Column::new("a", "a", "numeric(2,5)")
+            };
+            assert_eq!(types::render_column(&c, target).sql, sql);
+        }
+    }
 }

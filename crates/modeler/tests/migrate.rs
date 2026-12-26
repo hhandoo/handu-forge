@@ -541,3 +541,261 @@ fn suggestions_are_checked_against_the_data() {
         }
     }
 }
+
+/// A table `name` with a key `id` and more columns.
+fn table_with(t: &Target, id: &str, name: &str, columns: Vec<Column>) -> Entity {
+    let key = Column {
+        primary_key: true,
+        nullable: false,
+        ..Column::new(format!("{id}k"), "id", "integer")
+    };
+    Entity {
+        schema: t.schema.clone(),
+        columns: std::iter::once(key).chain(columns).collect(),
+        ..Entity::new(id, name)
+    }
+}
+
+/// MySQL takes a default for a text, and the current date, only as an
+/// expression in parentheses; and a key column is never `NULL`.
+#[test]
+fn defaults_of_every_kind_of_type_are_accepted() {
+    let targets = [
+        Some(common::sqlite()),
+        Some(common::duckdb()),
+        common::postgres(),
+        common::mysql(),
+    ];
+    for mut t in targets.into_iter().flatten() {
+        let name = unique("defaults");
+        let mut columns = Vec::new();
+        for (id, ty, default) in [
+            ("tx", "text", "'It''s'"),
+            ("js", "json", "'[]'"),
+            ("da", "date", "CURRENT_DATE"),
+            ("ts", "timestamp", "CURRENT_TIMESTAMP"),
+        ] {
+            // The DuckDB built into the app has no ICU, which knows the date.
+            if id == "da" && t.dialect() == Dialect::Duckdb {
+                continue;
+            }
+            columns.push(Column {
+                default_value: Some(default.into()),
+                ..Column::new(id, id, ty)
+            });
+        }
+        columns.push(Column {
+            primary_key: true,
+            ..Column::new("at", "at", "timestamptz")
+        });
+        let mut m = DataModel::new("m", "Defaults", t.dialect());
+        m.entities.push(table_with(&t, "e", &name, columns));
+        let table = t.q(&name);
+        t.run(&format!("DROP TABLE IF EXISTS {table}"));
+        t.run(&generate_ddl(&m).expect("ddl"));
+        let plan = t.plan(&m);
+        assert!(plan.steps.is_empty(), "{}", plan.script());
+        t.run(&format!("DROP TABLE {table}"));
+    }
+}
+
+/// A foreign key of a table to its own unique index: the index comes after
+/// the table, so the key comes after both.
+#[test]
+fn a_table_refers_to_its_own_unique_index() {
+    let targets = [Some(common::sqlite()), common::postgres(), common::mysql()];
+    for mut t in targets.into_iter().flatten() {
+        let name = unique("own_index");
+        let columns = ["a", "b", "pa", "pb"].map(|c| Column::new(c, c, "integer"));
+        let mut m = DataModel::new("m", "Own", t.dialect());
+        let mut e = table_with(&t, "e", &name, columns.to_vec());
+        e.indexes.push(ModelIndex {
+            name: format!("{name}_ux"),
+            columns: vec!["a".into(), "b".into()],
+            unique: true,
+        });
+        m.entities.push(e);
+        let pair = |parent: &str, child: &str| ColumnPair {
+            parent: parent.into(),
+            child: child.into(),
+        };
+        m.relationships.push(Relationship {
+            columns: vec![pair("a", "pa"), pair("b", "pb")],
+            ..Relationship::new("r", "e", "e")
+        });
+        let table = t.q(&name);
+        t.run(&format!("DROP TABLE IF EXISTS {table}"));
+        t.run(&generate_ddl(&m).expect("ddl"));
+        t.run(&format!("DROP TABLE {table}"));
+        // The same as a migration.
+        t.apply(&m);
+        t.run(&format!("DROP TABLE {table}"));
+    }
+}
+
+/// MySQL refuses to change the type or collation of a column that a foreign
+/// key uses, also when the key is of a table the model does not have. A plan
+/// with such a step would stop halfway.
+#[test]
+fn mysql_leaves_columns_that_foreign_keys_hold() {
+    let Some(mut t) = common::mysql() else {
+        return;
+    };
+    let (parent, child, other) = (unique("hp"), unique("hc"), unique("ho"));
+    t.run(&format!("DROP TABLE IF EXISTS {other}, {child}, {parent}"));
+    let code = "VARCHAR(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin";
+    t.run(&format!(
+        "CREATE TABLE {parent} (id INT PRIMARY KEY, code {code} NOT NULL UNIQUE)"
+    ));
+    t.run(&format!(
+        "CREATE TABLE {child} (id INT PRIMARY KEY, code {code}, \
+         CONSTRAINT {child}_fk FOREIGN KEY (code) REFERENCES {parent} (code))"
+    ));
+    t.run(&format!(
+        "CREATE TABLE {other} (id INT PRIMARY KEY, p INT, \
+         CONSTRAINT {other}_fk FOREIGN KEY (p) REFERENCES {parent} (id))"
+    ));
+    let mut model = t.import(&[&parent, &child]).model;
+    column(&mut model, &parent, "code").collation = Some("utf8mb4_general_ci".into());
+    column(&mut model, &child, "code").collation = Some("utf8mb4_general_ci".into());
+    column(&mut model, &parent, "id").data_type = "bigint".into();
+    let plan = t.plan(&model);
+    for step in &plan.steps {
+        t.run(&step.sql);
+    }
+    assert!(plan.steps.is_empty(), "{plan:?}");
+    let says = |text: &str| plan.manual.iter().any(|m| m.contains(text));
+    assert!(says(&format!("{parent}.code: collation")), "{plan:?}");
+    assert!(says(&format!("{child}.code: collation")), "{plan:?}");
+    assert!(says(&other), "{plan:?}");
+    t.run(&format!("DROP TABLE {other}, {child}, {parent}"));
+}
+
+/// A column that a calculated one reads can be neither dropped nor, on
+/// PostgreSQL, get another type.
+#[test]
+fn columns_of_calculated_columns_stay() {
+    for t in [common::postgres(), common::mysql()] {
+        let Some(mut t) = t else { continue };
+        let name = unique("calc");
+        t.run(&format!("DROP TABLE IF EXISTS {name}"));
+        t.run(&format!(
+            "CREATE TABLE {name} (id INTEGER PRIMARY KEY, a INTEGER, b INTEGER, \
+             ga INTEGER GENERATED ALWAYS AS (a * 2) STORED, gb INTEGER GENERATED ALWAYS AS (b * 2) STORED, \
+             x INTEGER, gx INTEGER GENERATED ALWAYS AS (x * 2) STORED, k INTEGER, \
+             CONSTRAINT {name}_k CHECK (k > 0))"
+        ));
+        let mut model = t.import(&[&name]).model;
+        // `x` can go: what reads it goes, too.
+        let e = entity_mut(&mut model, &name);
+        e.columns
+            .retain(|c| !["a", "x", "gx", "k"].contains(&c.name.as_str()));
+        e.checks.clear();
+        // The model's own `ga` must not read a column it lacks.
+        column(&mut model, &name, "ga").expression = Some("b * 2".into());
+        column(&mut model, &name, "b").data_type = "bigint".into();
+        let plan = t.plan(&model);
+        for step in &plan.steps {
+            t.run(&step.sql);
+        }
+        let says = |text: &str| plan.manual.iter().any(|m| m.contains(text));
+        assert!(says(&format!("{name}.a ")), "{plan:?}");
+        if t.dialect() == Dialect::Postgres {
+            assert!(says(&format!("{name}.b: type")), "{plan:?}");
+        } else {
+            assert!(says(&format!("{name}.k cannot be dropped")), "{plan:?}");
+        }
+        let left = t.import(&[&name]).model;
+        assert!(left.entities[0].column_by_name("x").is_none());
+        t.run(&format!("DROP TABLE {name}"));
+    }
+}
+
+/// PostgreSQL tells `Sales` and `sales` apart; DuckDB does not.
+#[test]
+fn schemas_are_found_as_their_database_spells_them() {
+    if let Some(mut t) = common::postgres() {
+        let schema = unique("low");
+        t.run(&format!(
+            "DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}; \
+             CREATE TABLE {schema}.t (id INTEGER PRIMARY KEY)"
+        ));
+        let mut m = DataModel::new("m", "Case", Dialect::Postgres);
+        let mut e = table_with(&t, "e", "t", Vec::new());
+        e.schema = Some(schema.to_uppercase());
+        m.entities.push(e);
+        let plan = t.plan(&m);
+        assert!(plan.steps.is_empty(), "{plan:?}");
+        assert!(plan.manual[0].contains("does not exist"), "{plan:?}");
+        t.run(&format!("DROP SCHEMA {schema} CASCADE"));
+    }
+    let mut t = common::duckdb();
+    t.run("CREATE TABLE t (id INTEGER PRIMARY KEY)");
+    let mut m = DataModel::new("m", "Case", Dialect::Duckdb);
+    let mut e = table_with(&t, "e", "t", Vec::new());
+    e.schema = Some("MAIN".into());
+    m.entities.push(e);
+    let plan = t.plan(&m);
+    assert!(plan.is_empty(), "{plan:?}");
+}
+
+/// DuckDB takes no foreign key to a unique index, so the model is refused
+/// before a statement fails.
+#[test]
+fn duckdb_needs_a_key_and_not_an_index_behind_a_foreign_key() {
+    let mut t = common::duckdb();
+    t.run("CREATE TABLE p (a INTEGER, b INTEGER); CREATE UNIQUE INDEX ux ON p (a, b)");
+    let refers = "CREATE TABLE c (a INTEGER, b INTEGER, FOREIGN KEY (a, b) REFERENCES p (a, b))";
+    let database = t.database.clone();
+    assert!(t.conn.execute_script(Some(&database), refers, 0).is_err());
+
+    let mut m = t.import(&["p"]).model;
+    let columns = ["a", "b"].map(|c| Column::new(format!("c{c}"), c, "integer"));
+    let child = table_with(&t, "c", "c", columns.to_vec());
+    m.entities.push(child);
+    let p = m.entities[0].clone();
+    m.relationships.push(Relationship {
+        columns: p
+            .columns
+            .iter()
+            .map(|c| ColumnPair {
+                parent: c.id.clone(),
+                child: format!("c{}", c.name),
+            })
+            .collect(),
+        ..Relationship::new("r", &p.id, "c")
+    });
+    let issues = generate_ddl(&m).expect_err("refused");
+    assert_eq!(issues[0].code, "parent_not_key");
+    m.dialect = Dialect::Sqlite;
+    assert!(generate_ddl(&m).is_ok());
+}
+
+/// A default or an expression that the import leaves out (here for its `#`)
+/// is still in the database, and `MODIFY` would remove it.
+#[test]
+fn mysql_keeps_what_the_import_left_out() {
+    let Some(mut t) = common::mysql() else {
+        return;
+    };
+    let name = unique("left_out");
+    t.run(&format!("DROP TABLE IF EXISTS {name}"));
+    t.run(&format!(
+        "CREATE TABLE {name} (id INT PRIMARY KEY, color VARCHAR(7) DEFAULT '#ffffff', \
+         tag VARCHAR(20) GENERATED ALWAYS AS (concat(color, '#')) STORED)"
+    ));
+    let mut model = t.import(&[&name]).model;
+    assert!(column(&mut model, &name, "color").default_value.is_none());
+    column(&mut model, &name, "color").data_type = "varchar(9)".into();
+    column(&mut model, &name, "tag").data_type = "varchar(30)".into();
+    let plan = t.plan(&model);
+    for step in &plan.steps {
+        t.run(&step.sql);
+    }
+    t.run(&format!("INSERT INTO {name} (id) VALUES (1)"));
+    let tag = t.value(&format!("SELECT tag FROM {name}"));
+    assert_eq!(tag.as_deref(), Some("#ffffff#"), "{plan:?}");
+    let says = |text: &str| plan.manual.iter().any(|m| m.contains(text));
+    assert!(says("color: type") && says("tag: type"), "{plan:?}");
+    t.run(&format!("DROP TABLE {name}"));
+}

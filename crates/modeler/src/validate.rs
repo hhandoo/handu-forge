@@ -427,7 +427,21 @@ pub fn validate(model: &DataModel) -> Vec<Issue> {
         if parent_cols.len() == r.columns.len() {
             let mut used: Vec<&str> = parent_cols.iter().map(|c| c.id.as_str()).collect();
             used.sort_unstable();
-            if !parent.key_sets().contains(&used) {
+            let index = physical
+                && model.dialect == Dialect::Duckdb
+                && !Entity {
+                    indexes: Vec::new(),
+                    ..parent.clone()
+                }
+                .key_sets()
+                .contains(&used);
+            if parent.key_sets().contains(&used) && index {
+                out.push(at(
+                    "parent_not_key",
+                    Error,
+                    format!("{label}: DuckDB needs a primary key or a unique key of {}, not a unique index", parent.name),
+                ));
+            } else if !parent.key_sets().contains(&used) {
                 out.push(at(
                     "parent_not_key",
                     Error,

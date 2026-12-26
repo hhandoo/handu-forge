@@ -1055,6 +1055,11 @@ fn spell(kind: &Kind, from: Dialect, to: Dialect) -> Option<(String, Option<Stri
         Kind::Decimal(limits) => {
             // A negative scale rounds before the point.
             let limits = limits.map(|(p, s)| if s < 0 { (p - s, 0) } else { (p, s) });
+            // PostgreSQL's `numeric(2,5)` is 0.00099 at most.
+            let limits = limits.map(|(p, s)| match to {
+                Mysql | Duckdb => (p.max(s), s),
+                Sqlite | Postgres => (p, s),
+            });
             let name = match to {
                 Sqlite | Postgres => "NUMERIC",
                 Mysql | Duckdb => "DECIMAL",
