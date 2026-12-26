@@ -2728,3 +2728,45 @@ Each part had its own tests, a review by a second person or session, and new tes
 - Import of a model from a database server through the app; the engine's import was tested on servers.
 - The ignored tests that need a local HTTPS Git server, a sign-in server or a bundle with Spark.
 - TiDB, CockroachDB and other databases that are not in the list of tested ones.
+
+## Release checks of 0.3.0 (2026-12-27)
+
+On `dev`, not pushed; no GitHub workflow has run on it. The same Linux computer as rounds A and B. The code of `c1f7a97`; the commit after it changes only this report. `HDS_TEST_PYTHON` was the Python of the installed 0.2.1, and Cargo ran with `-j 4` under a limit of 16 GB.
+
+| Check | Result |
+| --- | --- |
+| Version, former names, icons, `cargo fmt`, `cargo clippy` | pass |
+| `scripts/ci/test-deb-upgrade.sh` (new, also in CI) | pass |
+| `cargo test --workspace --locked --no-fail-fast` | pass: 923 passed, 0 failed, 28 ignored. `no_scattered_driver_matches` passes (HDS-243) |
+| PostgreSQL 16 with TLS and MySQL 8.4 in containers on 127.0.0.1 | pass: connectors 81 (ignored tests included), modeler 26, governance 23, service 9 |
+| MariaDB 11.4, tests with `mysql` in the name | pass: 20 |
+| `cargo +1.89 check --workspace --locked` | pass |
+| Licences; `cargo audit --no-fetch`, with the advisory list already on this computer | pass |
+| Dart format, `flutter analyze` and `flutter test`: design_system, data_grid, code_editor, sql_editor, app | pass: 95, 12, 87, 55 and 902, goldens included; no analyzer issues |
+| The five integration tests with the real engine, in a virtual display with private folders and without the session's bus | pass: 17 |
+| Release build, background runtime, smoke test (no bundled Python) | pass |
+| `scripts/package/linux.sh 0.3.0` without Python, Spark and AppImage | `.deb` made (62 MB); unpacked, its bundle passes the smoke test and its desktop entry is valid. Not installed |
+| `scripts/dev/cross-check.sh` (compile and lint only, Windows and macOS) | pass |
+
+### Tests seen failing before their fix
+
+| Defect | What the test showed |
+| --- | --- |
+| HDS-245, HDS-246 | All 7 tests of `files_change_test` failed on the old code: the open recipe wrote "Orders" over the text a stash had brought, and the backup lacked the last edit |
+| HDS-247 | Both new tests of `package_changes` failed: planning ran the build program in a folder that a wheel named, and followed a link in a page beside the wheels |
+| HDS-249 | With the new step switched off, the replaced program still ran after the upgrade |
+
+### Failures on the way
+
+| Run | Result |
+| --- | --- |
+| `pip_runs_in_an_empty_private_folder` | failed once: its stand-in for Python did not know the new step that reads the wheels. The stand-in answers it now; what the test checks is unchanged |
+| "project change is called off when the edits do not come to an end" (`app_test`) | failed once, because the notice had been reworded. The old words are back |
+| `scripts/ci/check-identity.sh` | failed once on a former name in the new `postinst`; the name was not needed |
+
+### Not run
+
+- Windows and macOS, and GitHub's workflows with their new time limits (HDS-250).
+- The window harness and the pictures were not repeated; those of round B stand.
+- Git operations with an open recipe, pipeline or model through the real engine: the new tests use the fake engine.
+- Installing or upgrading the real `.deb`, with systemd; an AppImage; packages with the bundled Python, Java and Spark.
