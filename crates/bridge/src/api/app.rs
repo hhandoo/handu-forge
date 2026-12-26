@@ -1,11 +1,10 @@
 //! Application lifecycle, identity and settings.
 
+use super::storage;
 use crate::startup;
 use crate::state::{self, PREF_LAYOUT, PREF_NETWORK, PREF_OPEN_TABS, PREF_THEME};
 use anyhow::Result;
 use flutter_rust_bridge::frb;
-use hds_core::AppPaths;
-use parking_lot::Mutex;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -337,17 +336,6 @@ fn bundled_runtimes(dir: Option<&Path>, group: &str) -> Vec<ComponentVersion> {
     out
 }
 
-/// The folders to use. One caller at a time: on macOS the first call copies
-/// the data of the sandboxed alphas, and two copies would undo each other.
-fn paths_for(data_dir_override: Option<String>) -> Result<AppPaths> {
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let _guard = ONE_AT_A_TIME.lock();
-    Ok(match data_dir_override {
-        Some(dir) if !dir.trim().is_empty() => AppPaths::rooted_at(dir),
-        _ => AppPaths::resolve()?,
-    })
-}
-
 /// How far [`init_engine`] is. Trivially cheap: the splash polls it.
 #[frb(sync)]
 pub fn startup_progress() -> StartupProgressDto {
@@ -362,7 +350,7 @@ pub fn startup_progress() -> StartupProgressDto {
 pub fn startup_paths(data_dir_override: Option<String>) -> Result<StartupPathsDto> {
     let paths = match state::get() {
         Ok(s) => s.paths.clone(),
-        Err(_) => paths_for(data_dir_override)?,
+        Err(_) => storage::folders_for(data_dir_override)?.paths,
     };
     Ok(StartupPathsDto {
         data_dir: paths.data_dir.display().to_string(),
@@ -412,7 +400,8 @@ fn startup_line(stages: &[StartupStageDto]) -> Result<String> {
 /// Initialise the engine. `data_dir_override` supports portable mode and the
 /// sandboxed data directories of mobile platforms.
 pub fn init_engine(data_dir_override: Option<String>) -> Result<EngineStatus> {
-    let s = state::init(|| paths_for(data_dir_override))?;
+    let s = state::init(|| storage::folders_to_open(data_dir_override))?;
+    storage::finish_move();
     let m = &s.app_migration;
     Ok(EngineStatus {
         info: app_info(),

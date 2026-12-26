@@ -2,12 +2,19 @@
 //! `hds_modeler::DataModel` format): the app edits them, the engine checks,
 //! stores and turns them into SQL.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
-use hds_modeler::{DataModel, Dialect};
+use anyhow::{anyhow, bail, Context, Result};
+use hds_connectors::ConnectorError;
+use hds_modeler::{
+    Cardinality, Confidence, DataModel, Dialect, ExportError, ExportFormat, ImportOptions,
+    ImportReport, Suggestion, TableRef,
+};
 
 use crate::api::connections::with_conn;
+use crate::frb_generated::StreamSink;
+use crate::ops::Ops;
 use crate::state;
 
 pub struct ModelSummaryDto {
@@ -42,22 +49,115 @@ pub struct DdlResultDto {
     pub issues: Vec<ModelIssueDto>,
 }
 
+/// A dialect models can be made for, and what it knows.
+pub struct ModelDialectDto {
+    pub token: String,
+    pub label: String,
+    /// Tables have a schema.
+    pub schemas: bool,
+    /// `alterable`, or `create_only`: only a new table can get them.
+    pub foreign_keys: String,
+    /// Tokens such as `no_action`, `cascade` and `set_null`.
+    pub on_delete: Vec<String>,
+    pub on_update: Vec<String>,
+    /// Types to offer beside the portable ones.
+    pub native_types: Vec<String>,
+    /// Its DDL was run on a real database by the tests.
+    pub ddl_tested: bool,
+}
+
+/// Column ids.
+pub struct ColumnPairDto {
+    pub parent: String,
+    pub child: String,
+}
+
 pub struct RelationshipSuggestionDto {
     pub parent_id: String,
     pub child_id: String,
-    pub parent_column_id: String,
-    pub child_column_id: String,
+    pub columns: Vec<ColumnPairDto>,
     /// `one_to_one` or `one_to_many`.
     pub cardinality: String,
+    /// A row of the child can have no parent.
+    pub child_optional: bool,
+    /// `high`, `medium` or `low`.
+    pub confidence: String,
+    /// Why, in sentences.
+    pub evidence: Vec<String>,
+}
+
+pub struct DataCheckDto {
+    /// Rows with a value that were looked at.
+    pub sampled: i64,
+    /// Those whose value is in the parent.
+    pub matched: i64,
+    /// Different values among them.
+    pub distinct: i64,
+    /// Of the suggestion after the check. A sample proves no relationship,
+    /// so it is never higher than before.
+    pub confidence: String,
+}
+
+pub struct TableRefDto {
+    /// None for engines without schemas.
+    pub schema: Option<String>,
+    pub name: String,
+}
+
+pub struct SkippedTableDto {
+    pub table: String,
     pub reason: String,
 }
 
-pub struct ReverseResultDto {
+pub struct ModelImportResultDto {
     pub model_json: String,
-    /// Tables left out because the import limit was reached.
-    pub truncated: u32,
+    /// Tables that could not be read.
+    pub skipped: Vec<SkippedTableDto>,
     /// Foreign keys whose referenced table was not part of the import.
     pub unresolved_foreign_keys: Vec<String>,
+    /// What the database has and the model could not take over.
+    pub warnings: Vec<String>,
+    /// Into an existing model: tables that are new, and that changed.
+    pub added: Vec<String>,
+    pub changed: Vec<String>,
+    /// Tables of the model that were not imported. They are kept.
+    pub missing: Vec<String>,
+    /// Columns (`table.column`) that only the model has: they go when the
+    /// result is applied, so the person has to see them before.
+    pub removed_columns: Vec<String>,
+}
+
+/// The last event has `result` or `cancelled`.
+pub struct ModelImportEventDto {
+    /// Tables read so far, of `total`.
+    pub done: u32,
+    pub total: u32,
+    pub result: Option<ModelImportResultDto>,
+    pub cancelled: bool,
+}
+
+pub struct TypeChangeDto {
+    pub entity_id: String,
+    pub column_id: String,
+    pub from: String,
+    pub to: String,
+    /// What the new type cannot hold; none when nothing is lost.
+    pub loss: Option<String>,
+}
+
+pub struct ConvertResultDto {
+    pub model_json: String,
+    pub changes: Vec<TypeChangeDto>,
+    /// What was left out, or has to be looked at.
+    pub notes: Vec<String>,
+}
+
+pub struct ModelExportDto {
+    /// None when `issues` keep it from being written.
+    pub text: Option<String>,
+    /// What the format cannot say.
+    pub warnings: Vec<String>,
+    pub issues: Vec<ModelIssueDto>,
 }
 
 pub struct MigrationStepDto {
@@ -77,6 +177,9 @@ pub struct MigrationPlanDto {
     pub script: String,
     /// Validation errors of the model that block the comparison.
     pub issues: Vec<ModelIssueDto>,
+    /// Statements like these were never run on a real database of this
+    /// kind.
+    pub untested: bool,
 }
 
 fn parse(json: &str) -> Result<DataModel> {
@@ -136,7 +239,7 @@ pub fn list_models() -> Result<Vec<ModelSummaryDto>> {
 
 /// A new, empty physical model saved in the project.
 pub fn create_model(name: String, dialect: String) -> Result<String> {
-    let dialect = Dialect::from_token(&dialect).context("unknown SQL dialect")?;
+    let dialect = dialect_of(&dialect)?;
     let name = name.trim();
     anyhow::ensure!(!name.is_empty(), "the model needs a name");
     let model = DataModel::new(new_model_id(), name, dialect);
@@ -228,32 +331,193 @@ pub fn generate_model_ddl(model_json: String) -> Result<DdlResultDto> {
     })
 }
 
+fn confidence_token(c: Confidence) -> String {
+    match c {
+        Confidence::High => "high",
+        Confidence::Medium => "medium",
+        Confidence::Low => "low",
+    }
+    .into()
+}
+
 pub fn suggest_model_relationships(model_json: String) -> Result<Vec<RelationshipSuggestionDto>> {
     Ok(hds_modeler::suggest_relationships(&parse(&model_json)?)
         .into_iter()
-        .filter_map(|s| {
-            // The app shows suggestions of one column so far.
-            let [pair] = s.columns.as_slice() else {
-                return None;
-            };
-            Some(RelationshipSuggestionDto {
-                parent_column_id: pair.parent.clone(),
-                child_column_id: pair.child.clone(),
-                reason: s
-                    .evidence
-                    .iter()
-                    .map(|e| e.sentence())
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                parent_id: s.parent,
-                child_id: s.child,
-                cardinality: match s.cardinality {
-                    hds_modeler::Cardinality::OneToOne => "one_to_one".into(),
-                    _ => "one_to_many".into(),
-                },
-            })
+        .map(|s| RelationshipSuggestionDto {
+            parent_id: s.parent,
+            child_id: s.child,
+            columns: s
+                .columns
+                .into_iter()
+                .map(|p| ColumnPairDto {
+                    parent: p.parent,
+                    child: p.child,
+                })
+                .collect(),
+            cardinality: match s.cardinality {
+                Cardinality::OneToOne => "one_to_one".into(),
+                _ => "one_to_many".into(),
+            },
+            child_optional: s.child_optional,
+            confidence: confidence_token(s.confidence),
+            evidence: s.evidence.into_iter().map(|e| e.sentence()).collect(),
         })
         .collect())
+}
+
+fn suggestion(s: RelationshipSuggestionDto) -> Result<Suggestion> {
+    Ok(Suggestion {
+        parent: s.parent_id,
+        child: s.child_id,
+        columns: s
+            .columns
+            .into_iter()
+            .map(|p| hds_modeler::ColumnPair {
+                parent: p.parent,
+                child: p.child,
+            })
+            .collect(),
+        cardinality: match s.cardinality.as_str() {
+            "one_to_one" => Cardinality::OneToOne,
+            "one_to_many" => Cardinality::OneToMany,
+            other => bail!("{other:?} is not the cardinality of a suggestion"),
+        },
+        child_optional: s.child_optional,
+        confidence: match s.confidence.as_str() {
+            "high" => Confidence::High,
+            "medium" => Confidence::Medium,
+            _ => Confidence::Low,
+        },
+        // Only for the person; the check does not use it.
+        evidence: Vec::new(),
+    })
+}
+
+/// How long the database may take for a check.
+const CHECK_SECS: u32 = 15;
+
+/// Look up the first `sample` values of a suggested foreign key in the
+/// parent table of an open connection. Reads only, and only when the person
+/// asks for it.
+pub fn check_model_relationship(
+    connection_id: String,
+    database: String,
+    model_json: String,
+    suggestion: RelationshipSuggestionDto,
+    sample: u32,
+) -> Result<DataCheckDto> {
+    let model = parse(&model_json)?;
+    let s = self::suggestion(suggestion)?;
+    let sample = usize::try_from(sample)?;
+    let check = with_conn(&connection_id, |c, _| {
+        hds_modeler::check_relationship_data(c, &database, &model, &s, sample, CHECK_SECS)
+    })?;
+    let signed = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+    Ok(DataCheckDto {
+        sampled: signed(check.sampled),
+        matched: signed(check.matched),
+        distinct: signed(check.distinct),
+        confidence: confidence_token(check.confidence(s.confidence)),
+    })
+}
+
+/// Ids of the tables that look like they only connect two others.
+pub fn model_bridge_candidates(model_json: String) -> Result<Vec<String>> {
+    Ok(hds_modeler::bridge_candidates(&parse(&model_json)?))
+}
+
+fn dialect_of(token: &str) -> Result<Dialect> {
+    Dialect::from_token(token)
+        .with_context(|| format!("{token:?} is not an SQL dialect this version knows"))
+}
+
+pub fn list_model_dialects() -> Vec<ModelDialectDto> {
+    let actions = |list: &[hds_modeler::RefAction]| list.iter().map(|a| a.token().into()).collect();
+    Dialect::ALL
+        .iter()
+        .map(|d| {
+            let p = d.profile();
+            ModelDialectDto {
+                token: d.token().into(),
+                label: p.label.into(),
+                schemas: p.schemas,
+                foreign_keys: p.foreign_keys.token().into(),
+                on_delete: actions(p.on_delete),
+                on_update: actions(p.on_update),
+                native_types: p.native_types.iter().map(|t| (*t).into()).collect(),
+                ddl_tested: d.ddl_tested(),
+            }
+        })
+        .collect()
+}
+
+/// The model for another dialect, with what that changes. Nothing is saved.
+pub fn convert_model_types(model_json: String, dialect: String) -> Result<ConvertResultDto> {
+    let done = hds_modeler::convert(&parse(&model_json)?, dialect_of(&dialect)?);
+    Ok(ConvertResultDto {
+        model_json: to_json(&done.model)?,
+        changes: done
+            .changes
+            .into_iter()
+            .map(|c| TypeChangeDto {
+                entity_id: c.entity,
+                column_id: c.column,
+                from: c.from,
+                to: c.to,
+                loss: c.loss,
+            })
+            .collect(),
+        notes: done.notes,
+    })
+}
+
+fn export_format(token: &str) -> Result<ExportFormat> {
+    serde_json::from_value(token.into())
+        .map_err(|_| anyhow!("{token:?} is not a format models can be written in"))
+}
+
+/// The model, or only the tables `entity_ids`, as text: `sql`, `dbml`,
+/// `mermaid`, `markdown_dictionary` or `csv_dictionary`.
+pub fn export_model_text(
+    model_json: String,
+    format: String,
+    entity_ids: Option<Vec<String>>,
+) -> Result<ModelExportDto> {
+    let only: Option<HashSet<String>> = entity_ids.map(|ids| ids.into_iter().collect());
+    let model = parse(&model_json)?;
+    Ok(
+        match hds_modeler::export_text(&model, export_format(&format)?, only.as_ref()) {
+            Ok(out) => ModelExportDto {
+                text: Some(out.text),
+                warnings: out.warnings,
+                issues: Vec::new(),
+            },
+            Err(issues) => ModelExportDto {
+                text: None,
+                warnings: Vec::new(),
+                issues: issues.into_iter().map(issue).collect(),
+            },
+        },
+    )
+}
+
+/// Like [`export_model_text`], into the new file `path`. Refuses to replace
+/// one. Returns the warnings.
+pub fn export_model_text_file(
+    model_json: String,
+    format: String,
+    entity_ids: Option<Vec<String>>,
+    path: String,
+) -> Result<Vec<String>> {
+    let only: Option<HashSet<String>> = entity_ids.map(|ids| ids.into_iter().collect());
+    let (model, format) = (parse(&model_json)?, export_format(&format)?);
+    hds_modeler::export_file(&model, format, only.as_ref(), Path::new(&path)).map_err(|e| match e {
+        ExportError::Invalid(issues) => {
+            let why: Vec<_> = issues.into_iter().map(|i| i.message).collect();
+            anyhow!("the model has errors: {}", why.join("; "))
+        }
+        e => e.into(),
+    })
 }
 
 pub fn auto_layout_model(model_json: String) -> Result<String> {
@@ -268,30 +532,200 @@ pub fn resolve_model_many_to_many(model_json: String, relationship_id: String) -
     to_json(&model)
 }
 
-/// Import tables, keys and foreign keys of an open connection into a new
-/// model (saved in the project).
+fn import_result(r: ImportReport) -> Result<ModelImportResultDto> {
+    Ok(ModelImportResultDto {
+        model_json: to_json(&r.model)?,
+        skipped: r
+            .skipped
+            .into_iter()
+            .map(|(table, reason)| SkippedTableDto {
+                table: table.to_string(),
+                reason,
+            })
+            .collect(),
+        unresolved_foreign_keys: r.unresolved_foreign_keys,
+        warnings: r.warnings,
+        added: Vec::new(),
+        changed: Vec::new(),
+        missing: Vec::new(),
+        removed_columns: Vec::new(),
+    })
+}
+
+/// `import` merged into `existing`. Says which columns that costs.
+fn merged_result(existing: &DataModel, import: ImportReport) -> Result<ModelImportResultDto> {
+    let merged = hds_modeler::merge_import(existing, &import.model)?;
+    let mut removed = Vec::new();
+    for e in &existing.entities {
+        let now: HashSet<&str> = merged
+            .model
+            .entity(&e.id)
+            .map(|m| m.columns.iter().map(|c| c.id.as_str()).collect())
+            .unwrap_or_default();
+        let gone = e.columns.iter().filter(|c| !now.contains(c.id.as_str()));
+        removed.extend(gone.map(|c| format!("{}.{}", e.qualified_name(), c.name)));
+    }
+    Ok(ModelImportResultDto {
+        added: merged.added,
+        changed: merged.changed,
+        missing: merged.missing,
+        removed_columns: removed,
+        ..import_result(ImportReport {
+            model: merged.model,
+            ..import
+        })?
+    })
+}
+
+fn name_or(name: &str, database: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() { database } else { name }.to_string()
+}
+
+/// Import every table of a schema, with keys and foreign keys, into a new
+/// model (saved in the project). The connection is busy meanwhile;
+/// [`import_model_from_connection`] leaves it usable.
 pub fn reverse_engineer_model(
     connection_id: String,
     database: String,
     schema: Option<String>,
     name: String,
-) -> Result<ReverseResultDto> {
+) -> Result<ModelImportResultDto> {
     let dir = models_dir()?;
-    let id = new_model_id();
-    let name = if name.trim().is_empty() {
-        database.clone()
-    } else {
-        name.trim().to_string()
-    };
+    let (id, name) = (new_model_id(), name_or(&name, &database));
     let result = with_conn(&connection_id, |c, _| {
         hds_modeler::reverse_engineer(c, &database, schema.as_deref(), None, &id, &name)
     })?;
     hds_modeler::save_model(&dir, &result.model)?;
-    Ok(ReverseResultDto {
-        model_json: to_json(&result.model)?,
-        truncated: u32::try_from(result.skipped.len()).unwrap_or(u32::MAX),
-        unresolved_foreign_keys: result.unresolved_foreign_keys,
-    })
+    import_result(result)
+}
+
+static IMPORTS: Ops = Ops::new();
+
+/// End an import. It ends with `cancelled` before its next batch of tables.
+pub fn cancel_model_import(job: i64) {
+    IMPORTS.cancel(job);
+}
+
+/// Import the chosen tables of an open connection. A new model is saved in
+/// the project. With `into_model_json` nothing is saved: the result is that
+/// model with the tables as they are now, which the app applies as an edit
+/// once the person has seen what it changes. `job` is a number the caller
+/// chose, for [`cancel_model_import`].
+pub fn import_model_from_connection(
+    job: i64,
+    connection_id: String,
+    database: String,
+    tables: Vec<TableRefDto>,
+    name: String,
+    into_model_json: Option<String>,
+    sink: StreamSink<ModelImportEventDto>,
+) {
+    let result = import_model_from_connection_with(
+        job,
+        connection_id,
+        database,
+        tables,
+        name,
+        into_model_json,
+        &mut |e| {
+            let _ = sink.add(e);
+        },
+    );
+    // An error returned beside a stream reaches no caller in Dart.
+    if let Err(e) = result {
+        let _ = sink.add_error(e);
+    }
+}
+
+/// `import_model_from_connection` with events passed to `emit` (used by
+/// tests).
+#[flutter_rust_bridge::frb(ignore)]
+pub fn import_model_from_connection_with(
+    job: i64,
+    connection_id: String,
+    database: String,
+    tables: Vec<TableRefDto>,
+    name: String,
+    into_model_json: Option<String>,
+    emit: &mut dyn FnMut(ModelImportEventDto),
+) -> Result<()> {
+    let (cancel, _running) = IMPORTS.begin(job)?;
+    anyhow::ensure!(!tables.is_empty(), "choose the tables to import");
+    let into = into_model_json.as_deref().map(parse).transpose()?;
+    let dir = models_dir()?;
+    let dialect = with_conn(&connection_id, |c, _| {
+        Dialect::from_driver(c.driver()).ok_or_else(|| {
+            ConnectorError::Unsupported(format!(
+                "models cannot be imported from {} yet",
+                c.driver().label()
+            ))
+        })
+    })?;
+    let opts = ImportOptions {
+        dialect,
+        tables: tables
+            .into_iter()
+            .map(|t| TableRef {
+                schema: t.schema,
+                name: t.name,
+            })
+            .collect(),
+        model_id: new_model_id(),
+        model_name: name_or(&name, &database),
+        database: database.clone(),
+    };
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let (mut done, mut total) = (0, count(opts.tables.len()));
+    // The connection is taken for one batch at a time, so that the app can
+    // use it in between. What went wrong is kept as it was said.
+    let mut failure = None;
+    let report = hds_modeler::import_tables(
+        &mut |schema, names| {
+            let read = with_conn(&connection_id, |c, _| {
+                c.describe_many(&database, schema, names)
+            });
+            read.map_err(|e| {
+                let text = e.to_string();
+                failure = Some(e);
+                ConnectorError::Disconnected(text)
+            })
+        },
+        &opts,
+        &mut |p| {
+            (done, total) = (count(p.done), count(p.total));
+            emit(ModelImportEventDto {
+                done,
+                total,
+                result: None,
+                cancelled: false,
+            });
+            !cancel.is_cancelled()
+        },
+    );
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    let result = match report {
+        Err(ConnectorError::Cancelled) => None,
+        Err(e) => return Err(e.into()),
+        // Cancelled while the last tables were read.
+        Ok(_) if cancel.is_cancelled() => None,
+        Ok(report) => Some(match &into {
+            Some(existing) => merged_result(existing, report)?,
+            None => {
+                hds_modeler::save_model(&dir, &report.model)?;
+                import_result(report)?
+            }
+        }),
+    };
+    emit(ModelImportEventDto {
+        done,
+        total,
+        cancelled: result.is_none(),
+        result,
+    });
+    Ok(())
 }
 
 /// Compare the model with the tables of an open connection and return the
@@ -311,13 +745,13 @@ pub fn diff_model_with_connection(
     let live = with_conn(&connection_id, |c, _| {
         let dialect = Dialect::from_driver(c.driver());
         let Some(dialect) = dialect else {
-            return Ok(Err(anyhow::anyhow!(
+            return Ok(Err(anyhow!(
                 "models cannot be compared with {} yet",
                 c.driver().label()
             )));
         };
         if dialect != model.dialect {
-            return Ok(Err(anyhow::anyhow!(
+            return Ok(Err(anyhow!(
                 "this model is for {} but the connection is {}; change the model's dialect first",
                 model.dialect.token(),
                 dialect.token()
@@ -345,12 +779,14 @@ fn plan_dto(
                 .collect(),
             manual: plan.manual,
             issues: Vec::new(),
+            untested: plan.untested,
         },
         Err(issues) => MigrationPlanDto {
             steps: Vec::new(),
             manual: Vec::new(),
             script: String::new(),
             issues: issues.into_iter().map(issue).collect(),
+            untested: false,
         },
     }
 }

@@ -16,8 +16,10 @@ import 'api/notebooks.dart';
 import 'api/pipelines.dart';
 import 'api/prep.dart';
 import 'api/projects.dart';
+import 'api/python.dart';
 import 'api/quality.dart';
 import 'api/scheduler.dart';
+import 'api/storage.dart';
 import 'api/updates.dart';
 import 'api/warehouse.dart';
 
@@ -65,6 +67,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RustStreamSink<DownloadProgress> dco_decode_StreamSink_download_progress_Sse(
     dynamic raw,
   );
+
+  @protected
+  RustStreamSink<ModelImportEventDto>
+  dco_decode_StreamSink_model_import_event_dto_Sse(dynamic raw);
+
+  @protected
+  RustStreamSink<PythonOpEventDto>
+  dco_decode_StreamSink_python_op_event_dto_Sse(dynamic raw);
+
+  @protected
+  RustStreamSink<RelocationProgressDto>
+  dco_decode_StreamSink_relocation_progress_dto_Sse(dynamic raw);
 
   @protected
   String dco_decode_String(dynamic raw);
@@ -122,6 +136,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
 
   @protected
+  ModelImportResultDto dco_decode_box_autoadd_model_import_result_dto(
+    dynamic raw,
+  );
+
+  @protected
   NetworkSettingsDto dco_decode_box_autoadd_network_settings_dto(dynamic raw);
 
   @protected
@@ -134,6 +153,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ProjectSummary dco_decode_box_autoadd_project_summary(dynamic raw);
 
   @protected
+  PythonNewEnvDto dco_decode_box_autoadd_python_new_env_dto(dynamic raw);
+
+  @protected
+  PythonPlanDto dco_decode_box_autoadd_python_plan_dto(dynamic raw);
+
+  @protected
+  PythonPlanRequestDto dco_decode_box_autoadd_python_plan_request_dto(
+    dynamic raw,
+  );
+
+  @protected
   QualityResultDto dco_decode_box_autoadd_quality_result_dto(dynamic raw);
 
   @protected
@@ -141,6 +171,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   QualitySampleDto dco_decode_box_autoadd_quality_sample_dto(dynamic raw);
+
+  @protected
+  RelationshipSuggestionDto dco_decode_box_autoadd_relationship_suggestion_dto(
+    dynamic raw,
+  );
+
+  @protected
+  RelocationPlanDto dco_decode_box_autoadd_relocation_plan_dto(dynamic raw);
+
+  @protected
+  RelocationReceiptDto dco_decode_box_autoadd_relocation_receipt_dto(
+    dynamic raw,
+  );
 
   @protected
   SaveConnectionRequest dco_decode_box_autoadd_save_connection_request(
@@ -227,6 +270,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ColumnInfoDto dco_decode_column_info_dto(dynamic raw);
 
   @protected
+  ColumnPairDto dco_decode_column_pair_dto(dynamic raw);
+
+  @protected
   ColumnProfileDto dco_decode_column_profile_dto(dynamic raw);
 
   @protected
@@ -267,7 +313,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ConstraintInfoDto dco_decode_constraint_info_dto(dynamic raw);
 
   @protected
+  ConvertResultDto dco_decode_convert_result_dto(dynamic raw);
+
+  @protected
   CredentialStatusDto dco_decode_credential_status_dto(dynamic raw);
+
+  @protected
+  DataCheckDto dco_decode_data_check_dto(dynamic raw);
 
   @protected
   DatasetOpened dco_decode_dataset_opened(dynamic raw);
@@ -486,6 +538,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ColumnInfoDto> dco_decode_list_column_info_dto(dynamic raw);
 
   @protected
+  List<ColumnPairDto> dco_decode_list_column_pair_dto(dynamic raw);
+
+  @protected
   List<ColumnProfileDto> dco_decode_list_column_profile_dto(dynamic raw);
 
   @protected
@@ -583,6 +638,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<MigrationStepDto> dco_decode_list_migration_step_dto(dynamic raw);
 
   @protected
+  List<ModelDialectDto> dco_decode_list_model_dialect_dto(dynamic raw);
+
+  @protected
   List<ModelIssueDto> dco_decode_list_model_issue_dto(dynamic raw);
 
   @protected
@@ -631,10 +689,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
+  List<PythonCandidateDto> dco_decode_list_python_candidate_dto(dynamic raw);
+
+  @protected
+  List<PythonDeletedEnvDto> dco_decode_list_python_deleted_env_dto(dynamic raw);
+
+  @protected
   List<PythonEnvDto> dco_decode_list_python_env_dto(dynamic raw);
 
   @protected
   List<PythonPackageDto> dco_decode_list_python_package_dto(dynamic raw);
+
+  @protected
+  List<PythonPlanItemDto> dco_decode_list_python_plan_item_dto(dynamic raw);
+
+  @protected
+  List<PythonProjectEnvDto> dco_decode_list_python_project_env_dto(dynamic raw);
+
+  @protected
+  List<PythonRuntimeCopyDto> dco_decode_list_python_runtime_copy_dto(
+    dynamic raw,
+  );
 
   @protected
   List<QualityExpectedColumnDto> dco_decode_list_quality_expected_column_dto(
@@ -673,6 +748,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ReleaseHistoryEntry> dco_decode_list_release_history_entry(dynamic raw);
 
   @protected
+  List<RelocationItemDto> dco_decode_list_relocation_item_dto(dynamic raw);
+
+  @protected
+  List<RelocationPointerDto> dco_decode_list_relocation_pointer_dto(
+    dynamic raw,
+  );
+
+  @protected
   List<RunReviewItemDto> dco_decode_list_run_review_item_dto(dynamic raw);
 
   @protected
@@ -688,6 +771,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<SessionStatusDto> dco_decode_list_session_status_dto(dynamic raw);
 
   @protected
+  List<SkippedConnectionDto> dco_decode_list_skipped_connection_dto(
+    dynamic raw,
+  );
+
+  @protected
+  List<SkippedTableDto> dco_decode_list_skipped_table_dto(dynamic raw);
+
+  @protected
   List<SortDto> dco_decode_list_sort_dto(dynamic raw);
 
   @protected
@@ -697,10 +788,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<StartupStageDto> dco_decode_list_startup_stage_dto(dynamic raw);
 
   @protected
+  List<TableRefDto> dco_decode_list_table_ref_dto(dynamic raw);
+
+  @protected
   List<TlsModeDto> dco_decode_list_tls_mode_dto(dynamic raw);
 
   @protected
   List<TriggerDto> dco_decode_list_trigger_dto(dynamic raw);
+
+  @protected
+  List<TypeChangeDto> dco_decode_list_type_change_dto(dynamic raw);
 
   @protected
   List<WarehouseBackupDto> dco_decode_list_warehouse_backup_dto(dynamic raw);
@@ -727,6 +824,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MigrationStepDto dco_decode_migration_step_dto(dynamic raw);
+
+  @protected
+  ModelDialectDto dco_decode_model_dialect_dto(dynamic raw);
+
+  @protected
+  ModelExportDto dco_decode_model_export_dto(dynamic raw);
+
+  @protected
+  ModelImportEventDto dco_decode_model_import_event_dto(dynamic raw);
+
+  @protected
+  ModelImportResultDto dco_decode_model_import_result_dto(dynamic raw);
 
   @protected
   ModelIssueDto dco_decode_model_issue_dto(dynamic raw);
@@ -781,16 +890,34 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
 
   @protected
+  ModelImportResultDto? dco_decode_opt_box_autoadd_model_import_result_dto(
+    dynamic raw,
+  );
+
+  @protected
   OccurrenceDto? dco_decode_opt_box_autoadd_occurrence_dto(dynamic raw);
 
   @protected
   ProjectSummary? dco_decode_opt_box_autoadd_project_summary(dynamic raw);
 
   @protected
+  PythonPlanDto? dco_decode_opt_box_autoadd_python_plan_dto(dynamic raw);
+
+  @protected
   QualityResultDto? dco_decode_opt_box_autoadd_quality_result_dto(dynamic raw);
 
   @protected
   QualitySampleDto? dco_decode_opt_box_autoadd_quality_sample_dto(dynamic raw);
+
+  @protected
+  RelocationPlanDto? dco_decode_opt_box_autoadd_relocation_plan_dto(
+    dynamic raw,
+  );
+
+  @protected
+  RelocationReceiptDto? dco_decode_opt_box_autoadd_relocation_receipt_dto(
+    dynamic raw,
+  );
 
   @protected
   SessionInfoDto? dco_decode_opt_box_autoadd_session_info_dto(dynamic raw);
@@ -800,6 +927,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
+
+  @protected
+  List<String>? dco_decode_opt_list_String(dynamic raw);
 
   @protected
   OptionDto dco_decode_option_dto(dynamic raw);
@@ -832,13 +962,43 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ProjectSummary dco_decode_project_summary(dynamic raw);
 
   @protected
+  PythonCandidateDto dco_decode_python_candidate_dto(dynamic raw);
+
+  @protected
+  PythonDeletedEnvDto dco_decode_python_deleted_env_dto(dynamic raw);
+
+  @protected
   PythonEnvDto dco_decode_python_env_dto(dynamic raw);
+
+  @protected
+  PythonEnvSavedDto dco_decode_python_env_saved_dto(dynamic raw);
 
   @protected
   PythonIntegrityDto dco_decode_python_integrity_dto(dynamic raw);
 
   @protected
+  PythonNewEnvDto dco_decode_python_new_env_dto(dynamic raw);
+
+  @protected
+  PythonOpEventDto dco_decode_python_op_event_dto(dynamic raw);
+
+  @protected
   PythonPackageDto dco_decode_python_package_dto(dynamic raw);
+
+  @protected
+  PythonPlanDto dco_decode_python_plan_dto(dynamic raw);
+
+  @protected
+  PythonPlanItemDto dco_decode_python_plan_item_dto(dynamic raw);
+
+  @protected
+  PythonPlanRequestDto dco_decode_python_plan_request_dto(dynamic raw);
+
+  @protected
+  PythonProjectEnvDto dco_decode_python_project_env_dto(dynamic raw);
+
+  @protected
+  PythonRuntimeCopyDto dco_decode_python_runtime_copy_dto(dynamic raw);
 
   @protected
   PythonStatusDto dco_decode_python_status_dto(dynamic raw);
@@ -886,7 +1046,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ReleaseHistoryEntry dco_decode_release_history_entry(dynamic raw);
 
   @protected
-  ReverseResultDto dco_decode_reverse_result_dto(dynamic raw);
+  RelocationItemDto dco_decode_relocation_item_dto(dynamic raw);
+
+  @protected
+  RelocationPlanDto dco_decode_relocation_plan_dto(dynamic raw);
+
+  @protected
+  RelocationPointerDto dco_decode_relocation_pointer_dto(dynamic raw);
+
+  @protected
+  RelocationProgressDto dco_decode_relocation_progress_dto(dynamic raw);
+
+  @protected
+  RelocationReceiptDto dco_decode_relocation_receipt_dto(dynamic raw);
 
   @protected
   RowSetDto dco_decode_row_set_dto(dynamic raw);
@@ -922,6 +1094,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SheetPageDto dco_decode_sheet_page_dto(dynamic raw);
 
   @protected
+  SkippedConnectionDto dco_decode_skipped_connection_dto(dynamic raw);
+
+  @protected
+  SkippedTableDto dco_decode_skipped_table_dto(dynamic raw);
+
+  @protected
   SortDto dco_decode_sort_dto(dynamic raw);
 
   @protected
@@ -943,10 +1121,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   StartupStageDto dco_decode_startup_stage_dto(dynamic raw);
 
   @protected
+  StorageInfoDto dco_decode_storage_info_dto(dynamic raw);
+
+  @protected
   SupportLevelDto dco_decode_support_level_dto(dynamic raw);
 
   @protected
   TableDetailsDto dco_decode_table_details_dto(dynamic raw);
+
+  @protected
+  TableRefDto dco_decode_table_ref_dto(dynamic raw);
 
   @protected
   TestResultDto dco_decode_test_result_dto(dynamic raw);
@@ -959,6 +1143,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TriggerDto dco_decode_trigger_dto(dynamic raw);
+
+  @protected
+  TypeChangeDto dco_decode_type_change_dto(dynamic raw);
 
   @protected
   int dco_decode_u_16(dynamic raw);
@@ -1058,6 +1245,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<ModelImportEventDto>
+  sse_decode_StreamSink_model_import_event_dto_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RustStreamSink<PythonOpEventDto>
+  sse_decode_StreamSink_python_op_event_dto_Sse(SseDeserializer deserializer);
+
+  @protected
+  RustStreamSink<RelocationProgressDto>
+  sse_decode_StreamSink_relocation_progress_dto_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
@@ -1127,6 +1330,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
+  ModelImportResultDto sse_decode_box_autoadd_model_import_result_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   NetworkSettingsDto sse_decode_box_autoadd_network_settings_dto(
     SseDeserializer deserializer,
   );
@@ -1147,6 +1355,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PythonNewEnvDto sse_decode_box_autoadd_python_new_env_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PythonPlanDto sse_decode_box_autoadd_python_plan_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PythonPlanRequestDto sse_decode_box_autoadd_python_plan_request_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   QualityResultDto sse_decode_box_autoadd_quality_result_dto(
     SseDeserializer deserializer,
   );
@@ -1158,6 +1381,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   QualitySampleDto sse_decode_box_autoadd_quality_sample_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RelationshipSuggestionDto sse_decode_box_autoadd_relationship_suggestion_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RelocationPlanDto sse_decode_box_autoadd_relocation_plan_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RelocationReceiptDto sse_decode_box_autoadd_relocation_receipt_dto(
     SseDeserializer deserializer,
   );
 
@@ -1256,6 +1494,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ColumnInfoDto sse_decode_column_info_dto(SseDeserializer deserializer);
 
   @protected
+  ColumnPairDto sse_decode_column_pair_dto(SseDeserializer deserializer);
+
+  @protected
   ColumnProfileDto sse_decode_column_profile_dto(SseDeserializer deserializer);
 
   @protected
@@ -1308,9 +1549,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ConvertResultDto sse_decode_convert_result_dto(SseDeserializer deserializer);
+
+  @protected
   CredentialStatusDto sse_decode_credential_status_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  DataCheckDto sse_decode_data_check_dto(SseDeserializer deserializer);
 
   @protected
   DatasetOpened sse_decode_dataset_opened(SseDeserializer deserializer);
@@ -1567,6 +1814,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<ColumnPairDto> sse_decode_list_column_pair_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<ColumnProfileDto> sse_decode_list_column_profile_dto(
     SseDeserializer deserializer,
   );
@@ -1710,6 +1962,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<ModelDialectDto> sse_decode_list_model_dialect_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<ModelIssueDto> sse_decode_list_model_issue_dto(
     SseDeserializer deserializer,
   );
@@ -1780,12 +2037,37 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
+  List<PythonCandidateDto> sse_decode_list_python_candidate_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<PythonDeletedEnvDto> sse_decode_list_python_deleted_env_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<PythonEnvDto> sse_decode_list_python_env_dto(
     SseDeserializer deserializer,
   );
 
   @protected
   List<PythonPackageDto> sse_decode_list_python_package_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<PythonPlanItemDto> sse_decode_list_python_plan_item_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<PythonProjectEnvDto> sse_decode_list_python_project_env_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<PythonRuntimeCopyDto> sse_decode_list_python_runtime_copy_dto(
     SseDeserializer deserializer,
   );
 
@@ -1840,6 +2122,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<RelocationItemDto> sse_decode_list_relocation_item_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<RelocationPointerDto> sse_decode_list_relocation_pointer_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<RunReviewItemDto> sse_decode_list_run_review_item_dto(
     SseDeserializer deserializer,
   );
@@ -1865,6 +2157,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<SkippedConnectionDto> sse_decode_list_skipped_connection_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<SkippedTableDto> sse_decode_list_skipped_table_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<SortDto> sse_decode_list_sort_dto(SseDeserializer deserializer);
 
   @protected
@@ -1878,10 +2180,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<TableRefDto> sse_decode_list_table_ref_dto(SseDeserializer deserializer);
+
+  @protected
   List<TlsModeDto> sse_decode_list_tls_mode_dto(SseDeserializer deserializer);
 
   @protected
   List<TriggerDto> sse_decode_list_trigger_dto(SseDeserializer deserializer);
+
+  @protected
+  List<TypeChangeDto> sse_decode_list_type_change_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<WarehouseBackupDto> sse_decode_list_warehouse_backup_dto(
@@ -1918,6 +2228,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MigrationStepDto sse_decode_migration_step_dto(SseDeserializer deserializer);
+
+  @protected
+  ModelDialectDto sse_decode_model_dialect_dto(SseDeserializer deserializer);
+
+  @protected
+  ModelExportDto sse_decode_model_export_dto(SseDeserializer deserializer);
+
+  @protected
+  ModelImportEventDto sse_decode_model_import_event_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ModelImportResultDto sse_decode_model_import_result_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   ModelIssueDto sse_decode_model_issue_dto(SseDeserializer deserializer);
@@ -1978,12 +2304,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
+  ModelImportResultDto? sse_decode_opt_box_autoadd_model_import_result_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   OccurrenceDto? sse_decode_opt_box_autoadd_occurrence_dto(
     SseDeserializer deserializer,
   );
 
   @protected
   ProjectSummary? sse_decode_opt_box_autoadd_project_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PythonPlanDto? sse_decode_opt_box_autoadd_python_plan_dto(
     SseDeserializer deserializer,
   );
 
@@ -1998,6 +2334,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RelocationPlanDto? sse_decode_opt_box_autoadd_relocation_plan_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RelocationReceiptDto? sse_decode_opt_box_autoadd_relocation_receipt_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SessionInfoDto? sse_decode_opt_box_autoadd_session_info_dto(
     SseDeserializer deserializer,
   );
@@ -2007,6 +2353,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
+
+  @protected
+  List<String>? sse_decode_opt_list_String(SseDeserializer deserializer);
 
   @protected
   OptionDto sse_decode_option_dto(SseDeserializer deserializer);
@@ -2041,7 +2390,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ProjectSummary sse_decode_project_summary(SseDeserializer deserializer);
 
   @protected
+  PythonCandidateDto sse_decode_python_candidate_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PythonDeletedEnvDto sse_decode_python_deleted_env_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PythonEnvDto sse_decode_python_env_dto(SseDeserializer deserializer);
+
+  @protected
+  PythonEnvSavedDto sse_decode_python_env_saved_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   PythonIntegrityDto sse_decode_python_integrity_dto(
@@ -2049,7 +2413,36 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PythonNewEnvDto sse_decode_python_new_env_dto(SseDeserializer deserializer);
+
+  @protected
+  PythonOpEventDto sse_decode_python_op_event_dto(SseDeserializer deserializer);
+
+  @protected
   PythonPackageDto sse_decode_python_package_dto(SseDeserializer deserializer);
+
+  @protected
+  PythonPlanDto sse_decode_python_plan_dto(SseDeserializer deserializer);
+
+  @protected
+  PythonPlanItemDto sse_decode_python_plan_item_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PythonPlanRequestDto sse_decode_python_plan_request_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PythonProjectEnvDto sse_decode_python_project_env_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PythonRuntimeCopyDto sse_decode_python_runtime_copy_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   PythonStatusDto sse_decode_python_status_dto(SseDeserializer deserializer);
@@ -2109,7 +2502,29 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  ReverseResultDto sse_decode_reverse_result_dto(SseDeserializer deserializer);
+  RelocationItemDto sse_decode_relocation_item_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RelocationPlanDto sse_decode_relocation_plan_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RelocationPointerDto sse_decode_relocation_pointer_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RelocationProgressDto sse_decode_relocation_progress_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RelocationReceiptDto sse_decode_relocation_receipt_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   RowSetDto sse_decode_row_set_dto(SseDeserializer deserializer);
@@ -2151,6 +2566,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SheetPageDto sse_decode_sheet_page_dto(SseDeserializer deserializer);
 
   @protected
+  SkippedConnectionDto sse_decode_skipped_connection_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SkippedTableDto sse_decode_skipped_table_dto(SseDeserializer deserializer);
+
+  @protected
   SortDto sse_decode_sort_dto(SseDeserializer deserializer);
 
   @protected
@@ -2174,10 +2597,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   StartupStageDto sse_decode_startup_stage_dto(SseDeserializer deserializer);
 
   @protected
+  StorageInfoDto sse_decode_storage_info_dto(SseDeserializer deserializer);
+
+  @protected
   SupportLevelDto sse_decode_support_level_dto(SseDeserializer deserializer);
 
   @protected
   TableDetailsDto sse_decode_table_details_dto(SseDeserializer deserializer);
+
+  @protected
+  TableRefDto sse_decode_table_ref_dto(SseDeserializer deserializer);
 
   @protected
   TestResultDto sse_decode_test_result_dto(SseDeserializer deserializer);
@@ -2190,6 +2619,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TriggerDto sse_decode_trigger_dto(SseDeserializer deserializer);
+
+  @protected
+  TypeChangeDto sse_decode_type_change_dto(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_16(SseDeserializer deserializer);
@@ -2318,6 +2750,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_StreamSink_model_import_event_dto_Sse(
+    RustStreamSink<ModelImportEventDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_StreamSink_python_op_event_dto_Sse(
+    RustStreamSink<PythonOpEventDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_StreamSink_relocation_progress_dto_Sse(
+    RustStreamSink<RelocationProgressDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
@@ -2399,6 +2849,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_model_import_result_dto(
+    ModelImportResultDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_network_settings_dto(
     NetworkSettingsDto self,
     SseSerializer serializer,
@@ -2423,6 +2879,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_python_new_env_dto(
+    PythonNewEnvDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_python_plan_dto(
+    PythonPlanDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_python_plan_request_dto(
+    PythonPlanRequestDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_quality_result_dto(
     QualityResultDto self,
     SseSerializer serializer,
@@ -2437,6 +2911,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_quality_sample_dto(
     QualitySampleDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_relationship_suggestion_dto(
+    RelationshipSuggestionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_relocation_plan_dto(
+    RelocationPlanDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_relocation_receipt_dto(
+    RelocationReceiptDto self,
     SseSerializer serializer,
   );
 
@@ -2576,6 +3068,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_column_info_dto(ColumnInfoDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_column_pair_dto(ColumnPairDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_column_profile_dto(
     ColumnProfileDto self,
     SseSerializer serializer,
@@ -2645,10 +3140,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_convert_result_dto(
+    ConvertResultDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_credential_status_dto(
     CredentialStatusDto self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_data_check_dto(DataCheckDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_dataset_opened(DatasetOpened self, SseSerializer serializer);
@@ -2984,6 +3488,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_column_pair_dto(
+    List<ColumnPairDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_column_profile_dto(
     List<ColumnProfileDto> self,
     SseSerializer serializer,
@@ -3170,6 +3680,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_model_dialect_dto(
+    List<ModelDialectDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_model_issue_dto(
     List<ModelIssueDto> self,
     SseSerializer serializer,
@@ -3263,6 +3779,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_python_candidate_dto(
+    List<PythonCandidateDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_python_deleted_env_dto(
+    List<PythonDeletedEnvDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_python_env_dto(
     List<PythonEnvDto> self,
     SseSerializer serializer,
@@ -3271,6 +3799,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_python_package_dto(
     List<PythonPackageDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_python_plan_item_dto(
+    List<PythonPlanItemDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_python_project_env_dto(
+    List<PythonProjectEnvDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_python_runtime_copy_dto(
+    List<PythonRuntimeCopyDto> self,
     SseSerializer serializer,
   );
 
@@ -3335,6 +3881,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_relocation_item_dto(
+    List<RelocationItemDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_relocation_pointer_dto(
+    List<RelocationPointerDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_run_review_item_dto(
     List<RunReviewItemDto> self,
     SseSerializer serializer,
@@ -3365,6 +3923,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_skipped_connection_dto(
+    List<SkippedConnectionDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_skipped_table_dto(
+    List<SkippedTableDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_sort_dto(List<SortDto> self, SseSerializer serializer);
 
   @protected
@@ -3380,6 +3950,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_table_ref_dto(
+    List<TableRefDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_tls_mode_dto(
     List<TlsModeDto> self,
     SseSerializer serializer,
@@ -3388,6 +3964,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_trigger_dto(
     List<TriggerDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_type_change_dto(
+    List<TypeChangeDto> self,
     SseSerializer serializer,
   );
 
@@ -3436,6 +4018,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_migration_step_dto(
     MigrationStepDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_model_dialect_dto(
+    ModelDialectDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_model_export_dto(
+    ModelExportDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_model_import_event_dto(
+    ModelImportEventDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_model_import_result_dto(
+    ModelImportResultDto self,
     SseSerializer serializer,
   );
 
@@ -3521,6 +4127,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_model_import_result_dto(
+    ModelImportResultDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_occurrence_dto(
     OccurrenceDto? self,
     SseSerializer serializer,
@@ -3529,6 +4141,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_project_summary(
     ProjectSummary? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_python_plan_dto(
+    PythonPlanDto? self,
     SseSerializer serializer,
   );
 
@@ -3545,6 +4163,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_relocation_plan_dto(
+    RelocationPlanDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_relocation_receipt_dto(
+    RelocationReceiptDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_session_info_dto(
     SessionInfoDto? self,
     SseSerializer serializer,
@@ -3555,6 +4185,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_u_64(BigInt? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_list_String(List<String>? self, SseSerializer serializer);
 
   @protected
   void sse_encode_option_dto(OptionDto self, SseSerializer serializer);
@@ -3605,7 +4238,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_python_candidate_dto(
+    PythonCandidateDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_python_deleted_env_dto(
+    PythonDeletedEnvDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_python_env_dto(PythonEnvDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_python_env_saved_dto(
+    PythonEnvSavedDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_python_integrity_dto(
@@ -3614,8 +4265,47 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_python_new_env_dto(
+    PythonNewEnvDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_python_op_event_dto(
+    PythonOpEventDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_python_package_dto(
     PythonPackageDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_python_plan_dto(PythonPlanDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_python_plan_item_dto(
+    PythonPlanItemDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_python_plan_request_dto(
+    PythonPlanRequestDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_python_project_env_dto(
+    PythonProjectEnvDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_python_runtime_copy_dto(
+    PythonRuntimeCopyDto self,
     SseSerializer serializer,
   );
 
@@ -3707,8 +4397,32 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_reverse_result_dto(
-    ReverseResultDto self,
+  void sse_encode_relocation_item_dto(
+    RelocationItemDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_relocation_plan_dto(
+    RelocationPlanDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_relocation_pointer_dto(
+    RelocationPointerDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_relocation_progress_dto(
+    RelocationProgressDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_relocation_receipt_dto(
+    RelocationReceiptDto self,
     SseSerializer serializer,
   );
 
@@ -3767,6 +4481,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_sheet_page_dto(SheetPageDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_skipped_connection_dto(
+    SkippedConnectionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_skipped_table_dto(
+    SkippedTableDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_sort_dto(SortDto self, SseSerializer serializer);
 
   @protected
@@ -3803,6 +4529,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_storage_info_dto(
+    StorageInfoDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_support_level_dto(
     SupportLevelDto self,
     SseSerializer serializer,
@@ -3815,6 +4547,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_table_ref_dto(TableRefDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_test_result_dto(TestResultDto self, SseSerializer serializer);
 
   @protected
@@ -3825,6 +4560,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_trigger_dto(TriggerDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_type_change_dto(TypeChangeDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_16(int self, SseSerializer serializer);

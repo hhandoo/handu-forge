@@ -7,7 +7,8 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `issue`, `models_dir`, `new_model_id`, `parse`, `plan_dto`, `to_json`
+// These functions are ignored because they are not marked as `pub`: `confidence_token`, `dialect_of`, `export_format`, `import_result`, `issue`, `merged_result`, `models_dir`, `name_or`, `new_model_id`, `parse`, `plan_dto`, `suggestion`, `to_json`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `import_model_from_connection_with`
 
 Future<List<ModelSummaryDto>> listModels() =>
     RustLib.instance.api.crateApiModelerListModels();
@@ -67,6 +68,67 @@ Future<List<RelationshipSuggestionDto>> suggestModelRelationships({
   modelJson: modelJson,
 );
 
+/// Look up the first `sample` values of a suggested foreign key in the
+/// parent table of an open connection. Reads only, and only when the person
+/// asks for it.
+Future<DataCheckDto> checkModelRelationship({
+  required String connectionId,
+  required String database,
+  required String modelJson,
+  required RelationshipSuggestionDto suggestion,
+  required int sample,
+}) => RustLib.instance.api.crateApiModelerCheckModelRelationship(
+  connectionId: connectionId,
+  database: database,
+  modelJson: modelJson,
+  suggestion: suggestion,
+  sample: sample,
+);
+
+/// Ids of the tables that look like they only connect two others.
+Future<List<String>> modelBridgeCandidates({required String modelJson}) =>
+    RustLib.instance.api.crateApiModelerModelBridgeCandidates(
+      modelJson: modelJson,
+    );
+
+Future<List<ModelDialectDto>> listModelDialects() =>
+    RustLib.instance.api.crateApiModelerListModelDialects();
+
+/// The model for another dialect, with what that changes. Nothing is saved.
+Future<ConvertResultDto> convertModelTypes({
+  required String modelJson,
+  required String dialect,
+}) => RustLib.instance.api.crateApiModelerConvertModelTypes(
+  modelJson: modelJson,
+  dialect: dialect,
+);
+
+/// The model, or only the tables `entity_ids`, as text: `sql`, `dbml`,
+/// `mermaid`, `markdown_dictionary` or `csv_dictionary`.
+Future<ModelExportDto> exportModelText({
+  required String modelJson,
+  required String format,
+  List<String>? entityIds,
+}) => RustLib.instance.api.crateApiModelerExportModelText(
+  modelJson: modelJson,
+  format: format,
+  entityIds: entityIds,
+);
+
+/// Like [`export_model_text`], into the new file `path`. Refuses to replace
+/// one. Returns the warnings.
+Future<List<String>> exportModelTextFile({
+  required String modelJson,
+  required String format,
+  List<String>? entityIds,
+  required String path,
+}) => RustLib.instance.api.crateApiModelerExportModelTextFile(
+  modelJson: modelJson,
+  format: format,
+  entityIds: entityIds,
+  path: path,
+);
+
 Future<String> autoLayoutModel({required String modelJson}) =>
     RustLib.instance.api.crateApiModelerAutoLayoutModel(modelJson: modelJson);
 
@@ -78,9 +140,10 @@ Future<String> resolveModelManyToMany({
   relationshipId: relationshipId,
 );
 
-/// Import tables, keys and foreign keys of an open connection into a new
-/// model (saved in the project).
-Future<ReverseResultDto> reverseEngineerModel({
+/// Import every table of a schema, with keys and foreign keys, into a new
+/// model (saved in the project). The connection is busy meanwhile;
+/// [`import_model_from_connection`] leaves it usable.
+Future<ModelImportResultDto> reverseEngineerModel({
   required String connectionId,
   required String database,
   String? schema,
@@ -90,6 +153,31 @@ Future<ReverseResultDto> reverseEngineerModel({
   database: database,
   schema: schema,
   name: name,
+);
+
+/// End an import. It ends with `cancelled` before its next batch of tables.
+Future<void> cancelModelImport({required PlatformInt64 job}) =>
+    RustLib.instance.api.crateApiModelerCancelModelImport(job: job);
+
+/// Import the chosen tables of an open connection. A new model is saved in
+/// the project. With `into_model_json` nothing is saved: the result is that
+/// model with the tables as they are now, which the app applies as an edit
+/// once the person has seen what it changes. `job` is a number the caller
+/// chose, for [`cancel_model_import`].
+Stream<ModelImportEventDto> importModelFromConnection({
+  required PlatformInt64 job,
+  required String connectionId,
+  required String database,
+  required List<TableRefDto> tables,
+  required String name,
+  String? intoModelJson,
+}) => RustLib.instance.api.crateApiModelerImportModelFromConnection(
+  job: job,
+  connectionId: connectionId,
+  database: database,
+  tables: tables,
+  name: name,
+  intoModelJson: intoModelJson,
 );
 
 /// Compare the model with the tables of an open connection and return the
@@ -108,6 +196,90 @@ Future<MigrationPlanDto> diffModelWithConnection({
   schema: schema,
   dropMissingTables: dropMissingTables,
 );
+
+/// Column ids.
+class ColumnPairDto {
+  final String parent;
+  final String child;
+
+  const ColumnPairDto({required this.parent, required this.child});
+
+  @override
+  int get hashCode => parent.hashCode ^ child.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ColumnPairDto &&
+          runtimeType == other.runtimeType &&
+          parent == other.parent &&
+          child == other.child;
+}
+
+class ConvertResultDto {
+  final String modelJson;
+  final List<TypeChangeDto> changes;
+
+  /// What was left out, or has to be looked at.
+  final List<String> notes;
+
+  const ConvertResultDto({
+    required this.modelJson,
+    required this.changes,
+    required this.notes,
+  });
+
+  @override
+  int get hashCode => modelJson.hashCode ^ changes.hashCode ^ notes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ConvertResultDto &&
+          runtimeType == other.runtimeType &&
+          modelJson == other.modelJson &&
+          changes == other.changes &&
+          notes == other.notes;
+}
+
+class DataCheckDto {
+  /// Rows with a value that were looked at.
+  final PlatformInt64 sampled;
+
+  /// Those whose value is in the parent.
+  final PlatformInt64 matched;
+
+  /// Different values among them.
+  final PlatformInt64 distinct;
+
+  /// Of the suggestion after the check. A sample proves no relationship,
+  /// so it is never higher than before.
+  final String confidence;
+
+  const DataCheckDto({
+    required this.sampled,
+    required this.matched,
+    required this.distinct,
+    required this.confidence,
+  });
+
+  @override
+  int get hashCode =>
+      sampled.hashCode ^
+      matched.hashCode ^
+      distinct.hashCode ^
+      confidence.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DataCheckDto &&
+          runtimeType == other.runtimeType &&
+          sampled == other.sampled &&
+          matched == other.matched &&
+          distinct == other.distinct &&
+          confidence == other.confidence;
+}
 
 class DdlResultDto {
   /// The script, or `None` when errors block generation.
@@ -142,16 +314,25 @@ class MigrationPlanDto {
   /// Validation errors of the model that block the comparison.
   final List<ModelIssueDto> issues;
 
+  /// Statements like these were never run on a real database of this
+  /// kind.
+  final bool untested;
+
   const MigrationPlanDto({
     required this.steps,
     required this.manual,
     required this.script,
     required this.issues,
+    required this.untested,
   });
 
   @override
   int get hashCode =>
-      steps.hashCode ^ manual.hashCode ^ script.hashCode ^ issues.hashCode;
+      steps.hashCode ^
+      manual.hashCode ^
+      script.hashCode ^
+      issues.hashCode ^
+      untested.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -161,7 +342,8 @@ class MigrationPlanDto {
           steps == other.steps &&
           manual == other.manual &&
           script == other.script &&
-          issues == other.issues;
+          issues == other.issues &&
+          untested == other.untested;
 }
 
 class MigrationStepDto {
@@ -188,6 +370,181 @@ class MigrationStepDto {
           sql == other.sql &&
           summary == other.summary &&
           destructive == other.destructive;
+}
+
+/// A dialect models can be made for, and what it knows.
+class ModelDialectDto {
+  final String token;
+  final String label;
+
+  /// Tables have a schema.
+  final bool schemas;
+
+  /// `alterable`, or `create_only`: only a new table can get them.
+  final String foreignKeys;
+
+  /// Tokens such as `no_action`, `cascade` and `set_null`.
+  final List<String> onDelete;
+  final List<String> onUpdate;
+
+  /// Types to offer beside the portable ones.
+  final List<String> nativeTypes;
+
+  /// Its DDL was run on a real database by the tests.
+  final bool ddlTested;
+
+  const ModelDialectDto({
+    required this.token,
+    required this.label,
+    required this.schemas,
+    required this.foreignKeys,
+    required this.onDelete,
+    required this.onUpdate,
+    required this.nativeTypes,
+    required this.ddlTested,
+  });
+
+  @override
+  int get hashCode =>
+      token.hashCode ^
+      label.hashCode ^
+      schemas.hashCode ^
+      foreignKeys.hashCode ^
+      onDelete.hashCode ^
+      onUpdate.hashCode ^
+      nativeTypes.hashCode ^
+      ddlTested.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ModelDialectDto &&
+          runtimeType == other.runtimeType &&
+          token == other.token &&
+          label == other.label &&
+          schemas == other.schemas &&
+          foreignKeys == other.foreignKeys &&
+          onDelete == other.onDelete &&
+          onUpdate == other.onUpdate &&
+          nativeTypes == other.nativeTypes &&
+          ddlTested == other.ddlTested;
+}
+
+class ModelExportDto {
+  /// None when `issues` keep it from being written.
+  final String? text;
+
+  /// What the format cannot say.
+  final List<String> warnings;
+  final List<ModelIssueDto> issues;
+
+  const ModelExportDto({
+    this.text,
+    required this.warnings,
+    required this.issues,
+  });
+
+  @override
+  int get hashCode => text.hashCode ^ warnings.hashCode ^ issues.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ModelExportDto &&
+          runtimeType == other.runtimeType &&
+          text == other.text &&
+          warnings == other.warnings &&
+          issues == other.issues;
+}
+
+/// The last event has `result` or `cancelled`.
+class ModelImportEventDto {
+  /// Tables read so far, of `total`.
+  final int done;
+  final int total;
+  final ModelImportResultDto? result;
+  final bool cancelled;
+
+  const ModelImportEventDto({
+    required this.done,
+    required this.total,
+    this.result,
+    required this.cancelled,
+  });
+
+  @override
+  int get hashCode =>
+      done.hashCode ^ total.hashCode ^ result.hashCode ^ cancelled.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ModelImportEventDto &&
+          runtimeType == other.runtimeType &&
+          done == other.done &&
+          total == other.total &&
+          result == other.result &&
+          cancelled == other.cancelled;
+}
+
+class ModelImportResultDto {
+  final String modelJson;
+
+  /// Tables that could not be read.
+  final List<SkippedTableDto> skipped;
+
+  /// Foreign keys whose referenced table was not part of the import.
+  final List<String> unresolvedForeignKeys;
+
+  /// What the database has and the model could not take over.
+  final List<String> warnings;
+
+  /// Into an existing model: tables that are new, and that changed.
+  final List<String> added;
+  final List<String> changed;
+
+  /// Tables of the model that were not imported. They are kept.
+  final List<String> missing;
+
+  /// Columns (`table.column`) that only the model has: they go when the
+  /// result is applied, so the person has to see them before.
+  final List<String> removedColumns;
+
+  const ModelImportResultDto({
+    required this.modelJson,
+    required this.skipped,
+    required this.unresolvedForeignKeys,
+    required this.warnings,
+    required this.added,
+    required this.changed,
+    required this.missing,
+    required this.removedColumns,
+  });
+
+  @override
+  int get hashCode =>
+      modelJson.hashCode ^
+      skipped.hashCode ^
+      unresolvedForeignKeys.hashCode ^
+      warnings.hashCode ^
+      added.hashCode ^
+      changed.hashCode ^
+      missing.hashCode ^
+      removedColumns.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ModelImportResultDto &&
+          runtimeType == other.runtimeType &&
+          modelJson == other.modelJson &&
+          skipped == other.skipped &&
+          unresolvedForeignKeys == other.unresolvedForeignKeys &&
+          warnings == other.warnings &&
+          added == other.added &&
+          changed == other.changed &&
+          missing == other.missing &&
+          removedColumns == other.removedColumns;
 }
 
 class ModelIssueDto {
@@ -298,30 +655,39 @@ class ModelVersionDto {
 class RelationshipSuggestionDto {
   final String parentId;
   final String childId;
-  final String parentColumnId;
-  final String childColumnId;
+  final List<ColumnPairDto> columns;
 
   /// `one_to_one` or `one_to_many`.
   final String cardinality;
-  final String reason;
+
+  /// A row of the child can have no parent.
+  final bool childOptional;
+
+  /// `high`, `medium` or `low`.
+  final String confidence;
+
+  /// Why, in sentences.
+  final List<String> evidence;
 
   const RelationshipSuggestionDto({
     required this.parentId,
     required this.childId,
-    required this.parentColumnId,
-    required this.childColumnId,
+    required this.columns,
     required this.cardinality,
-    required this.reason,
+    required this.childOptional,
+    required this.confidence,
+    required this.evidence,
   });
 
   @override
   int get hashCode =>
       parentId.hashCode ^
       childId.hashCode ^
-      parentColumnId.hashCode ^
-      childColumnId.hashCode ^
+      columns.hashCode ^
       cardinality.hashCode ^
-      reason.hashCode;
+      childOptional.hashCode ^
+      confidence.hashCode ^
+      evidence.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -330,37 +696,83 @@ class RelationshipSuggestionDto {
           runtimeType == other.runtimeType &&
           parentId == other.parentId &&
           childId == other.childId &&
-          parentColumnId == other.parentColumnId &&
-          childColumnId == other.childColumnId &&
+          columns == other.columns &&
           cardinality == other.cardinality &&
-          reason == other.reason;
+          childOptional == other.childOptional &&
+          confidence == other.confidence &&
+          evidence == other.evidence;
 }
 
-class ReverseResultDto {
-  final String modelJson;
+class SkippedTableDto {
+  final String table;
+  final String reason;
 
-  /// Tables left out because the import limit was reached.
-  final int truncated;
-
-  /// Foreign keys whose referenced table was not part of the import.
-  final List<String> unresolvedForeignKeys;
-
-  const ReverseResultDto({
-    required this.modelJson,
-    required this.truncated,
-    required this.unresolvedForeignKeys,
-  });
+  const SkippedTableDto({required this.table, required this.reason});
 
   @override
-  int get hashCode =>
-      modelJson.hashCode ^ truncated.hashCode ^ unresolvedForeignKeys.hashCode;
+  int get hashCode => table.hashCode ^ reason.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is ReverseResultDto &&
+      other is SkippedTableDto &&
           runtimeType == other.runtimeType &&
-          modelJson == other.modelJson &&
-          truncated == other.truncated &&
-          unresolvedForeignKeys == other.unresolvedForeignKeys;
+          table == other.table &&
+          reason == other.reason;
+}
+
+class TableRefDto {
+  /// None for engines without schemas.
+  final String? schema;
+  final String name;
+
+  const TableRefDto({this.schema, required this.name});
+
+  @override
+  int get hashCode => schema.hashCode ^ name.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TableRefDto &&
+          runtimeType == other.runtimeType &&
+          schema == other.schema &&
+          name == other.name;
+}
+
+class TypeChangeDto {
+  final String entityId;
+  final String columnId;
+  final String from;
+  final String to;
+
+  /// What the new type cannot hold; none when nothing is lost.
+  final String? loss;
+
+  const TypeChangeDto({
+    required this.entityId,
+    required this.columnId,
+    required this.from,
+    required this.to,
+    this.loss,
+  });
+
+  @override
+  int get hashCode =>
+      entityId.hashCode ^
+      columnId.hashCode ^
+      from.hashCode ^
+      to.hashCode ^
+      loss.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TypeChangeDto &&
+          runtimeType == other.runtimeType &&
+          entityId == other.entityId &&
+          columnId == other.columnId &&
+          from == other.from &&
+          to == other.to &&
+          loss == other.loss;
 }

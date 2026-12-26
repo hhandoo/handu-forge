@@ -224,6 +224,15 @@ pub fn scheduler_stop() -> Result<()> {
     if let Some(s) = s {
         s.stop(Duration::from_secs(5));
     }
+    // The app calls this as it closes. A copy of the database files alone
+    // is complete then.
+    if let Ok(st) = state::get() {
+        for db in [st.paths.app_database(), st.paths.runtime_database()] {
+            if let Err(e) = hds_scheduler::checkpoint(&db) {
+                tracing::warn!("a database was not written back in full: {e}");
+            }
+        }
+    }
     Ok(())
 }
 

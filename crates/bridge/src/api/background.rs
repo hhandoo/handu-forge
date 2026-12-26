@@ -283,6 +283,26 @@ fn adapter() -> Option<hds_service::SystemdUser> {
     None
 }
 
+/// The background runtime for moving the data of an earlier version
+/// (`hds_relocate`): its start-up entry gets the program this app would
+/// install for the new folders.
+pub(crate) fn runtime_control(
+) -> hds_relocate::SystemRuntime<impl Fn(&hds_core::AppPaths) -> Result<PathBuf, String>> {
+    hds_relocate::SystemRuntime {
+        systemd: adapter(),
+        program: |paths: &hds_core::AppPaths| {
+            let bin = binary().ok_or_else(|| {
+                format!(
+                    "this build does not include the background runtime program ({BINARY_NAME})"
+                )
+            })?;
+            let appimage = std::env::var_os("APPIMAGE");
+            runtime_for_unit(&bin, &paths.runtime_copy_dir(), appimage.as_deref())
+                .map_err(|e| format!("{e:#}"))
+        },
+    }
+}
+
 pub fn background_runtime_status() -> Result<BackgroundRuntimeDto> {
     // Only Linux has a start-up adapter; the packages for Windows and macOS
     // do not carry the runtime (ADR-0060).

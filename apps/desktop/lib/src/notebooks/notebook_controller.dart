@@ -613,36 +613,94 @@ class NotebookController extends ChangeNotifier {
     }
   }
 
-  Future<void> createEnv(String name, {required bool inherit}) async {
-    final r = await _run<PythonEnvDto>(
-      'Creating environment…',
-      () => engine.pythonEnvCreate(name.trim(), inherit: inherit),
-      done: (PythonEnvDto e) => 'Environment "${e.name}" created',
-    );
-    if (r != null) {
-      envs = await engine.pythonEnvs();
-      _notify();
+  /// Runs an operation on environments to its end. Throws the reason when it
+  /// fails or is cancelled.
+  Future<PythonOpEventDto> _operation(Stream<PythonOpEventDto> events) async {
+    PythonOpEventDto? last;
+    await for (final e in events) {
+      last = e;
     }
+    return switch (last?.kind) {
+      'done' || 'plan' || 'copy_needed' => last!,
+      'cancelled' => throw Exception('The operation was cancelled.'),
+      _ => throw Exception(last?.text ?? 'The operation ended without a result.'),
+    };
+  }
+
+  void _notes(PythonOpEventDto e) {
+    if (!_disposed) {
+      e.notes.forEach(app.notify);
+    }
+  }
+
+  /// Makes an environment. When that needs a copy of the app's own Python,
+  /// nothing is made and the reason is returned: ask the person, then call
+  /// again with [copyRuntime].
+  Future<String?> createEnv(String name, {required bool inherit, bool copyRuntime = false}) async {
+    final spec = PythonNewEnvDto(name: name.trim(), inherit: inherit, note: '', copyRuntime: copyRuntime);
+    final r = await _run<PythonOpEventDto>('Creating environment…', () => _operation(engine.pythonEnvCreate(nextOperation(), spec)));
+    if (r == null || _disposed) {
+      return null;
+    }
+    if (r.kind == 'copy_needed') {
+      return r.text ?? 'This needs a copy of the Python that came with the app.';
+    }
+    app.notify('Environment "${r.name ?? spec.name}" created');
+    _notes(r);
+    envs = await engine.pythonEnvs();
+    _notify();
+    return null;
   }
 
   Future<List<PythonPackageDto>?> packages(String env) =>
       _run<List<PythonPackageDto>>('Listing packages…', () => engine.pythonEnvPackages(env));
 
-  Future<bool> install(
+  /// What installing wheel files, or a requirements file from folders of
+  /// wheels, would do. Null when that is not possible (said in a notice).
+  Future<PythonPlanDto?> planInstall(
     String env, {
     List<String> wheels = const <String>[],
     String? requirements,
     List<String> findLinks = const <String>[],
-  }) async =>
-      await _run<String>(
-        'Installing offline…',
-        () => engine.pythonEnvInstall(env, wheels: wheels, requirements: requirements, findLinks: findLinks),
-        done: (String _) => 'Installed into "$env"',
-      ) !=
-      null;
+  }) => _plan(env, 'install', wheels: wheels, requirementsFile: requirements, findLinks: findLinks);
 
-  Future<bool> uninstall(String env, String package) =>
-      _runOk('Removing $package…', () => engine.pythonEnvUninstall(env, package), done: 'Removed $package from "$env"');
+  Future<PythonPlanDto?> planUninstall(String env, String package) => _plan(env, 'uninstall', packages: <String>[package]);
+
+  Future<PythonPlanDto?> _plan(
+    String env,
+    String action, {
+    List<String> wheels = const <String>[],
+    String? requirementsFile,
+    List<String> packages = const <String>[],
+    List<String> findLinks = const <String>[],
+  }) async {
+    final request = PythonPlanRequestDto(
+      env: env,
+      action: action,
+      requirements: const <String>[],
+      requirementsFile: requirementsFile,
+      wheels: wheels,
+      upgrade: false,
+      packages: packages,
+      findLinks: findLinks,
+    );
+    final r = await _run<PythonOpEventDto>('Working out the changes…', () => _operation(engine.pythonPlan(nextOperation(), request)));
+    return r?.plan;
+  }
+
+  /// Makes the changes of [plan].
+  Future<bool> applyPlan(PythonPlanDto plan) async {
+    final r = await _run<PythonOpEventDto>(
+      'Changing packages offline…',
+      () => _operation(engine.pythonApply(nextOperation(), plan.id)),
+      done: (PythonOpEventDto _) => 'Packages of "${plan.env}" changed',
+    );
+    if (r == null) {
+      return false;
+    }
+    _notes(r);
+    return true;
+  }
 
   Future<void> exportEnv(String env, String dest) async {
     await _runOk('Exporting…', () => engine.pythonEnvExport(env, dest), done: 'Requirements written to $dest');

@@ -1,7 +1,7 @@
-//! Notebooks: Python interpreters and environments, `.ipynb` files in the
-//! project's `notebooks/` folder with trust (D13), Jupyter kernels, cell
-//! runs streamed to the UI, SQL cells run in a warehouse, and the requests
-//! of the `hds` Python SDK. The kernel work is `hds_kernel`.
+//! Notebooks: `.ipynb` files in the project's `notebooks/` folder with
+//! trust (D13), Jupyter kernels, cell runs streamed to the UI, SQL cells run
+//! in a warehouse, and the requests of the `hds` Python SDK. The kernel work
+//! is `hds_kernel`; interpreters and environments are in `python.rs`.
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -14,11 +14,10 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use hds_file_engine::sql_refs::{read_refs, Relation, SqlDialect, SqlRefs};
 use hds_governance::catalog::keys;
 use hds_governance::lineage::Direction;
-use hds_kernel::env::EnvStore;
 use hds_kernel::sdk::{self, SdkRequest};
 use hds_kernel::{
-    integrity, python, CancelToken, CellType, ExecStatus, ExecuteHandler, Integrity, Kernel,
-    KernelError, KernelSpec, Notebook, Output, OutputCollector, Protected, PythonInfo, TrustStore,
+    python, CellType, ExecStatus, ExecuteHandler, Kernel, KernelError, KernelSpec, Notebook,
+    Output, OutputCollector, TrustStore,
 };
 use hds_warehouse::{ExportSource, FileFormat, LoadMode, LoadRequest, LoadSource};
 use parking_lot::Mutex;
@@ -30,7 +29,6 @@ use crate::api::warehouse::open_warehouse;
 use crate::frb_generated::StreamSink;
 use crate::state;
 
-const PREF_PYTHON: &str = "python.interpreter";
 const NOTEBOOKS: &str = "notebooks";
 const HISTORY: &str = ".history";
 /// Rows of a SQL cell kept in the notebook.
@@ -41,69 +39,6 @@ const SQL_TEXT_ROWS: usize = 50;
 const EMIT_EVERY: Duration = Duration::from_millis(100);
 
 // ---- DTOs -------------------------------------------------------------------------------
-
-pub struct PythonStatusDto {
-    /// `configured` (chosen by the user), `bundled`, `development`
-    /// (`HDS_PYTHON`) or `none`.
-    pub source: String,
-    pub executable: Option<String>,
-    pub version: Option<String>,
-    pub ipykernel: Option<String>,
-    pub pyarrow: Option<String>,
-    pub pandas: Option<String>,
-    /// Why notebooks cannot run, when they cannot.
-    pub problem: Option<String>,
-    /// The most memory a kernel may use, in MiB.
-    pub memory_limit_mb: Option<u64>,
-    /// The most processor time a kernel may use, in seconds.
-    pub cpu_limit_secs: Option<u64>,
-    /// Whether this operating system enforces those limits.
-    pub limits_enforced: bool,
-    /// Whether kernels started now are cut off from the network (D14):
-    /// the preference or offline mode.
-    pub network_blocked: bool,
-    /// The "block network access" preference on its own.
-    pub network_block_setting: bool,
-    /// Whether this operating system can enforce the block. Where it
-    /// cannot, kernels that must be cut off are not started.
-    pub network_block_available: bool,
-}
-
-/// Whether the Python that came with the app is as it was packaged. This
-/// finds damage and accidental changes; it says nothing about security.
-pub struct PythonIntegrityDto {
-    /// `ok`, `changed`, `no_manifest` (this build has nothing to compare
-    /// with) or `not_bundled`.
-    pub state: String,
-    /// Names relative to its folder, at most 50 of each kind.
-    pub missing: Vec<String>,
-    pub changed: Vec<String>,
-    /// Files that were not packaged.
-    pub added: Vec<String>,
-    /// Every file's contents were read, not only the most important ones'.
-    pub checked_full: bool,
-    pub missing_total: u32,
-    pub changed_total: u32,
-    pub added_total: u32,
-    /// Kernels do not start on it. Otherwise the differences are only worth
-    /// a warning.
-    pub blocks_kernels: bool,
-}
-
-pub struct PythonEnvDto {
-    pub name: String,
-    pub path: String,
-    pub version: Option<String>,
-    pub ipykernel: Option<String>,
-    pub problem: Option<String>,
-}
-
-pub struct PythonPackageDto {
-    pub name: String,
-    pub version: String,
-    /// Installed in the environment itself, not seen from the base Python.
-    pub local: bool,
-}
 
 pub struct NotebookSummaryDto {
     /// Relative to the project, e.g. `notebooks/clean.ipynb`.
@@ -199,371 +134,9 @@ pub struct SqlCellResultDto {
     pub elapsed_ms: i64,
 }
 
-// ---- Python -------------------------------------------------------------------------------
-
-fn env_store() -> Result<EnvStore> {
-    let paths = &state::get()?.paths;
-    Ok(EnvStore::new(
-        paths.python_envs_dir(),
-        protected_python(paths),
-    ))
-}
-
-/// The Python that came with the app, which nothing changes (ADR-0065).
-fn protected_python(paths: &hds_core::AppPaths) -> Protected {
-    Protected::new(std::env::current_exe().ok().as_deref(), &paths.data_dir)
-}
-
-/// Compare the bundled Python with the manifest made when it was packaged.
-/// `full` reads every file (hundreds of megabytes); otherwise names, sizes
-/// and the contents of the files that matter most.
-pub fn python_integrity(full: bool) -> Result<PythonIntegrityDto> {
-    let dir = std::env::current_exe()
-        .ok()
-        .and_then(|exe| python::bundled_dir(&exe));
-    integrity_of(dir.as_deref(), full)
-}
-
-fn integrity_of(dir: Option<&Path>, full: bool) -> Result<PythonIntegrityDto> {
-    let found = match dir {
-        None => Integrity::NotBundled,
-        Some(d) if full => integrity::full(d, &CancelToken::new(), &mut |_, _| {})?,
-        Some(d) => integrity::quick(d),
-    };
-    let (state, damage) = match found {
-        Integrity::NotBundled => ("not_bundled", None),
-        Integrity::NoManifest => ("no_manifest", None),
-        Integrity::Ok { .. } => ("ok", None),
-        Integrity::Changed(d) => ("changed", Some(d)),
-    };
-    let checked_full = full && matches!(state, "ok" | "changed");
-    let blocks_kernels = damage.as_ref().is_some_and(|d| d.blocks_kernels());
-    let d = damage.unwrap_or_default();
-    let total = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    Ok(PythonIntegrityDto {
-        state: state.into(),
-        missing_total: total(d.missing_total),
-        changed_total: total(d.changed_total),
-        added_total: total(d.added_total),
-        missing: d.missing,
-        changed: d.changed,
-        added: d.added,
-        checked_full,
-        blocks_kernels,
-    })
-}
-
-/// The interpreter notebooks use when no environment is chosen, and where
-/// it came from. The system is never searched.
-fn base_python() -> (String, Option<Result<PythonInfo, String>>) {
-    let configured = state::get()
-        .ok()
-        .and_then(|st| {
-            st.store
-                .lock()
-                .get_pref::<String>(PREF_PYTHON)
-                .ok()
-                .flatten()
-        })
-        .filter(|p| !p.is_empty());
-    if let Some(p) = configured {
-        return (
-            "configured".into(),
-            Some(python::probe(Path::new(&p)).map_err(|e| e.to_string())),
-        );
-    }
-    if let Some(p) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| python::bundled_candidate(&exe))
-    {
-        return (
-            "bundled".into(),
-            Some(python::probe(&p).map_err(|e| e.to_string())),
-        );
-    }
-    if let Some(p) = std::env::var_os("HDS_PYTHON").filter(|p| !p.is_empty()) {
-        return (
-            "development".into(),
-            Some(python::probe(Path::new(&p)).map_err(|e| e.to_string())),
-        );
-    }
-    ("none".into(), None)
-}
-
-fn require_base_python() -> Result<PythonInfo> {
-    match base_python().1 {
-        Some(Ok(info)) => Ok(info),
-        Some(Err(e)) => Err(anyhow!(e)),
-        None => Err(anyhow!(
-            "no Python is set up: choose a Python 3 interpreter with ipykernel in Notebooks > Python"
-        )),
-    }
-}
-
-pub fn python_status() -> Result<PythonStatusDto> {
-    let (source, probed) = base_python();
-    let limits = hds_service::notebook::kernel_limits(&state::get()?.store.lock());
-    let mut status = match probed {
-        None => PythonStatusDto {
-            source,
-            executable: None,
-            version: None,
-            ipykernel: None,
-            pyarrow: None,
-            pandas: None,
-            memory_limit_mb: None,
-            cpu_limit_secs: None,
-            limits_enforced: false,
-            network_blocked: false,
-            network_block_setting: false,
-            network_block_available: false,
-            problem: Some(
-                "Python is not bundled with this build yet. Choose a Python 3 interpreter that has ipykernel installed."
-                    .into(),
-            ),
-        },
-        Some(Err(e)) => PythonStatusDto {
-            source,
-            executable: None,
-            version: None,
-            ipykernel: None,
-            pyarrow: None,
-            pandas: None,
-            memory_limit_mb: None,
-            cpu_limit_secs: None,
-            limits_enforced: false,
-            network_blocked: false,
-            network_block_setting: false,
-            network_block_available: false,
-            problem: Some(e),
-        },
-        Some(Ok(i)) => PythonStatusDto {
-            source,
-            executable: Some(i.executable.display().to_string()),
-            version: Some(i.version.clone()),
-            problem: (!i.can_run_kernels()).then(|| {
-                "ipykernel is not installed in this Python, so notebooks cannot run".to_string()
-            }),
-            ipykernel: i.ipykernel,
-            pyarrow: i.pyarrow,
-            pandas: i.pandas,
-            memory_limit_mb: None,
-            cpu_limit_secs: None,
-            limits_enforced: false,
-            network_blocked: false,
-            network_block_setting: false,
-            network_block_available: false,
-        },
-    };
-    status.memory_limit_mb = limits.memory_mb;
-    status.cpu_limit_secs = limits.cpu_secs;
-    status.limits_enforced = hds_kernel::LIMITS_ENFORCED;
-    status.network_blocked = limits.block_network;
-    status.network_block_setting = network_block_setting(&state::get()?.store.lock());
-    status.network_block_available = hds_kernel::NETWORK_BLOCK_AVAILABLE;
-    Ok(status)
-}
-
-fn network_block_setting(store: &hds_metadata::AppStore) -> bool {
-    store
-        .get_pref::<bool>(hds_service::notebook::PREF_BLOCK_NETWORK)
-        .ok()
-        .flatten()
-        .unwrap_or(false)
-}
-
-/// Cut Python kernels and scripts off from the network even when the app
-/// is online (offline mode always does). Applies to kernels started
-/// afterwards, in the editor and in pipeline runs.
-pub fn python_set_block_network(blocked: bool) -> Result<PythonStatusDto> {
-    crate::audit_log::record(
-        "settings",
-        if blocked {
-            "blocked network access for Python"
-        } else {
-            "allowed network access for Python"
-        },
-        "python",
-        "",
-        python_set_block_network_unaudited(blocked),
-    )
-}
-
-fn python_set_block_network_unaudited(blocked: bool) -> Result<PythonStatusDto> {
-    state::get()?
-        .store
-        .lock()
-        .set_pref(hds_service::notebook::PREF_BLOCK_NETWORK, &blocked)?;
-    python_status()
-}
-
-/// The most memory (MiB) and processor time (seconds) a kernel may use;
-/// `None` for no limit. Applies to kernels started afterwards, in the
-/// editor and in pipeline runs.
-pub fn python_set_limits(memory_mb: Option<u64>, cpu_secs: Option<u64>) -> Result<PythonStatusDto> {
-    let detail = format!(
-        "memory {}, processor time {}",
-        memory_mb.map_or("none".into(), |m| format!("{m} MiB")),
-        cpu_secs.map_or("none".into(), |c| format!("{c} s"))
-    );
-    crate::audit_log::record(
-        "settings",
-        "changed the Python kernel limits",
-        "python",
-        &detail,
-        python_set_limits_unaudited(memory_mb, cpu_secs),
-    )
-}
-
-fn python_set_limits_unaudited(
-    memory_mb: Option<u64>,
-    cpu_secs: Option<u64>,
-) -> Result<PythonStatusDto> {
-    if let Some(m) = memory_mb {
-        ensure!(
-            (512..=4 * 1024 * 1024).contains(&m),
-            "a kernel memory limit must be between 512 MiB and 4 TiB"
-        );
-    }
-    if let Some(c) = cpu_secs {
-        ensure!(
-            (10..=30 * 24 * 3600).contains(&c),
-            "a processor time limit must be between 10 seconds and 30 days"
-        );
-    }
-    let st = state::get()?;
-    let store = st.store.lock();
-    store.set_pref(
-        hds_service::notebook::PREF_LIMIT_MEMORY,
-        &memory_mb.unwrap_or(0),
-    )?;
-    store.set_pref(
-        hds_service::notebook::PREF_LIMIT_CPU,
-        &cpu_secs.unwrap_or(0),
-    )?;
-    drop(store);
-    python_status()
-}
-
-/// Use `path` as the base interpreter (checked first), or clear the choice.
-pub fn python_set_interpreter(path: Option<String>) -> Result<PythonStatusDto> {
-    let st = state::get()?;
-    match path {
-        Some(p) => {
-            let info = python::probe(Path::new(&p)).map_err(|e| anyhow!(e.to_string()))?;
-            st.store
-                .lock()
-                .set_pref(PREF_PYTHON, &info.executable.display().to_string())?;
-        }
-        // An empty value means no choice.
-        None => st.store.lock().set_pref(PREF_PYTHON, &String::new())?,
-    }
-    python_status()
-}
-
-fn env_dto(e: hds_kernel::EnvInfo) -> PythonEnvDto {
-    PythonEnvDto {
-        name: e.name,
-        path: e.path.display().to_string(),
-        version: e.python.as_ref().map(|p| p.version.clone()),
-        ipykernel: e.python.as_ref().and_then(|p| p.ipykernel.clone()),
-        problem: e.problem,
-    }
-}
-
-pub fn python_envs() -> Result<Vec<PythonEnvDto>> {
-    Ok(env_store()?.list()?.into_iter().map(env_dto).collect())
-}
-
-/// A new environment from the base interpreter. With `inherit`, packages
-/// of the base (such as ipykernel) are available in it.
-pub fn python_env_create(name: String, inherit: bool) -> Result<PythonEnvDto> {
-    let base = require_base_python()?;
-    Ok(env_dto(env_store()?.create(
-        name.trim(),
-        &base.executable,
-        inherit,
-    )?))
-}
-
-pub fn python_env_packages(name: String) -> Result<Vec<PythonPackageDto>> {
-    Ok(env_store()?
-        .packages(&name)?
-        .into_iter()
-        .map(|p| PythonPackageDto {
-            name: p.name,
-            version: p.version,
-            local: p.local,
-        })
-        .collect())
-}
-
-/// Install wheel files, or a requirements file resolved from local
-/// folders. Nothing is downloaded.
-pub fn python_env_install(
-    name: String,
-    wheels: Vec<String>,
-    requirements: Option<String>,
-    find_links: Vec<String>,
-) -> Result<String> {
-    let target = name.clone();
-    let detail = format!("{} files", wheels.len());
-    crate::audit_log::record(
-        "notebooks",
-        "installed Python packages",
-        &target,
-        detail,
-        python_env_install_unaudited(name, wheels, requirements, find_links),
-    )
-}
-
-fn python_env_install_unaudited(
-    name: String,
-    wheels: Vec<String>,
-    requirements: Option<String>,
-    find_links: Vec<String>,
-) -> Result<String> {
-    let wheels: Vec<PathBuf> = wheels.into_iter().map(PathBuf::from).collect();
-    let links: Vec<PathBuf> = find_links.into_iter().map(PathBuf::from).collect();
-    Ok(env_store()?.install_offline(
-        &name,
-        &wheels,
-        requirements.as_deref().map(Path::new),
-        &links,
-    )?)
-}
-
-pub fn python_env_uninstall(name: String, package: String) -> Result<()> {
-    let target = name.clone();
-    let detail = package.clone();
-    crate::audit_log::record(
-        "notebooks",
-        "removed a Python package",
-        &target,
-        detail,
-        python_env_uninstall_unaudited(name, package),
-    )
-}
-
-fn python_env_uninstall_unaudited(name: String, package: String) -> Result<()> {
-    Ok(env_store()?.uninstall(&name, &package)?)
-}
-
-/// Write `name==version` lines for the environment's own packages to `path`.
-pub fn python_env_export(name: String, path: String) -> Result<()> {
-    let text = env_store()?.export_requirements(&name)?;
-    std::fs::write(&path, text).with_context(|| format!("could not write {path}"))?;
-    Ok(())
-}
-
-/// Move the environment aside (to `.deleted/`); nothing is erased.
-pub fn python_env_retire(name: String) -> Result<String> {
-    Ok(env_store()?.retire(&name)?.display().to_string())
-}
-
 // ---- notebook files -----------------------------------------------------------------------
 
-fn project_root() -> Result<PathBuf> {
+pub(crate) fn project_root() -> Result<PathBuf> {
     let st = state::get()?;
     let guard = st.project.lock();
     let p = guard
@@ -1101,23 +674,22 @@ fn entry(id: i64) -> Result<Arc<KernelEntry>> {
 /// Where notebook runs (the editor's kernels and pipeline activities)
 /// find Python, the SDK and the trust records.
 pub(crate) fn notebook_setup() -> Result<hds_service::NotebookSetup> {
-    let paths = &state::get()?.paths;
-    Ok(hds_service::NotebookSetup {
-        paths: paths.clone(),
-        protected: protected_python(paths),
-        base_python: require_base_python()
-            .map(|p| p.executable)
-            .map_err(|e| e.to_string()),
-        limits: hds_service::notebook::kernel_limits(&state::get()?.store.lock()),
-        spark: hds_kernel::SparkRuntime::find(std::env::current_exe().ok().as_deref()),
-    })
+    let st = state::get()?;
+    let exe = std::env::current_exe().ok();
+    let store = st.store.lock();
+    Ok(hds_service::NotebookSetup::from_app_settings(
+        &st.paths,
+        &store,
+        exe.as_deref(),
+    ))
 }
 
 fn kernel_spec(notebook: &Path, environment: Option<&str>) -> Result<KernelSpec> {
     let setup = notebook_setup()?;
     if environment.is_none() {
         // The base interpreter's own message (none set up, or unusable).
-        setup.base_python.clone().map_err(|e| anyhow!(e))?;
+        let base = setup.base_python.as_ref().map_err(|e| anyhow!(e.clone()))?;
+        python::probe(base).map_err(|e| anyhow!(e.to_string()))?;
     }
     setup
         .kernel_spec(Some(&project_root()?), notebook, environment)
@@ -1774,25 +1346,5 @@ mod tests {
         assert_eq!(edited_since_run(&c), Some(false));
         c.source = "SELECT 2".into();
         assert_eq!(edited_since_run(&c), Some(true));
-    }
-
-    #[test]
-    fn what_a_check_of_the_bundled_python_found_is_passed_on() {
-        let none = integrity_of(None, true).expect("check");
-        assert_eq!(none.state, "not_bundled");
-        assert!(!none.checked_full && !none.blocks_kernels);
-
-        let dir = tempfile::tempdir().expect("tmp");
-        for full in [false, true] {
-            let d = integrity_of(Some(dir.path()), full).expect("check");
-            assert_eq!(d.state, "no_manifest");
-            assert!(!d.checked_full && !d.blocks_kernels, "nothing was compared");
-        }
-        std::fs::write(dir.path().join(integrity::MANIFEST), "damaged").expect("write");
-        let d = integrity_of(Some(dir.path()), true).expect("check");
-        assert_eq!(d.state, "changed");
-        assert_eq!(d.changed, [integrity::MANIFEST]);
-        assert_eq!((d.missing_total, d.changed_total, d.added_total), (0, 1, 0));
-        assert!(d.checked_full && d.blocks_kernels);
     }
 }

@@ -1004,15 +1004,23 @@ class FakeEngine implements Engine {
     calls.add('describe:$database.$schema.$name');
     return const TableDetailsDto(
       columns: <ColumnInfoDto>[
-        ColumnInfoDto(name: 'id', dataType: 'integer', nullable: false, primaryKey: true),
-        ColumnInfoDto(name: 'email', dataType: 'text', nullable: true, primaryKey: false),
+        ColumnInfoDto(name: 'id', dataType: 'integer', nullable: false, primaryKey: true, comment: '', identity: false),
+        ColumnInfoDto(name: 'email', dataType: 'text', nullable: true, primaryKey: false, comment: '', identity: false),
       ],
       indexes: <IndexInfoDto>[
         IndexInfoDto(name: 'users_pkey', columns: <String>['id'], unique: true, primary: true, definition: ''),
       ],
       constraints: <ConstraintInfoDto>[
-        ConstraintInfoDto(name: 'users_pkey', kind: 'primary_key', columns: <String>['id'], referencedColumns: <String>[], definition: ''),
+        ConstraintInfoDto(
+          name: 'users_pkey',
+          kind: 'primary_key',
+          columns: <String>['id'],
+          referencedColumns: <String>[],
+          enforced: true,
+          definition: '',
+        ),
       ],
+      comment: '',
     );
   }
 
@@ -1114,6 +1122,7 @@ class FakeEngine implements Engine {
     hasPasswords: false,
     passwordsBound: true,
     entries: <ConnectionsFileEntryDto>[],
+    skipped: <SkippedConnectionDto>[],
   );
 
   /// Each import: (passphrase, acceptUnboundPasswords).
@@ -1135,6 +1144,7 @@ class FakeEngine implements Engine {
       connections: connectionsFileSummary.connections,
       folders: connectionsFileSummary.folders,
       passwords: withPasswords ? 1 : 0,
+      skipped: connectionsFileSummary.skipped,
     );
   }
 
@@ -1273,6 +1283,7 @@ class FakeEngine implements Engine {
     manual: <String>[],
     script: '',
     issues: <ModelIssueDto>[],
+    untested: false,
   );
 
   @override
@@ -1311,7 +1322,7 @@ class FakeEngine implements Engine {
   }
 
   @override
-  Future<ReverseResultDto> reverseEngineerModel(String connectionId, String database, String? schema, String name) async {
+  Future<ModelImportResultDto> reverseEngineerModel(String connectionId, String database, String? schema, String name) async {
     calls.add('reverseEngineerModel:$connectionId:$database:${schema ?? ''}');
     final json = await createModel(name, 'postgres');
     final m = _decodeModel(json);
@@ -1325,8 +1336,222 @@ class FakeEngine implements Engine {
     });
     final out = jsonEncode(m);
     modelFiles[m['id']! as String] = out;
-    return ReverseResultDto(modelJson: out, truncated: 0, unresolvedForeignKeys: const <String>[]);
+    return importResult(out);
   }
+
+  /// Tables an import leaves out, and what it says besides.
+  List<SkippedTableDto> importSkipped = const <SkippedTableDto>[];
+  List<String> importWarnings = const <String>[];
+
+  ModelImportResultDto importResult(String modelJson) => ModelImportResultDto(
+    modelJson: modelJson,
+    skipped: importSkipped,
+    unresolvedForeignKeys: const <String>[],
+    warnings: importWarnings,
+    added: const <String>[],
+    changed: const <String>[],
+    missing: const <String>[],
+    removedColumns: const <String>[],
+  );
+
+  /// When set, [importModelFromConnection] answers with these events. If not,
+  /// each table makes one event and the last holds a model of them.
+  Stream<ModelImportEventDto>? modelImportEvents;
+  final Set<int> _cancelledImports = <int>{};
+
+  @override
+  Stream<ModelImportEventDto> importModelFromConnection(
+    int job,
+    String connectionId,
+    String database,
+    List<TableRefDto> tables,
+    String name, {
+    String? intoModelJson,
+  }) async* {
+    final names = tables.map((TableRefDto t) => <String>[?t.schema, t.name].join('.'));
+    calls.add('importModel:$connectionId:$database:${names.join(',')}:into=${intoModelJson != null}');
+    if (modelImportEvents case final events?) {
+      yield* events;
+      return;
+    }
+    for (var i = 0; i < tables.length; i++) {
+      if (_cancelledImports.contains(job)) {
+        yield ModelImportEventDto(done: i, total: tables.length, cancelled: true);
+        return;
+      }
+      yield ModelImportEventDto(done: i, total: tables.length, cancelled: false);
+    }
+    final json = intoModelJson ?? await createModel(name, 'postgres');
+    final m = _decodeModel(json);
+    final entities = m['entities']! as List<Object?>;
+    for (final (i, t) in tables.indexed) {
+      entities.add(<String, Object?>{'id': 'imported$i', 'name': t.name, 'schema': t.schema, 'columns': <Object?>[]});
+    }
+    final out = jsonEncode(m);
+    if (intoModelJson == null) {
+      modelFiles[m['id']! as String] = out;
+    }
+    yield ModelImportEventDto(done: tables.length, total: tables.length, result: importResult(out), cancelled: false);
+  }
+
+  @override
+  Future<void> cancelModelImport(int job) async {
+    calls.add('cancelModelImport:$job');
+    _cancelledImports.add(job);
+  }
+
+  /// What [checkModelRelationship] answers.
+  DataCheckDto dataCheck = const DataCheckDto(sampled: 100, matched: 100, distinct: 40, confidence: 'high');
+
+  @override
+  Future<DataCheckDto> checkModelRelationship(
+    String connectionId,
+    String database,
+    String modelJson,
+    RelationshipSuggestionDto suggestion, {
+    int sample = 1000,
+  }) async {
+    calls.add('checkModelRelationship:$connectionId:$database:${suggestion.parentId}:${suggestion.childId}:$sample');
+    return dataCheck;
+  }
+
+  List<String> bridgeCandidates = const <String>[];
+
+  @override
+  Future<List<String>> modelBridgeCandidates(String modelJson) async => bridgeCandidates;
+
+  @override
+  Future<List<ModelDialectDto>> listModelDialects() async => <ModelDialectDto>[
+    for (final (token, label) in const <(String, String)>[
+      ('sqlite', 'SQLite'),
+      ('postgres', 'PostgreSQL'),
+      ('mysql', 'MySQL / MariaDB'),
+      ('duckdb', 'DuckDB'),
+    ])
+      ModelDialectDto(
+        token: token,
+        label: label,
+        schemas: token == 'postgres' || token == 'duckdb',
+        foreignKeys: 'enforced',
+        onDelete: const <String>['no_action', 'restrict', 'cascade', 'set_null'],
+        onUpdate: const <String>['no_action', 'restrict', 'cascade', 'set_null'],
+        nativeTypes: const <String>[],
+        ddlTested: true,
+      ),
+  ];
+
+  /// What [convertModelTypes] says besides the model.
+  List<TypeChangeDto> typeChanges = const <TypeChangeDto>[];
+
+  @override
+  Future<ConvertResultDto> convertModelTypes(String modelJson, String dialect) async {
+    calls.add('convertModelTypes:$dialect');
+    final m = _decodeModel(modelJson)..['dialect'] = dialect;
+    return ConvertResultDto(modelJson: jsonEncode(m), changes: typeChanges, notes: const <String>[]);
+  }
+
+  @override
+  Future<ModelExportDto> exportModelText(String modelJson, String format, {List<String>? entityIds}) async {
+    calls.add('exportModelText:$format:${entityIds?.join(',')}');
+    return ModelExportDto(text: '-- $format', warnings: const <String>[], issues: const <ModelIssueDto>[]);
+  }
+
+  @override
+  Future<List<String>> exportModelTextFile(String modelJson, String format, String path, {List<String>? entityIds}) async {
+    calls.add('exportModelTextFile:$format:$path:${entityIds?.join(',')}');
+    if (existingFiles.contains(path) || written.containsKey(path)) {
+      throw Exception('$path already exists');
+    }
+    written[path] = 1;
+    return const <String>[];
+  }
+
+  // ---- Storage and the move of an earlier version's data ------------------------------
+
+  /// What [relocationPlan] answers; null: there is nothing to move.
+  RelocationPlanDto? relocation;
+
+  /// What [runRelocation] sends. If null, a move that works at once.
+  Stream<RelocationProgressDto>? relocationEvents;
+
+  StorageInfoDto storage = const StorageInfoDto(
+    configDir: '/config',
+    dataDir: '/data',
+    stateDir: '/state',
+    logDir: '/data/logs',
+    cacheDir: '/cache',
+    runtimesDir: '/data/runtimes',
+    pythonEnvsDir: '/data/python-envs',
+    projectsDir: '/home/projects',
+    projectsDirIsDefault: true,
+    isOverride: false,
+    usingOldFolder: false,
+    alsoFound: <String>[],
+  );
+
+  /// [storage] with some of it changed.
+  StorageInfoDto storageWith({String? projectsDir, RelocationReceiptDto? relocation, String? lastProblem}) => StorageInfoDto(
+    configDir: storage.configDir,
+    dataDir: storage.dataDir,
+    stateDir: storage.stateDir,
+    logDir: storage.logDir,
+    cacheDir: storage.cacheDir,
+    runtimesDir: storage.runtimesDir,
+    pythonEnvsDir: storage.pythonEnvsDir,
+    projectsDir: projectsDir ?? storage.projectsDir,
+    projectsDirIsDefault: projectsDir == null ? storage.projectsDirIsDefault : false,
+    isOverride: storage.isOverride,
+    usingOldFolder: storage.usingOldFolder,
+    alsoFound: storage.alsoFound,
+    relocation: relocation ?? storage.relocation,
+    lastProblem: lastProblem ?? storage.lastProblem,
+  );
+
+  @override
+  Future<StorageInfoDto> storageInfo() async => storage;
+
+  @override
+  Future<StorageInfoDto> setProjectsDir(String? dir) async {
+    calls.add('setProjectsDir:$dir');
+    if (dir != null && !dir.startsWith('/')) {
+      throw Exception('$dir is not a folder');
+    }
+    return storage = storageWith(projectsDir: dir);
+  }
+
+  @override
+  Future<RelocationPlanDto?> relocationPlan() async {
+    calls.add('relocationPlan');
+    return relocation;
+  }
+
+  @override
+  Stream<RelocationProgressDto> runRelocation() async* {
+    calls.add('runRelocation');
+    if (relocationEvents case final events?) {
+      yield* events;
+      return;
+    }
+    final bytes = relocation?.bytes ?? 0;
+    for (final phase in const <String>['copying', 'verifying', 'switching']) {
+      yield RelocationProgressDto(phase: phase, doneBytes: bytes, totalBytes: bytes, item: '', finished: false, cancelled: false);
+    }
+    relocation = null;
+    yield RelocationProgressDto(phase: 'switching', doneBytes: bytes, totalBytes: bytes, item: '', finished: true, cancelled: false);
+  }
+
+  @override
+  Future<void> cancelRelocation() async => calls.add('cancelRelocation');
+  @override
+  Future<void> retryRelocationAtNextStart() async => calls.add('retryRelocationAtNextStart');
+  @override
+  Future<List<String>> relocationStartOver() async {
+    calls.add('relocationStartOver');
+    return const <String>[];
+  }
+
+  @override
+  Future<void> acknowledgeRelocation() async => calls.add('acknowledgeRelocation');
 
   // ---- Pipelines ---------------------------------------------------------------------
   // Documents are kept as JSON by id. A run finishes at once (or when
@@ -3945,12 +4170,39 @@ class FakeEngine implements Engine {
   Completer<String>? _inputReply;
   bool _interrupted = false;
 
-  PythonEnvDto _env(String name) => PythonEnvDto(
-    name: name,
-    path: '/data/python-envs/$name',
-    version: python.version,
-    ipykernel: pythonEnvsByName[name]!.where((PythonPackageDto p) => p.name == 'ipykernel').firstOrNull?.version,
-  );
+  static PythonPackageDto package(
+    String name,
+    String version, {
+    bool local = true,
+    bool requested = true,
+    List<String> requiredBy = const <String>[],
+  }) => PythonPackageDto(name: name, version: version, local: local, summary: '', requested: requested, requiredBy: requiredBy);
+
+  /// Notes of environments, by name.
+  final Map<String, String> pythonEnvNotes = <String, String>{};
+
+  PythonEnvDto _env(String name) {
+    final ipykernel = pythonEnvsByName[name]!.where((PythonPackageDto p) => p.name == 'ipykernel').firstOrNull;
+    return PythonEnvDto(
+      name: name,
+      path: '/data/python-envs/$name',
+      note: pythonEnvNotes[name] ?? '',
+      version: python.version,
+      ipykernel: ipykernel?.version,
+      state: ipykernel == null ? 'no_kernel' : 'ready',
+      problem: ipykernel == null ? 'ipykernel is not installed' : null,
+      baseKind: 'chosen',
+      basePath: python.executable ?? '',
+      baseVersion: python.version ?? '',
+      inherit: ipykernel != null && !ipykernel.local,
+      inUse: false,
+      requested: <String>[
+        for (final p in pythonEnvsByName[name]!)
+          if (p.local && p.requested && p.name != 'pip') '${p.name}==${p.version}',
+      ],
+      createdAt: '2026-12-19T12:00:00Z',
+    );
+  }
 
   @override
   Future<PythonStatusDto> pythonStatus() async => python;
@@ -4043,20 +4295,260 @@ class FakeEngine implements Engine {
   @override
   Future<List<PythonEnvDto>> pythonEnvs() async => <PythonEnvDto>[for (final n in pythonEnvsByName.keys.toList()..sort()) _env(n)];
 
-  @override
-  Future<PythonEnvDto> pythonEnvCreate(String name, {required bool inherit}) async {
-    calls.add('pythonEnvCreate:$name:$inherit');
+  static PythonOpEventDto pythonEvent(
+    String kind, {
+    String? phase,
+    String? name,
+    int? total,
+    String? text,
+    PythonPlanDto? plan,
+    List<String> notes = const <String>[],
+  }) => PythonOpEventDto(kind: kind, phase: phase, name: name, total: total, text: text, plan: plan, notes: notes);
+
+  /// When set, the next operation on environments answers with these events.
+  Stream<PythonOpEventDto>? pythonOpEvents;
+  final Set<int> _cancelledOps = <int>{};
+
+  /// An operation that reports [phase], then does [work], as the engine does.
+  Stream<PythonOpEventDto> _pythonOp(int op, String phase, PythonOpEventDto Function() work) async* {
+    if (pythonOpEvents case final events?) {
+      pythonOpEvents = null;
+      yield* events;
+      return;
+    }
+    yield pythonEvent('phase', phase: phase);
+    if (_cancelledOps.contains(op)) {
+      yield pythonEvent('cancelled');
+      return;
+    }
+    PythonOpEventDto end;
+    try {
+      end = work();
+    } on Exception catch (e) {
+      end = pythonEvent('failed', text: '$e'.replaceFirst('Exception: ', ''));
+    }
+    yield end;
+  }
+
+  void _newPythonEnv(String name) {
     if (!RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$').hasMatch(name)) {
       throw Exception('"$name" is not a valid environment name');
     }
     if (pythonEnvsByName.containsKey(name)) {
       throw Exception('environment "$name" already exists');
     }
-    pythonEnvsByName[name] = <PythonPackageDto>[
-      const PythonPackageDto(name: 'pip', version: '25.0', local: true),
-      if (inherit) const PythonPackageDto(name: 'ipykernel', version: '7.4.0', local: false),
+  }
+
+  /// Puts an environment there without an operation.
+  void addPythonEnv(String name, {bool inherit = true}) {
+    pythonEnvsByName[name] = <PythonPackageDto>[package('pip', '25.0'), if (inherit) package('ipykernel', '7.4.0', local: false)];
+  }
+
+  /// Set: an environment needs a copy of the app's own Python (its reason).
+  String? pythonCopyNeeded;
+
+  @override
+  Stream<PythonOpEventDto> pythonEnvCreate(int op, PythonNewEnvDto spec) {
+    calls.add('pythonEnvCreate:${spec.name}:${spec.inherit}');
+    return _pythonOp(op, 'creating', () {
+      _newPythonEnv(spec.name);
+      if (pythonCopyNeeded != null && !spec.copyRuntime) {
+        return pythonEvent('copy_needed', total: 90000000, text: pythonCopyNeeded);
+      }
+      addPythonEnv(spec.name, inherit: spec.inherit);
+      pythonEnvNotes[spec.name] = spec.note;
+      return pythonEvent('done', name: spec.name);
+    });
+  }
+
+  @override
+  Stream<PythonOpEventDto> pythonEnvRecreate(
+    int op,
+    String name, {
+    String? base,
+    required bool inherit,
+    required bool sameVersions,
+    bool copyRuntime = false,
+    List<String> findLinks = const <String>[],
+  }) {
+    calls.add('pythonEnvRecreate:$name:$base:$inherit:$sameVersions');
+    return _pythonOp(op, 'creating', () {
+      final old = pythonEnvsByName[name];
+      if (old == null) {
+        throw Exception('environment "$name" was not found');
+      }
+      _setAside(name, old);
+      pythonEnvsByName[name] = List<PythonPackageDto>.of(old);
+      return pythonEvent('done', name: name);
+    });
+  }
+
+  @override
+  Stream<PythonOpEventDto> pythonEnvDuplicate(int op, String from, String to, {List<String> findLinks = const <String>[]}) {
+    calls.add('pythonEnvDuplicate:$from:$to');
+    return _pythonOp(op, 'creating', () {
+      _newPythonEnv(to);
+      pythonEnvsByName[to] = List<PythonPackageDto>.of(pythonEnvsByName[from]!);
+      return pythonEvent('done', name: to);
+    });
+  }
+
+  /// What the next plans warn of.
+  List<String> pythonPlanWarnings = const <String>[];
+  final Map<String, PythonPlanDto> _pythonPlans = <String, PythonPlanDto>{};
+
+  @override
+  Stream<PythonOpEventDto> pythonPlan(int op, PythonPlanRequestDto r) {
+    calls.add('pythonPlan:${r.action}:${r.env}:${<String>[...r.packages, ...r.requirements, ...r.wheels].join(',')}:${r.requirementsFile}');
+    return _pythonOp(op, 'resolving', () {
+      final have = pythonEnvsByName[r.env];
+      if (have == null) {
+        throw Exception('environment "${r.env}" was not found');
+      }
+      PythonPlanItemDto item(String name, String? to) {
+        final from = have.where((PythonPackageDto p) => p.name == name && p.local).firstOrNull?.version;
+        final action = from == null ? 'add' : (to == null ? 'remove' : 'change');
+        return PythonPlanItemDto(name: name, action: action, from: from, to: to, requested: true, yanked: false, hidesBase: false);
+      }
+
+      final items = <PythonPlanItemDto>[
+        for (final p in r.packages) item(p, null),
+        for (final q in r.requirements) item(q.split('==').first, q.contains('==') ? q.split('==').last : '1.0'),
+        if (r.requirementsFile != null) item('from-file', '1.0'),
+      ];
+      for (final w in r.wheels) {
+        if (!w.endsWith('.whl')) {
+          throw Exception('"$w" is not a wheel file');
+        }
+        final parts = w.split('/').last.split('-');
+        items.add(item(parts.first, parts.length > 1 ? parts[1] : '0'));
+      }
+      final plan = PythonPlanDto(id: 'plan-$op', env: r.env, items: items, warnings: pythonPlanWarnings);
+      _pythonPlans[plan.id] = plan;
+      return pythonEvent('plan', plan: plan);
+    });
+  }
+
+  @override
+  Stream<PythonOpEventDto> pythonApply(int op, String planId) {
+    calls.add('pythonApply:$planId');
+    return _pythonOp(op, 'installing', () {
+      final plan = _pythonPlans.remove(planId);
+      if (plan == null) {
+        throw Exception('this plan is no longer known; plan the change again');
+      }
+      final have = pythonEnvsByName[plan.env]!;
+      for (final i in plan.items) {
+        have.removeWhere((PythonPackageDto p) => p.name == i.name && p.local);
+        if (i.to case final version?) {
+          have.add(package(i.name, version));
+        }
+      }
+      return pythonEvent('done', name: plan.env);
+    });
+  }
+
+  @override
+  Future<void> pythonOpCancel(int op) async {
+    calls.add('pythonOpCancel:$op');
+    _cancelledOps.add(op);
+  }
+
+  @override
+  Future<bool> pythonOpsStop(Duration timeout) async {
+    calls.add('pythonOpsStop');
+    return true;
+  }
+
+  @override
+  Future<void> pythonEnvSetNote(String name, String note) async {
+    calls.add('pythonEnvSetNote:$name');
+    pythonEnvNotes[name] = note;
+  }
+
+  @override
+  Future<void> pythonEnvAcceptBase(String name) async => calls.add('pythonEnvAcceptBase:$name');
+
+  /// Environments moved aside: (id, name, packages), newest last.
+  final List<(String, String, List<PythonPackageDto>)> pythonDeleted = <(String, String, List<PythonPackageDto>)>[];
+
+  void _setAside(String name, List<PythonPackageDto> packages) => pythonDeleted.add(('$name-${pythonDeleted.length + 1}', name, packages));
+
+  (String, String, List<PythonPackageDto>) _deleted(String id) =>
+      pythonDeleted.firstWhere((d) => d.$1 == id, orElse: () => throw Exception('there is no deleted environment "$id"'));
+
+  @override
+  Future<List<PythonDeletedEnvDto>> pythonEnvsDeleted() async => <PythonDeletedEnvDto>[
+    for (final d in pythonDeleted.reversed) PythonDeletedEnvDto(id: d.$1, name: d.$2, removedAt: '2026-12-19T12:00:00Z', bytes: 1000000),
+  ];
+
+  @override
+  Future<PythonEnvDto> pythonEnvRestore(String id) async {
+    calls.add('pythonEnvRestore:$id');
+    final d = _deleted(id);
+    _newPythonEnv(d.$2);
+    pythonDeleted.remove(d);
+    pythonEnvsByName[d.$2] = d.$3;
+    return _env(d.$2);
+  }
+
+  @override
+  Future<int> pythonEnvErase(String id, {required String typedName}) async {
+    calls.add('pythonEnvErase:$id:$typedName');
+    final d = _deleted(id);
+    if (d.$2 != typedName) {
+      throw Exception('type the name "${d.$2}" to erase it');
+    }
+    pythonDeleted.remove(d);
+    return 1000000;
+  }
+
+  List<PythonRuntimeCopyDto> runtimeCopies = const <PythonRuntimeCopyDto>[];
+
+  @override
+  Future<List<PythonRuntimeCopyDto>> pythonRuntimeCopies() async => runtimeCopies;
+
+  @override
+  Future<int> pythonRuntimeCopyRemove(String id) async {
+    calls.add('pythonRuntimeCopyRemove:$id');
+    final copy = runtimeCopies.firstWhere((PythonRuntimeCopyDto c) => c.id == id);
+    runtimeCopies = <PythonRuntimeCopyDto>[
+      for (final c in runtimeCopies)
+        if (c.id != id) c,
     ];
-    return _env(name);
+    return copy.bytes;
+  }
+
+  /// What [pythonDiscover] finds.
+  List<PythonCandidateDto> pythonCandidates = const <PythonCandidateDto>[];
+
+  @override
+  Future<List<PythonCandidateDto>> pythonDiscover() async {
+    calls.add('pythonDiscover');
+    return pythonCandidates;
+  }
+
+  List<PythonProjectEnvDto> projectEnvs = const <PythonProjectEnvDto>[];
+
+  @override
+  Future<List<PythonProjectEnvDto>> pythonProjectEnvs() async {
+    _needNotebookProject();
+    return projectEnvs;
+  }
+
+  @override
+  Future<void> pythonEnvBind(String declared, String? local) async => calls.add('pythonEnvBind:$declared:$local');
+
+  @override
+  Future<PythonEnvSavedDto> pythonEnvSaveToProject(String name, {bool replace = false}) async {
+    calls.add('pythonEnvSaveToProject:$name:$replace');
+    _needNotebookProject();
+    final path = '${project!.path}/python/$name.json';
+    final there = existingFiles.contains(path);
+    if (!there || replace) {
+      existingFiles.add(path);
+    }
+    return PythonEnvSavedDto(path: path, written: !there || replace);
   }
 
   @override
@@ -4069,34 +4561,6 @@ class FakeEngine implements Engine {
   }
 
   @override
-  Future<String> pythonEnvInstall(
-    String name, {
-    List<String> wheels = const <String>[],
-    String? requirements,
-    List<String> findLinks = const <String>[],
-  }) async {
-    calls.add('pythonEnvInstall:$name:${wheels.join(',')}:$requirements:${findLinks.join(',')}');
-    final p = pythonEnvsByName[name];
-    if (p == null) {
-      throw Exception('environment "$name" was not found');
-    }
-    for (final w in wheels) {
-      if (!w.endsWith('.whl')) {
-        throw Exception('"$w" is not a wheel file');
-      }
-      final parts = w.split('/').last.split('-');
-      p.add(PythonPackageDto(name: parts.first, version: parts.length > 1 ? parts[1] : '0', local: true));
-    }
-    return 'Successfully installed ${wheels.length} package(s)';
-  }
-
-  @override
-  Future<void> pythonEnvUninstall(String name, String package) async {
-    calls.add('pythonEnvUninstall:$name:$package');
-    pythonEnvsByName[name]?.removeWhere((PythonPackageDto p) => p.name == package);
-  }
-
-  @override
   Future<void> pythonEnvExport(String name, String path) async {
     calls.add('pythonEnvExport:$name:$path');
     written[path] = pythonEnvsByName[name]?.length ?? 0;
@@ -4105,9 +4569,11 @@ class FakeEngine implements Engine {
   @override
   Future<String> pythonEnvRetire(String name) async {
     calls.add('pythonEnvRetire:$name');
-    if (pythonEnvsByName.remove(name) == null) {
+    final packages = pythonEnvsByName.remove(name);
+    if (packages == null) {
       throw Exception('environment "$name" was not found');
     }
+    _setAside(name, packages);
     return '/data/python-envs/.deleted/$name-20261219-120000';
   }
 

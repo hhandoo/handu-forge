@@ -894,6 +894,9 @@ pub fn git_clone(url: String, dest: String) -> Result<String> {
 fn git_clone_unaudited(url: String, dest: String) -> Result<String> {
     let access = access_for(&url)?;
     let dest = PathBuf::from(dest);
+    if let Some(parent) = dest.parent() {
+        super::storage::ensure_projects_dir(parent)?;
+    }
     let cloned = Repository::clone_from(&url, &dest, &access).map_err(err)?;
     trust_local_remote(cloned.root(), &url)?;
     tracing::info!("a repository was cloned");

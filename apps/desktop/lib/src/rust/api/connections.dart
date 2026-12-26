@@ -8,7 +8,7 @@ import 'explorer.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `auth_dto`, `caps`, `close_if_changed`, `delete_connection_folder_unaudited`, `delete_connection_unaudited`, `driver_dto`, `error_kind`, `execute_on_connection_unaudited`, `export_connections_file_unaudited`, `failed`, `field_dto`, `file_vault`, `forget_password`, `import_connections_file_unaudited`, `kind_token`, `now`, `owned`, `path`, `profile_dto`, `put_password`, `read_bundle`, `read_only_level`, `save_connection_unaudited`, `saved_password`, `session_info`, `session`, `settings_dto`, `settings_from_dto`, `status_of`, `store_for`, `support_level`, `tls_mode_dto`, `with_conn`, `write_file_atomic`
+// These functions are ignored because they are not marked as `pub`: `auth_dto`, `caps`, `check_kept_password`, `close_if_changed`, `delete_connection_folder_unaudited`, `delete_connection_unaudited`, `driver_dto`, `error_kind`, `execute_on_connection_unaudited`, `export_connections_file_unaudited`, `failed`, `field_dto`, `file_vault`, `forget_password`, `import_connections_file_unaudited`, `keep_typed_password`, `kind_token`, `now`, `owned`, `path`, `profile_dto`, `put_password`, `read_bundle`, `read_only_level`, `save_connection_unaudited`, `saved_password`, `session_info`, `session`, `settings_changed`, `settings_dto`, `settings_from_dto`, `skipped`, `status_of`, `store_for`, `support_level`, `tls_mode_dto`, `with_conn`, `write_file_atomic`
 
 /// Database types this build can connect to, in the order to list them.
 Future<List<DriverInfoDto>> listDrivers() =>
@@ -450,12 +450,31 @@ class ColumnInfoDto {
   final String? defaultValue;
   final bool primaryKey;
 
+  /// Empty when there is none.
+  final String comment;
+
+  /// The engine numbers the rows itself.
+  final bool identity;
+
+  /// What a computed column is made of; empty when the engine does not
+  /// say. None for one that is not computed.
+  final String? generated;
+  final String? collation;
+
+  /// What an update sets (MySQL, MariaDB).
+  final String? onUpdate;
+
   const ColumnInfoDto({
     required this.name,
     required this.dataType,
     required this.nullable,
     this.defaultValue,
     required this.primaryKey,
+    required this.comment,
+    required this.identity,
+    this.generated,
+    this.collation,
+    this.onUpdate,
   });
 
   @override
@@ -464,7 +483,12 @@ class ColumnInfoDto {
       dataType.hashCode ^
       nullable.hashCode ^
       defaultValue.hashCode ^
-      primaryKey.hashCode;
+      primaryKey.hashCode ^
+      comment.hashCode ^
+      identity.hashCode ^
+      generated.hashCode ^
+      collation.hashCode ^
+      onUpdate.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -475,7 +499,12 @@ class ColumnInfoDto {
           dataType == other.dataType &&
           nullable == other.nullable &&
           defaultValue == other.defaultValue &&
-          primaryKey == other.primaryKey;
+          primaryKey == other.primaryKey &&
+          comment == other.comment &&
+          identity == other.identity &&
+          generated == other.generated &&
+          collation == other.collation &&
+          onUpdate == other.onUpdate;
 }
 
 class ConnectResultDto {
@@ -804,12 +833,16 @@ class ConnectionsFileSummaryDto {
   /// Where each connection would send its password.
   final List<ConnectionsFileEntryDto> entries;
 
+  /// Connections of the file that this version cannot import.
+  final List<SkippedConnectionDto> skipped;
+
   const ConnectionsFileSummaryDto({
     required this.connections,
     required this.folders,
     required this.hasPasswords,
     required this.passwordsBound,
     required this.entries,
+    required this.skipped,
   });
 
   @override
@@ -818,7 +851,8 @@ class ConnectionsFileSummaryDto {
       folders.hashCode ^
       hasPasswords.hashCode ^
       passwordsBound.hashCode ^
-      entries.hashCode;
+      entries.hashCode ^
+      skipped.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -829,7 +863,8 @@ class ConnectionsFileSummaryDto {
           folders == other.folders &&
           hasPasswords == other.hasPasswords &&
           passwordsBound == other.passwordsBound &&
-          entries == other.entries;
+          entries == other.entries &&
+          skipped == other.skipped;
 }
 
 class ConstraintInfoDto {
@@ -838,8 +873,19 @@ class ConstraintInfoDto {
   /// `primary_key`, `foreign_key`, `unique`, `check`.
   final String kind;
   final List<String> columns;
+
+  /// The bare name; the two below say where the table is.
   final String? referencedTable;
+  final String? referencedSchema;
+  final String? referencedDatabase;
   final List<String> referencedColumns;
+
+  /// What a foreign key does, such as `CASCADE`.
+  final String? onDelete;
+  final String? onUpdate;
+
+  /// False when the engine only records the constraint.
+  final bool enforced;
   final String definition;
 
   const ConstraintInfoDto({
@@ -847,7 +893,12 @@ class ConstraintInfoDto {
     required this.kind,
     required this.columns,
     this.referencedTable,
+    this.referencedSchema,
+    this.referencedDatabase,
     required this.referencedColumns,
+    this.onDelete,
+    this.onUpdate,
+    required this.enforced,
     required this.definition,
   });
 
@@ -857,7 +908,12 @@ class ConstraintInfoDto {
       kind.hashCode ^
       columns.hashCode ^
       referencedTable.hashCode ^
+      referencedSchema.hashCode ^
+      referencedDatabase.hashCode ^
       referencedColumns.hashCode ^
+      onDelete.hashCode ^
+      onUpdate.hashCode ^
+      enforced.hashCode ^
       definition.hashCode;
 
   @override
@@ -869,7 +925,12 @@ class ConstraintInfoDto {
           kind == other.kind &&
           columns == other.columns &&
           referencedTable == other.referencedTable &&
+          referencedSchema == other.referencedSchema &&
+          referencedDatabase == other.referencedDatabase &&
           referencedColumns == other.referencedColumns &&
+          onDelete == other.onDelete &&
+          onUpdate == other.onUpdate &&
+          enforced == other.enforced &&
           definition == other.definition;
 }
 
@@ -1275,15 +1336,22 @@ class ImportReportDto {
   final int folders;
   final int passwords;
 
+  /// Connections of the file that were left out.
+  final List<SkippedConnectionDto> skipped;
+
   const ImportReportDto({
     required this.connections,
     required this.folders,
     required this.passwords,
+    required this.skipped,
   });
 
   @override
   int get hashCode =>
-      connections.hashCode ^ folders.hashCode ^ passwords.hashCode;
+      connections.hashCode ^
+      folders.hashCode ^
+      passwords.hashCode ^
+      skipped.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1292,7 +1360,8 @@ class ImportReportDto {
           runtimeType == other.runtimeType &&
           connections == other.connections &&
           folders == other.folders &&
-          passwords == other.passwords;
+          passwords == other.passwords &&
+          skipped == other.skipped;
 }
 
 class IndexInfoDto {
@@ -1569,6 +1638,24 @@ class SessionStatusDto {
           lastError == other.lastError;
 }
 
+class SkippedConnectionDto {
+  final String name;
+  final String reason;
+
+  const SkippedConnectionDto({required this.name, required this.reason});
+
+  @override
+  int get hashCode => name.hashCode ^ reason.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SkippedConnectionDto &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          reason == other.reason;
+}
+
 /// What was tested against a real server or file.
 enum SupportLevelDto { tested, partlyTested, untested }
 
@@ -1578,16 +1665,24 @@ class TableDetailsDto {
   final List<ConstraintInfoDto> constraints;
   final String? ddl;
 
+  /// Empty when there is none.
+  final String comment;
+
   const TableDetailsDto({
     required this.columns,
     required this.indexes,
     required this.constraints,
     this.ddl,
+    required this.comment,
   });
 
   @override
   int get hashCode =>
-      columns.hashCode ^ indexes.hashCode ^ constraints.hashCode ^ ddl.hashCode;
+      columns.hashCode ^
+      indexes.hashCode ^
+      constraints.hashCode ^
+      ddl.hashCode ^
+      comment.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1597,7 +1692,8 @@ class TableDetailsDto {
           columns == other.columns &&
           indexes == other.indexes &&
           constraints == other.constraints &&
-          ddl == other.ddl;
+          ddl == other.ddl &&
+          comment == other.comment;
 }
 
 class TestResultDto {

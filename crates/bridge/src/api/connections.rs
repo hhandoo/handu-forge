@@ -361,6 +361,16 @@ pub struct ColumnInfoDto {
     pub nullable: bool,
     pub default_value: Option<String>,
     pub primary_key: bool,
+    /// Empty when there is none.
+    pub comment: String,
+    /// The engine numbers the rows itself.
+    pub identity: bool,
+    /// What a computed column is made of; empty when the engine does not
+    /// say. None for one that is not computed.
+    pub generated: Option<String>,
+    pub collation: Option<String>,
+    /// What an update sets (MySQL, MariaDB).
+    pub on_update: Option<String>,
 }
 
 pub struct IndexInfoDto {
@@ -376,8 +386,16 @@ pub struct ConstraintInfoDto {
     /// `primary_key`, `foreign_key`, `unique`, `check`.
     pub kind: String,
     pub columns: Vec<String>,
+    /// The bare name; the two below say where the table is.
     pub referenced_table: Option<String>,
+    pub referenced_schema: Option<String>,
+    pub referenced_database: Option<String>,
     pub referenced_columns: Vec<String>,
+    /// What a foreign key does, such as `CASCADE`.
+    pub on_delete: Option<String>,
+    pub on_update: Option<String>,
+    /// False when the engine only records the constraint.
+    pub enforced: bool,
     pub definition: String,
 }
 
@@ -386,6 +404,8 @@ pub struct TableDetailsDto {
     pub indexes: Vec<IndexInfoDto>,
     pub constraints: Vec<ConstraintInfoDto>,
     pub ddl: Option<String>,
+    /// Empty when there is none.
+    pub comment: String,
 }
 
 pub struct QueryResultDto {
@@ -415,6 +435,13 @@ pub struct ConnectionsFileSummaryDto {
     pub passwords_bound: bool,
     /// Where each connection would send its password.
     pub entries: Vec<ConnectionsFileEntryDto>,
+    /// Connections of the file that this version cannot import.
+    pub skipped: Vec<SkippedConnectionDto>,
+}
+
+pub struct SkippedConnectionDto {
+    pub name: String,
+    pub reason: String,
 }
 
 pub struct ConnectionsFileEntryDto {
@@ -431,6 +458,8 @@ pub struct ImportReportDto {
     pub connections: u32,
     pub folders: u32,
     pub passwords: u32,
+    /// Connections of the file that were left out.
+    pub skipped: Vec<SkippedConnectionDto>,
 }
 
 // ---- conversions --------------------------------------------------------------------
@@ -1519,6 +1548,11 @@ pub fn describe_db_object(
                 nullable: c.nullable,
                 default_value: c.default_value,
                 primary_key: c.primary_key,
+                comment: c.comment,
+                identity: c.identity.is_some(),
+                generated: c.generated.map(|g| g.expression),
+                collation: c.collation,
+                on_update: c.on_update,
             })
             .collect(),
         indexes: d
@@ -1546,11 +1580,17 @@ pub fn describe_db_object(
                 .into(),
                 columns: c.columns,
                 referenced_table: c.referenced_table,
+                referenced_schema: c.referenced_schema,
+                referenced_database: c.referenced_database,
                 referenced_columns: c.referenced_columns,
+                on_delete: c.on_delete,
+                on_update: c.on_update,
+                enforced: c.enforced,
                 definition: c.definition,
             })
             .collect(),
         ddl: d.ddl,
+        comment: d.comment,
     })
 }
 
@@ -1802,6 +1842,15 @@ fn read_bundle(path: &str) -> Result<profiles::ConnectionBundle> {
     Ok(profiles::parse_bundle(&raw)?)
 }
 
+fn skipped(list: Vec<profiles::SkippedConnection>) -> Vec<SkippedConnectionDto> {
+    list.into_iter()
+        .map(|s| SkippedConnectionDto {
+            reason: s.reason(),
+            name: s.name,
+        })
+        .collect()
+}
+
 pub fn inspect_connections_file(path: String) -> Result<ConnectionsFileSummaryDto> {
     let s = profiles::summarize(&read_bundle(&path)?);
     Ok(ConnectionsFileSummaryDto {
@@ -1822,6 +1871,7 @@ pub fn inspect_connections_file(path: String) -> Result<ConnectionsFileSummaryDt
                 read_only: e.read_only,
             })
             .collect(),
+        skipped: skipped(s.skipped),
     })
 }
 
@@ -1884,6 +1934,7 @@ fn import_connections_file_unaudited(
             connections: r.connections as u32,
             folders: r.folders as u32,
             passwords: r.secrets as u32,
+            skipped: skipped(r.skipped),
         }),
         Err(e) => {
             for p in &stored {

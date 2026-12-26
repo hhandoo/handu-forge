@@ -79,16 +79,18 @@ class _ModelerPageState extends State<ModelerPage> {
 }
 
 Future<void> _newModel(BuildContext context, ModelerController ctl) async {
+  final project = ctl.app.project?.path;
   final r = await askNewModel(context);
   if (r != null) {
-    await ctl.create(r.$1, r.$2);
+    await ctl.create(r.$1, r.$2, project: project);
   }
 }
 
 Future<void> _importModel(BuildContext context, ModelerController ctl) async {
+  final project = ctl.app.project?.path;
   final path = await AppScope.of(context).dialogs.openLocation(label: 'Data model', extensions: const <String>['json']);
   if (path != null) {
-    await ctl.importFile(path);
+    await ctl.importFile(path, project: project);
   }
 }
 
@@ -160,13 +162,14 @@ class _ModelRow extends StatelessWidget {
   final ModelSummaryDto model;
 
   Future<void> _delete(BuildContext context) async {
+    final project = controller.app.project?.path;
     final ok = await confirmAction(
       context,
       title: 'Delete "${model.name}"?',
       message: 'The model is removed from the project. A copy is kept in the project history folder.',
     );
     if (ok) {
-      await controller.delete(model.id);
+      await controller.delete(model.id, project: project);
     }
   }
 
@@ -325,13 +328,15 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
     }
     final sel = _ctl.selectedEntities.toList();
     final r = await askRelationship(context, m, parent: sel.isNotEmpty ? sel.first : null, child: sel.length > 1 ? sel[1] : null);
-    if (r != null) {
+    // The choice was made for the tables of that model.
+    if (r != null && identical(_ctl.model, m)) {
       _ctl.addRelationship(r.$1, r.$2, r.$3);
     }
   }
 
   Future<void> _suggest() async {
     final app = AppScope.of(context).app;
+    final m = _ctl.model;
     final List<RelationshipSuggestionDto> list;
     try {
       list = await _ctl.suggestions();
@@ -339,12 +344,11 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
       app.notify('Could not suggest relationships: ${describeError(e)}', isError: true);
       return;
     }
-    final m = _ctl.model;
-    if (!mounted || m == null) {
+    if (!mounted || m == null || !identical(_ctl.model, m)) {
       return;
     }
     final chosen = await chooseSuggestions(context, m, list);
-    if (chosen != null) {
+    if (chosen != null && identical(_ctl.model, m)) {
       _ctl.acceptSuggestions(chosen);
     }
   }
@@ -373,13 +377,14 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
     if (m == null) {
       return;
     }
+    final project = _ctl.app.project?.path;
     final ok = await confirmAction(
       context,
       title: 'Delete "${m.name}"?',
       message: 'The model is removed from the project. A copy is kept in the project history folder.',
     );
     if (ok) {
-      await _ctl.delete(m.id);
+      await _ctl.delete(m.id, project: project);
     }
   }
 

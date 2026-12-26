@@ -392,7 +392,7 @@ void main() {
     final imported = await modeler.reverseEngineer(source, 'main', null, 'Shop');
     await tester.pumpAndSettle();
     expect(imported, isNotNull);
-    expect(imported!.truncated, 0);
+    expect(imported!.skipped, isEmpty);
     final m = modeler.model!;
     expect(m.dialect, 'sqlite');
     expect(m.entities.map((EntityDoc e) => e.name).toSet(), <String>{'customers', 'orders'});
@@ -435,6 +435,52 @@ void main() {
     final back = ModelDoc.fromJson(roundTrip.modelJson);
     expect(back.entities.map((EntityDoc e) => e.name).toSet(), <String>{'customers', 'orders', 'reviews'});
     expect(back.relationships, hasLength(2));
+
+    // Chosen tables into the model that is open, with progress: nothing is
+    // saved, and an import cancelled before it began has no result.
+    final job = nextOperation();
+    final events = await engine
+        .importModelFromConnection(
+          job,
+          target,
+          'main',
+          const <TableRefDto>[TableRefDto(name: 'reviews'), TableRefDto(name: 'gone')],
+          '',
+          intoModelJson: roundTrip.modelJson,
+        )
+        .toList();
+    expect((events.first.done, events.first.total), (0, 2));
+    expect(events.last.result!.skipped.single.table, 'gone');
+    final early = nextOperation();
+    await engine.cancelModelImport(early);
+    final cancelled = await engine.importModelFromConnection(early, target, 'main', const <TableRefDto>[
+      TableRefDto(name: 'reviews'),
+    ], 'No').toList();
+    expect((cancelled.last.cancelled, cancelled.last.result), (true, null));
+
+    // The app runs with a given folder here, so there is nothing to move.
+    final where = await engine.storageInfo();
+    expect((where.isOverride, where.relocation), (true, null));
+    expect(await engine.relocationPlan(), isNull);
+    expect((await engine.runRelocation().toList()).single.finished, isTrue);
+
+    // Failures of operations on environments arrive as events, not as errors.
+    final plan = await engine
+        .pythonPlan(
+          nextOperation(),
+          const PythonPlanRequestDto(
+            env: 'nowhere',
+            action: 'uninstall',
+            requirements: <String>[],
+            wheels: <String>[],
+            upgrade: false,
+            packages: <String>['x'],
+            findLinks: <String>[],
+          ),
+        )
+        .toList();
+    expect(plan.last.kind, 'failed');
+    expect(plan.last.text, contains('nowhere'));
     await modeler.open(m.id);
 
     // Many-to-many resolves into a bridge table with two relationships.

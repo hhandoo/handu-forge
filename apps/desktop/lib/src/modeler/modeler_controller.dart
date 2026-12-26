@@ -158,16 +158,16 @@ class ModelerController extends ChangeNotifier {
     }
   }
 
-  Future<bool> create(String name, String dialect) => _run(() async {
-    await _openInstead(() => engine.createModel(name, dialect));
+  /// Make a model in [project], where it was asked for; by default the open one.
+  Future<bool> create(String name, String dialect, {String? project}) => _run(() async {
+    await _openInstead(() => engine.createModel(name, dialect), project: project);
     await refresh();
   });
 
   Future<bool> open(String id) => _run(() => _openInstead(() => engine.loadModel(id)));
 
-  /// Another model may only take the place of a saved one.
-  Future<void> _saveOpenModel() async {
-    final project = _projectPath;
+  /// Another model may only take the place of a saved one, in [project].
+  Future<void> _saveOpenModel(String? project) async {
     if (!await flush()) {
       throw Exception('"${model?.name}" is not saved, so it stays open.');
     }
@@ -181,14 +181,14 @@ class ModelerController extends ChangeNotifier {
     }
   }
 
-  /// Show the model [read] returns in place of the open one.
-  Future<void> _openInstead(Future<String> Function() read) async {
-    final project = _projectPath;
-    await _saveOpenModel();
+  /// Show the model [read] returns in place of the open one, if [project] (by
+  /// default the open one) is still open.
+  Future<void> _openInstead(Future<String> Function() read, {String? project}) async {
+    final from = project ?? _projectPath;
+    await _saveOpenModel(from);
     final doc = ModelDoc.fromJson(await read());
     // The open model could still be edited while the engine worked.
-    await _saveOpenModel();
-    _checkProject(project);
+    await _saveOpenModel(from);
     _open(doc);
   }
 
@@ -222,15 +222,16 @@ class ModelerController extends ChangeNotifier {
   }
 
   /// Move the model's file into the project's history (it can be restored
-  /// from there); callers confirm first.
-  Future<bool> delete(String id) => _run(() async {
-    final project = _projectPath;
+  /// from there); callers confirm first. It was asked for in [project], by
+  /// default the open one.
+  Future<bool> delete(String id, {String? project}) => _run(() async {
+    final from = project ?? _projectPath;
     // The copy in the history is the file, so it must hold the last edits.
     if (!await flush() && model?.id == id) {
       throw Exception('"${model?.name}" is not saved, so it was not deleted: the copy in the history would lack your changes.');
     }
     await _saver.exclusive(() async {
-      _checkProject(project);
+      _checkProject(from);
       await engine.deleteModel(id);
       if (model?.id == id) {
         _reset();
@@ -240,11 +241,12 @@ class ModelerController extends ChangeNotifier {
     await refresh();
   });
 
-  /// Copy the model file at [path] into the project and open it. The engine
+  /// Copy the model file at [path] into [project], where it was asked for (by
+  /// default the open one), and open it. The engine
   /// checks the file before it writes, so a refused one leaves nothing behind.
-  Future<bool> importFile(String path) => _run(() async {
+  Future<bool> importFile(String path, {String? project}) => _run(() async {
     // The stored model itself, not its id; its id may differ from the file's.
-    await _openInstead(() => engine.importModelFile(path));
+    await _openInstead(() => engine.importModelFile(path), project: project);
     await refresh();
   });
 
@@ -256,11 +258,21 @@ class ModelerController extends ChangeNotifier {
     }
   });
 
-  /// Import a database schema from an open connection as a new model.
-  Future<ReverseResultDto?> reverseEngineer(String connectionId, String database, String? schema, String name) async {
-    ReverseResultDto? result;
+  /// Import a database schema from an open connection as a new model of
+  /// [project], where it was asked for; by default the open one.
+  Future<ModelImportResultDto?> reverseEngineer(
+    String connectionId,
+    String database,
+    String? schema,
+    String name, {
+    String? project,
+  }) async {
+    ModelImportResultDto? result;
     final ok = await _run(() async {
-      await _openInstead(() async => (result = await engine.reverseEngineerModel(connectionId, database, schema, name)).modelJson);
+      await _openInstead(
+        () async => (result = await engine.reverseEngineerModel(connectionId, database, schema, name)).modelJson,
+        project: project,
+      );
       await refresh();
     });
     return ok ? result : null;
@@ -268,12 +280,14 @@ class ModelerController extends ChangeNotifier {
 
   // ---- versions -----------------------------------------------------------------
 
-  Future<bool> saveVersion(String label) => _run(() async {
+  /// Keep a version of the open model, asked for in [project] (by default the
+  /// open one).
+  Future<bool> saveVersion(String label, {String? project}) => _run(() async {
+    final from = project ?? _projectPath;
     final m = model;
     if (m != null) {
-      final project = _projectPath;
       await flush();
-      _checkProject(project);
+      _checkProject(from);
       await engine.saveModelVersion(m.toJson(), label);
       app.notify('Saved version "$label"');
     }
@@ -287,9 +301,12 @@ class ModelerController extends ChangeNotifier {
   }
 
   /// Replace the open model with a saved version. The replacement can be
-  /// undone and is saved like any other edit.
-  Future<bool> restoreVersion(String path) => _run(() async {
+  /// undone and is saved like any other edit. It was asked for in [project],
+  /// by default the open one.
+  Future<bool> restoreVersion(String path, {String? project}) => _run(() async {
+    final from = project ?? _projectPath;
     final doc = ModelDoc.fromJson(await engine.loadModelVersion(path));
+    _checkProject(from);
     final m = model;
     if (m == null) {
       return;
@@ -671,7 +688,8 @@ class ModelerController extends ChangeNotifier {
           parent: s.parentId,
           child: s.childId,
           cardinality: s.cardinality,
-          columns: <ColumnPairDoc>[ColumnPairDoc(parent: s.parentColumnId, child: s.childColumnId)],
+          columns: <ColumnPairDoc>[for (final p in s.columns) ColumnPairDoc(parent: p.parent, child: p.child)],
+          extra: <String, Object?>{'origin': 'suggested'},
         );
         m.relationships.add(rel);
       }

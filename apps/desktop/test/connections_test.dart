@@ -7,6 +7,7 @@ import 'package:handu_forge/src/app/app_controller.dart';
 import 'package:handu_forge/src/app/scope.dart';
 import 'package:handu_forge/src/connections/connection_dialogs.dart';
 import 'package:handu_forge/src/connections/connections_controller.dart';
+import 'package:handu_forge/src/connections/connections_page.dart' show columnValue, foreignKeyTarget;
 import 'package:handu_forge/src/connections/database_location_dialog.dart';
 import 'package:handu_forge/src/engine/engine.dart';
 import 'package:handu_forge/src/platform/file_dialogs.dart';
@@ -797,8 +798,9 @@ void main() {
         hasPasswords: true,
         passwordsBound: true,
         entries: <ConnectionsFileEntryDto>[entry('Prod', 'db.prod', TlsModeDto.verifyFull), entry('Old', 'db.old', TlsModeDto.disable)],
+        skipped: const <SkippedConnectionDto>[SkippedConnectionDto(name: 'Lake', reason: 'this version does not know "lake"')],
       );
-    await pumpConnections(tester, engine, dialogs: const PickDialogs('/in/connections.json'));
+    final scope = await pumpConnections(tester, engine, dialogs: const PickDialogs('/in/connections.json'));
     await tester.tap(find.byTooltip('Import connections'));
     await tester.pumpAndSettle();
 
@@ -810,11 +812,13 @@ void main() {
     expect(old.textSpan!.toPlainText(), contains('db.old:5432'));
     expect(old.textSpan!.toPlainText(), contains('not encrypted'));
     expect(find.byKey(const Key('import.unboundWarning')), findsNothing, reason: 'the passwords are bound');
+    expect(tester.widget<Text>(find.byKey(const Key('import.skipped'))).data, contains('Lake: this version does not know "lake"'));
 
     await tester.tap(find.byKey(const Key('import.confirm')));
     await tester.pumpAndSettle();
     await enterPassphrase(tester);
     expect(engine.connectionImports, <(String?, bool)>[('export-pass', false)]);
+    expect(scope.app.notifications.records.first.notice.message, endsWith('Left out: Lake.'));
   });
 
   testWidgets('passwords of an older export are imported only when the user confirms them', (WidgetTester tester) async {
@@ -825,6 +829,7 @@ void main() {
         hasPasswords: true,
         passwordsBound: false,
         entries: <ConnectionsFileEntryDto>[entry('Prod', 'db.prod', TlsModeDto.verifyFull)],
+        skipped: const <SkippedConnectionDto>[],
       );
     final scope = await pumpConnections(tester, engine, dialogs: const PickDialogs('/in/old.json'));
 
@@ -936,5 +941,41 @@ void main() {
     expect(await ctl.reconnect('conn-0'), isFalse);
     expect(ctl.isConnected('conn-0'), isFalse);
     expect(app.notifications.records.first.notice.message, contains('connect again'));
+  });
+
+  test('what the engine reads of columns and foreign keys is written out', () {
+    ColumnInfoDto column({String? value, bool identity = false, String? generated, String? onUpdate}) => ColumnInfoDto(
+      name: 'c',
+      dataType: 'integer',
+      nullable: true,
+      defaultValue: value,
+      primaryKey: false,
+      comment: '',
+      identity: identity,
+      generated: generated,
+      onUpdate: onUpdate,
+    );
+    expect(columnValue(column()), '');
+    expect(columnValue(column(value: '0')), '0');
+    expect(columnValue(column(value: "nextval('s')", identity: true)), 'numbered by the database');
+    expect(columnValue(column(generated: 'a + 1')), 'calculated: a + 1');
+    expect(columnValue(column(value: 'now()', onUpdate: 'now()')), 'now(), on update now()');
+
+    ConstraintInfoDto key({String? schema, String? onDelete, bool enforced = true}) => ConstraintInfoDto(
+      name: 'fk',
+      kind: 'foreign_key',
+      columns: const <String>['a'],
+      referencedTable: 'users',
+      referencedSchema: schema,
+      referencedColumns: const <String>['id', 'part'],
+      onDelete: onDelete,
+      enforced: enforced,
+      definition: '',
+    );
+    expect(foreignKeyTarget(key()), 'users(id, part)');
+    expect(
+      foreignKeyTarget(key(schema: 'auth', onDelete: 'set_null', enforced: false)),
+      'auth.users(id, part), on delete set null, not enforced',
+    );
   });
 }

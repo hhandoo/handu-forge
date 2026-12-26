@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
@@ -640,6 +641,7 @@ void main() {
         manual: <String>['table audit is not in the model and is left as it is'],
         script: '-- script',
         issues: <ModelIssueDto>[],
+        untested: true,
       );
     final scope = await pumpModeler(tester, engine);
     engine.modelFiles['m1'] = shopJson();
@@ -660,6 +662,7 @@ void main() {
     expect(find.text('Changes to the database'), findsOneWidget);
     expect(find.text('Add column orders.note'), findsOneWidget);
     expect(find.text('May lose data'), findsOneWidget, reason: 'only the drop is flagged');
+    expect(find.textContaining('have not been tested against a server'), findsOneWidget);
     expect(find.text('table audit is not in the model and is left as it is'), findsOneWidget);
 
     // Asking to drop missing tables compares again with that option.
@@ -714,6 +717,7 @@ void main() {
       manual: <String>[],
       script: '',
       issues: <ModelIssueDto>[ModelIssueDto(severity: 'error', code: 'invalid_type', message: 'orders.total has an invalid type')],
+      untested: false,
     );
     await compare();
     expect(find.text('Fix the model first'), findsOneWidget);
@@ -727,10 +731,11 @@ void main() {
         RelationshipSuggestionDto(
           parentId: 'e1',
           childId: 'e2',
-          parentColumnId: 'e1c1',
-          childColumnId: 'e2c2',
+          columns: <ColumnPairDto>[ColumnPairDto(parent: 'e1c1', child: 'e2c2')],
           cardinality: 'one_to_many',
-          reason: 'test suggestion',
+          childOptional: true,
+          confidence: 'high',
+          evidence: <String>['test suggestion'],
         ),
       ];
     final scope = await pumpModeler(tester, engine);
@@ -753,6 +758,7 @@ void main() {
     await tester.pumpAndSettle();
     final rel = scope.modeler.model!.relationships.single;
     expect((rel.parent, rel.child, rel.columns.single.child), ('e1', 'e2', 'e2c2'));
+    expect(rel.toMap()['origin'], 'suggested');
   });
 
   testWidgets('unsaved edits are saved before the project closes', (WidgetTester tester) async {
@@ -808,7 +814,7 @@ void main() {
   });
 
   testWidgets('import from a connected database opens the new model', (WidgetTester tester) async {
-    final engine = FakeEngine();
+    final engine = FakeEngine()..importSkipped = const <SkippedTableDto>[SkippedTableDto(table: 'audit', reason: 'permission denied')];
     final scope = await pumpModeler(tester, engine);
     final profile = await scope.connections.save(request('Warehouse', password: 'secret'));
     await scope.connections.connect(profile!.id);
@@ -825,6 +831,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(engine.calls, contains('reverseEngineerModel:${profile.id}:app:public'));
     expect(scope.modeler.model?.entities.single.name, 'customers');
+    // What was left out is listed with the reason.
+    expect(find.text('1 table left out'), findsOneWidget);
+    expect(find.text('audit: permission denied'), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
   });
 
   testWidgets('importing a model file opens the imported model', (WidgetTester tester) async {
@@ -1297,4 +1308,144 @@ void main() {
       }
     });
   }
+
+  // The file is one the engine wrote; crates/bridge/tests/modeler.rs reads it too.
+  group('a model of format 2', () {
+    Map<String, Object?> file() =>
+        jsonDecode(File('../../crates/bridge/tests/data/format2.hdm.json').readAsStringSync()) as Map<String, Object?>;
+    ModelDoc open() => ModelDoc.fromMap(file());
+
+    test('keeps everything the app does not know', () {
+      final m = file();
+      expect(m['format_version'], 2);
+      expect(m['source'], isNotNull);
+      final entities = (m['entities']! as List<Object?>).cast<Map<String, Object?>>();
+      for (final k in const <String>['uniques', 'indexes', 'checks', 'notes']) {
+        expect(entities.any((Map<String, Object?> e) => e.containsKey(k)), isTrue, reason: k);
+      }
+      final columns = entities.expand((Map<String, Object?> e) => (e['columns']! as List<Object?>).cast<Map<String, Object?>>());
+      for (final k in const <String>['native', 'identity', 'stored', 'collation', 'on_update']) {
+        expect(columns.any((Map<String, Object?> c) => c.containsKey(k)), isTrue, reason: k);
+      }
+      expect(jsonDecode(open().toJson()), m);
+      expect(jsonDecode(open().copy().toJson()), m);
+    });
+
+    testWidgets('and goes back to the engine whole after an edit', (WidgetTester tester) async {
+      final engine = FakeEngine();
+      final scope = await pumpModeler(tester, engine);
+      final m = file();
+      final id = m['id']! as String;
+      engine.modelFiles[id] = jsonEncode(m);
+      await scope.modeler.open(id);
+      scope.modeler.edit((ModelDoc d) => d.entities.first.description = 'edited');
+      expect(await scope.modeler.flush(), isTrue);
+      ((m['entities']! as List<Object?>).first! as Map<String, Object?>)['description'] = 'edited';
+      expect(jsonDecode(engine.modelFiles[id]!), m);
+      scope.modeler.undo();
+      expect(await scope.modeler.flush(), isTrue);
+      expect(jsonDecode(engine.modelFiles[id]!), file());
+    });
+
+    test('loses the keys and indexes of a column that is removed, and no others', () {
+      final m = open();
+      List<Object?> keys(EntityDoc e, String kind) => e.extra[kind] as List<Object?>? ?? const <Object?>[];
+      final e = m.entities.firstWhere((EntityDoc e) => keys(e, 'indexes').isNotEmpty);
+      final before = keys(e, 'indexes').length + keys(e, 'uniques').length;
+      final first = (keys(e, 'indexes').first! as Map<String, Object?>)['columns']! as List<Object?>;
+      final gone = first.first! as String;
+      m.removeColumn(e.id, gone);
+      final left = <Object?>[...keys(e, 'indexes'), ...keys(e, 'uniques')];
+      expect(left.length, lessThan(before));
+      expect(jsonEncode(left), isNot(contains('"$gone"')));
+    });
+
+    test('a new type is no longer the spelling of the database', () {
+      final c = open().entities.expand((EntityDoc e) => e.columns).firstWhere((ColumnDoc c) => c.extra['native'] != null);
+      c.dataType = c.dataType;
+      expect(c.toMap()['native'], isNotNull);
+      c.dataType = 'varchar(9)';
+      expect(c.toMap().containsKey('native'), isFalse);
+      expect(c.toMap()['data_type'], 'varchar(9)');
+    });
+
+    test('set default is an action that has a name', () {
+      expect(RelationshipDoc.actions, contains('set_default'));
+      expect(RelationshipDoc.actionLabel('set_default'), 'Set default');
+    });
+  });
+
+  testWidgets('a suggestion over several columns names them all and keeps every pair', (WidgetTester tester) async {
+    final engine = FakeEngine()
+      ..modelSuggestions = const <RelationshipSuggestionDto>[
+        RelationshipSuggestionDto(
+          parentId: 'e1',
+          childId: 'e2',
+          columns: <ColumnPairDto>[
+            ColumnPairDto(parent: 'e1c1', child: 'e2c1'),
+            ColumnPairDto(parent: 'e1c2', child: 'e2c2'),
+          ],
+          cardinality: 'one_to_one',
+          childOptional: false,
+          confidence: 'medium',
+          evidence: <String>['the same names', 'a unique key'],
+        ),
+      ];
+    final scope = await pumpModeler(tester, engine);
+    engine.modelFiles['m1'] = shopJson();
+    await scope.modeler.open('m1');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Suggest relationships'));
+    await tester.pumpAndSettle();
+    expect(find.text('customers.(id, name) → orders.(id, total)'), findsOneWidget);
+    expect(find.text('the same names; a unique key'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey<String>('suggestion-0')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add 1'));
+    await tester.pumpAndSettle();
+    expect(scope.modeler.model!.relationships.single.columns.map((ColumnPairDoc p) => (p.parent, p.child)), <(String, String)>[
+      ('e1c1', 'e2c1'),
+      ('e1c2', 'e2c2'),
+    ]);
+  });
+
+  testWidgets('what was asked in one project does not happen in the next', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    final scope = await pumpModeler(tester, engine);
+    final ctl = scope.modeler;
+    engine.modelFiles['m1'] = shopJson();
+    await ctl.refresh();
+    await tester.pumpAndSettle();
+    int refusals() => scope.app.notifications.records.where((r) => r.notice.message.contains('project changed')).length;
+
+    // The question is open while the project changes: a copy has the same models.
+    await tester.tap(find.byTooltip('Delete model'));
+    await tester.pumpAndSettle();
+    await scope.app.openProject('/other/copy.hdw');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    expect(engine.modelFiles.keys, <String>['m1']);
+    expect(refusals(), 1);
+
+    await tester.tap(find.byTooltip('New model'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'Sales');
+    await scope.app.openProject('/other/third.hdw');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Create model'));
+    await tester.pumpAndSettle();
+    expect(engine.modelFiles.keys, <String>['m1']);
+    expect(refusals(), 2);
+
+    const was = '/other/copy.hdw';
+    expect(await ctl.importFile('/shared/sales.hdm.json', project: was), isFalse);
+    expect(await ctl.reverseEngineer('c1', 'app', null, 'Imported', project: was), isNull);
+    expect(engine.modelFiles.keys, <String>['m1'], reason: 'the engine was not asked');
+    await ctl.open('m1');
+    expect(await ctl.saveVersion('v1', project: was), isFalse);
+    expect(await ctl.restoreVersion('m1#0', project: was), isFalse);
+    expect(engine.calls.where((String c) => c.startsWith('saveModelVersion')), isEmpty);
+    await tester.pumpAndSettle();
+  });
 }

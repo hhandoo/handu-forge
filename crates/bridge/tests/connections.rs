@@ -366,3 +366,25 @@ fn drivers_are_described_in_full() {
     let my = &drivers[1].sql;
     assert_eq!((my.lexer.as_str(), my.ident_open.as_str()), ("mysql", "`"));
 }
+
+/// Connections of engines this version does not know are left out, and the
+/// person is told: before the import, and by its result.
+#[test]
+fn an_import_says_which_connections_it_leaves_out() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("export.json");
+    std::fs::write(
+        &path,
+        serde_json::json!({
+            "format": "handu-connections", "version": 2,
+            "exported_at": "2026-01-01T00:00:00Z", "folders": [], "secrets": null,
+            "connections": [{ "id": "x", "name": "Lake", "config": { "driver": "no_such_engine" } }],
+        })
+        .to_string(),
+    )
+    .expect("write");
+    let s = conns::inspect_connections_file(path.display().to_string()).expect("inspect");
+    assert_eq!((s.connections, s.skipped.len()), (0, 1));
+    assert_eq!(s.skipped[0].name, "Lake");
+    assert!(s.skipped[0].reason.contains("no_such_engine"));
+}

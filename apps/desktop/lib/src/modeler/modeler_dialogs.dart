@@ -200,9 +200,12 @@ class _SuggestionsDialogState extends State<_SuggestionsDialog> {
   String _describe(RelationshipSuggestionDto s) {
     final p = widget.model.entity(s.parentId);
     final c = widget.model.entity(s.childId);
-    final pc = p?.column(s.parentColumnId)?.name ?? '?';
-    final cc = c?.column(s.childColumnId)?.name ?? '?';
-    return '${p?.name ?? '?'}.$pc → ${c?.name ?? '?'}.$cc';
+    String names(EntityDoc? e, Iterable<String> ids) {
+      final all = <String>[for (final id in ids) e?.column(id)?.name ?? '?'];
+      return '${e?.name ?? '?'}.${all.length == 1 ? all.single : '(${all.join(', ')})'}';
+    }
+
+    return '${names(p, s.columns.map((ColumnPairDto x) => x.parent))} → ${names(c, s.columns.map((ColumnPairDto x) => x.child))}';
   }
 
   @override
@@ -231,7 +234,7 @@ class _SuggestionsDialogState extends State<_SuggestionsDialog> {
                     controlAffinity: ListTileControlAffinity.leading,
                     value: _chosen.contains(i),
                     title: Text(_describe(widget.suggestions[i])),
-                    subtitle: Text(widget.suggestions[i].reason),
+                    subtitle: Text(widget.suggestions[i].evidence.join('; ')),
                     secondary: Text(
                       RelationshipDoc.cardinalityLabel(widget.suggestions[i].cardinality),
                       style: context.text.bodySmall?.copyWith(color: context.hds.textMuted),
@@ -542,6 +545,12 @@ class _MigrationDialogState extends State<MigrationDialog> {
                 key: const ValueKey<String>('migration-plan'),
                 children: <Widget>[
                   for (final i in plan.issues) IssueTile(issue: i),
+                  if (plan.untested && plan.steps.isNotEmpty)
+                    _PlanRow(
+                      icon: Icons.info_outline,
+                      color: c.info,
+                      title: 'Changes to this kind of database have not been tested against a server. Read the script before you run it.',
+                    ),
                   if (same)
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: HdsSpace.lg),
@@ -636,6 +645,7 @@ class _PlanRow extends StatelessWidget {
 /// Pick an open connection and database, then import its schema.
 Future<void> reverseEngineerFlow(BuildContext context, ModelerController ctl) async {
   final scope = AppScope.of(context);
+  final project = scope.app.project?.path;
   final target = await showDialog<DatabaseLocation>(
     context: context,
     builder: (BuildContext context) => DatabaseLocationDialog(
@@ -653,23 +663,48 @@ Future<void> reverseEngineerFlow(BuildContext context, ModelerController ctl) as
   final DatabaseLocation(connectionId: id, database: db, :schema) = target;
   final database = db;
   final name = scope.connections.profile(id)?.name ?? database;
-  final r = await ctl.reverseEngineer(id, database, schema, schema == null ? '$name $database' : '$name $database.$schema');
+  final r = await ctl.reverseEngineer(
+    id,
+    database,
+    schema,
+    schema == null ? '$name $database' : '$name $database.$schema',
+    project: project,
+  );
   if (r == null) {
     return;
   }
   final notes = <String>[
-    if (r.truncated > 0) '${countOf(r.truncated, 'table')} left out (import limit)',
     if (r.unresolvedForeignKeys.isNotEmpty)
       r.unresolvedForeignKeys.length == 1
           ? '1 foreign key points outside the import'
           : '${r.unresolvedForeignKeys.length} foreign keys point outside the import',
   ];
   scope.app.notify('Imported "${ctl.model?.name}"${notes.isEmpty ? '' : '. ${notes.join('; ')}.'}');
+  // What the model lacks is not only counted.
+  final missing = <String>[for (final t in r.skipped) '${t.table}: ${t.reason}', ...r.warnings];
+  if (missing.isNotEmpty && context.mounted) {
+    await showDialog<void>(
+      context: context,
+      builder: (BuildContext context) => HdsDialog(
+        title: r.skipped.isEmpty ? 'Notes on the import' : '${countOf(r.skipped.length, 'table')} left out',
+        width: HdsSize.dialogLg,
+        content: Column(
+          key: const ValueKey<String>('import-notes'),
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          spacing: HdsSpace.md,
+          children: <Widget>[for (final m in missing) Text(m)],
+        ),
+        actions: <Widget>[TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Close'))],
+      ),
+    );
+  }
 }
 
 /// Save a named version or restore an earlier one.
 Future<void> showVersions(BuildContext context, ModelerController ctl) async {
   final app = AppScope.of(context).app;
+  final project = app.project?.path;
   final List<ModelVersionDto> versions;
   try {
     versions = await ctl.versions();
@@ -703,7 +738,7 @@ Future<void> showVersions(BuildContext context, ModelerController ctl) async {
                         const SizedBox(width: HdsSpace.md),
                         TextButton(
                           onPressed: () async {
-                            if (await ctl.restoreVersion(v.path)) {
+                            if (await ctl.restoreVersion(v.path, project: project)) {
                               app.notify('Restored "${name(v)}". Undo returns to the previous state.');
                               if (context.mounted) {
                                 Navigator.of(context).pop();
@@ -722,7 +757,7 @@ Future<void> showVersions(BuildContext context, ModelerController ctl) async {
         FilledButton(
           onPressed: () async {
             final label = await askText(context, title: 'Save version', label: 'Label', confirm: 'Save version');
-            if (label != null && label.trim().isNotEmpty && await ctl.saveVersion(label.trim()) && context.mounted) {
+            if (label != null && label.trim().isNotEmpty && await ctl.saveVersion(label.trim(), project: project) && context.mounted) {
               Navigator.of(context).pop();
             }
           },

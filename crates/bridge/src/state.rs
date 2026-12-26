@@ -226,13 +226,26 @@ fn start_logging(paths: &AppPaths) {
     }
 }
 
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// Do something with the data folders that must not happen while they are
+/// open. The engine cannot start meanwhile.
+pub(crate) fn before_init<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
+    let _guard = ONE_AT_A_TIME.lock();
+    if STATE.get().is_some() {
+        return Err(anyhow!(
+            "your data is in use now; this can only be done before the app opens it"
+        ));
+    }
+    work()
+}
+
 /// Initialise once. Subsequent calls return the existing state; after a
 /// failure the next call tries again. The steps are recorded in
 /// [`crate::startup`] and a failure in the local log. `paths` is part of
 /// the first step: finding the folders can take a while (on macOS older
 /// data is copied) and can fail.
 pub fn init(paths: impl FnOnce() -> Result<AppPaths>) -> Result<&'static AppState> {
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _guard = ONE_AT_A_TIME.lock();
     if let Some(s) = STATE.get() {
         return Ok(s);
@@ -250,9 +263,12 @@ pub fn init(paths: impl FnOnce() -> Result<AppPaths>) -> Result<&'static AppStat
 }
 
 fn init_steps(paths: AppPaths) -> Result<&'static AppState> {
-    let folders = paths
-        .ensure()
-        .context("creating application data directories");
+    let folders = paths.ensure().with_context(|| {
+        format!(
+            "creating application data directories: {} cannot be used",
+            paths.data_dir.display()
+        )
+    });
     if folders.is_err() {
         // The log folder may still be usable, for the reason.
         start_logging(&paths);
@@ -266,7 +282,12 @@ fn init_steps(paths: AppPaths) -> Result<&'static AppState> {
             .context("reading this computer's approval key")?,
     );
     let (store, report) = AppStore::open(&paths.app_database(), &paths.backups_dir())
-        .context("opening application metadata")?;
+        .with_context(|| {
+            format!(
+                "opening application metadata in {}",
+                paths.data_dir.display()
+            )
+        })?;
     startup::enter(Stage::Settings);
     let settings: NetworkSettings = store.get_pref(PREF_NETWORK)?.unwrap_or_default();
     let state = AppState {

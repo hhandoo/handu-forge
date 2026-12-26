@@ -710,7 +710,8 @@ void main() {
     dialogs.folders.add('/wheels');
     await tester.tap(find.byKey(key('nb-pkg-requirements')));
     await settle(tester);
-    expect(engine.calls, contains('pythonEnvInstall:etl::/wheels/requirements.txt:/wheels'));
+    expect(engine.calls, contains('pythonPlan:install:etl::/wheels/requirements.txt'));
+    expect(find.byKey(key('nb-pkg-from-file')), findsOneWidget);
     dialogs.saves.add('/exports/requirements.txt');
     await tester.tap(find.byKey(key('nb-pkg-export')));
     await settle(tester);
@@ -851,7 +852,7 @@ void main() {
     final engine = withNotebook(<NotebookCellDto>[code('a', '1')]);
     engine.addNotebook('a notebook with a rather long name for the toolbar', <NotebookCellDto>[code('b', '2')]);
     engine.warehouses['a-warehouse-with-a-long-name'] = FakeWarehouse();
-    await engine.pythonEnvCreate('an-environment-with-a-long-name', inherit: true);
+    engine.addPythonEnv('an-environment-with-a-long-name');
     final scope = await pumpNotebooks(tester, engine, size: const Size(1280, 720));
     await scope.notebooks.open('notebooks/a notebook with a rather long name for the toolbar.ipynb');
     await settle(tester);
@@ -2074,7 +2075,7 @@ void main() {
     testWidgets('the toolbar fits a ${size.width.toInt()} px window; the state is at its right side', (WidgetTester tester) async {
       final engine = withNotebook(<NotebookCellDto>[code('a', '1')]);
       engine.warehouses['a-warehouse-with-a-long-name'] = FakeWarehouse();
-      await engine.pythonEnvCreate('an-environment-with-a-long-name', inherit: true);
+      engine.addPythonEnv('an-environment-with-a-long-name');
       final scope = await pumpNotebooks(tester, engine, size: size);
       final nb = scope.notebooks;
       await nb.open('notebooks/analysis.ipynb');
@@ -2175,5 +2176,68 @@ void main() {
       );
       expect(find.text(text), findsOneWidget);
     }
+  });
+
+  testWidgets('a change of packages with warnings is shown before it is made', (WidgetTester tester) async {
+    final engine = FakeEngine()..addPythonEnv('etl');
+    engine.pythonEnvsByName['etl']!.addAll(<PythonPackageDto>[
+      FakeEngine.package('numpy', '2.0'),
+      FakeEngine.package('pandas', '3.0', requiredBy: const <String>[]),
+    ]);
+    engine.pythonPlanWarnings = const <String>['pandas needs numpy'];
+    final scope = await pumpNotebooks(tester, engine);
+    Future<void> remove() async {
+      await tester.tap(find.byKey(key('nb-pkg-remove-numpy')));
+      await settle(tester);
+      await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
+      await settle(tester);
+    }
+
+    await tester.tap(find.byKey(key('nb-env-packages-etl')));
+    await settle(tester);
+    await remove();
+    expect(find.text('Remove numpy 2.0\n\npandas needs numpy'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await settle(tester);
+    expect(engine.calls.where((String c) => c.startsWith('pythonApply')), isEmpty);
+    expect(find.byKey(key('nb-pkg-numpy')), findsOneWidget);
+
+    await remove();
+    await tester.tap(find.text('Change packages'));
+    await settle(tester);
+    expect(find.byKey(key('nb-pkg-numpy')), findsNothing);
+
+    // A failed change says why, and the list stays.
+    engine
+      ..pythonPlanWarnings = const <String>[]
+      ..pythonOpEvents = Stream<PythonOpEventDto>.value(FakeEngine.pythonEvent('failed', text: 'the disk is full'));
+    await tester.tap(find.byKey(key('nb-pkg-remove-pandas')));
+    await settle(tester);
+    await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
+    await settle(tester);
+    expect(find.byKey(key('nb-pkg-pandas')), findsOneWidget);
+    expect(scope.app.notifications.records.first.notice.message, contains('the disk is full'));
+  });
+
+  testWidgets('a copy of the Python of the app is made only when the person agrees', (WidgetTester tester) async {
+    final engine = FakeEngine()..pythonCopyNeeded = 'An environment needs a copy of Python (90 MB).';
+    await pumpNotebooks(tester, engine);
+    Future<void> create() async {
+      await tester.tap(find.byKey(key('nb-env-new')));
+      await settle(tester);
+      await tester.enterText(find.byKey(key('field-Name')), 'etl');
+      await tester.tap(find.byKey(key('fields-confirm')));
+      await settle(tester);
+      expect(find.text('An environment needs a copy of Python (90 MB).'), findsOneWidget);
+    }
+
+    await create();
+    await tester.tap(find.text('Cancel'));
+    await settle(tester);
+    expect(engine.pythonEnvsByName, isEmpty);
+    await create();
+    await tester.tap(find.text('Copy and create'));
+    await settle(tester);
+    expect(find.byKey(key('nb-env-etl')), findsOneWidget);
   });
 }

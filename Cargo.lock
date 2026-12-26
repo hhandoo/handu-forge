@@ -2063,6 +2063,7 @@ dependencies = [
  "hds-modeler",
  "hds-prep",
  "hds-project",
+ "hds-relocate",
  "hds-runtime",
  "hds-scheduler",
  "hds-service",

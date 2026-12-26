@@ -204,7 +204,8 @@ fn the_app_works_offline_and_makes_no_outside_connection() {
 
     // Notebooks, Python libraries, and a scheduled pipeline with a script.
     if let Some(py) = &python {
-        let status = nb::python_set_interpreter(Some(py.clone())).expect("python");
+        let status =
+            hds_bridge::api::python::python_set_interpreter(Some(py.clone())).expect("python");
         assert!(status.network_blocked, "offline mode cuts Python off");
         let doc = nb::notebook_create("Explore".into()).expect("notebook");
         let k = nb::kernel_start(doc.path.clone(), None).expect("kernel");

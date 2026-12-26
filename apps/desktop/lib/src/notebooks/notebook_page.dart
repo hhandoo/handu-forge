@@ -284,6 +284,7 @@ class _PythonPanel extends StatelessWidget {
     final source = switch (py?.source) {
       'configured' => 'chosen in this app',
       'bundled' => 'bundled with the app',
+      'copy' => 'the app\'s own copy of its Python',
       'development' => 'from HDS_PYTHON',
       _ => 'not set up',
     };
@@ -510,8 +511,21 @@ class _PythonPanel extends StatelessWidget {
           'A virtual environment made from the Python above, in the app\'s data folder. It can use the packages '
           'already installed there (such as ipykernel), and you add more from wheel files.',
     );
-    if (v != null && v[0].trim().isNotEmpty) {
-      await controller.createEnv(v[0], inherit: true);
+    if (v == null || v[0].trim().isEmpty) {
+      return;
+    }
+    final copy = await controller.createEnv(v[0], inherit: true);
+    if (copy != null && context.mounted) {
+      final ok = await confirmAction(
+        context,
+        title: 'Copy the app\'s Python?',
+        message: copy,
+        confirm: 'Copy and create',
+        destructive: false,
+      );
+      if (ok) {
+        await controller.createEnv(v[0], inherit: true, copyRuntime: true);
+      }
     }
   }
 
@@ -556,11 +570,44 @@ class _PackagesDialogState extends State<_PackagesDialog> {
     }
   }
 
+  /// Makes the planned changes. When the plan holds something the person
+  /// should know first, it is shown and has to be confirmed.
+  Future<void> _apply(PythonPlanDto? plan) async {
+    if (plan == null || !mounted) {
+      return;
+    }
+    if (plan.items.isEmpty) {
+      AppScope.of(context).app.notify('"${widget.env}" already has these packages.');
+      return;
+    }
+    if (plan.warnings.isNotEmpty) {
+      final ok = await confirmAction(
+        context,
+        title: 'Change the packages of "${widget.env}"?',
+        message: <String>[for (final i in plan.items) _change(i), '', ...plan.warnings].join('\n'),
+        confirm: 'Change packages',
+        destructive: false,
+      );
+      if (!ok) {
+        return;
+      }
+    }
+    if (await widget.controller.applyPlan(plan)) {
+      await _reload();
+    }
+  }
+
+  static String _change(PythonPlanItemDto i) => switch (i.action) {
+    'add' => 'Add ${i.name} ${i.to ?? ''}',
+    'remove' => 'Remove ${i.name} ${i.from ?? ''}',
+    _ => 'Change ${i.name} from ${i.from ?? '?'} to ${i.to ?? '?'}',
+  };
+
   Future<void> _installWheel() async {
     final dialogs = AppScope.of(context).dialogs;
     final p = await dialogs.openLocation(label: 'Wheel files', extensions: const <String>['whl']);
-    if (p != null && await widget.controller.install(widget.env, wheels: <String>[p])) {
-      await _reload();
+    if (p != null) {
+      await _apply(await widget.controller.planInstall(widget.env, wheels: <String>[p]));
     }
   }
 
@@ -571,8 +618,8 @@ class _PackagesDialogState extends State<_PackagesDialog> {
       return;
     }
     final folder = await dialogs.folder(confirm: 'Use this folder of wheels');
-    if (folder != null && await widget.controller.install(widget.env, requirements: req, findLinks: <String>[folder])) {
-      await _reload();
+    if (folder != null) {
+      await _apply(await widget.controller.planInstall(widget.env, requirements: req, findLinks: <String>[folder]));
     }
   }
 
@@ -592,8 +639,8 @@ class _PackagesDialogState extends State<_PackagesDialog> {
       confirm: 'Remove',
       destructive: true,
     );
-    if (ok && await widget.controller.uninstall(widget.env, p.name)) {
-      await _reload();
+    if (ok) {
+      await _apply(await widget.controller.planUninstall(widget.env, p.name));
     }
   }
 

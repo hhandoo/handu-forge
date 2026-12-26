@@ -248,7 +248,8 @@ Future<void> importConnections(BuildContext context, ConnectionsController ctl) 
   final r = await ctl.importFile(path, passphrase: passphrase, acceptUnboundPasswords: review.acceptUnbound);
   if (r != null) {
     scope.app.notify(
-      'Imported ${countLabel(r.connections, 'connection')}, ${countLabel(r.folders, 'folder')} and ${countLabel(r.passwords, 'password')}.',
+      'Imported ${countLabel(r.connections, 'connection')}, ${countLabel(r.folders, 'folder')} and ${countLabel(r.passwords, 'password')}.'
+      '${r.skipped.isEmpty ? '' : ' Left out: ${r.skipped.map((SkippedConnectionDto x) => x.name).join(', ')}.'}',
     );
   }
 }
@@ -350,6 +351,13 @@ class _ImportReviewDialogState extends State<_ImportReviewDialog> {
               ],
             ),
           ),
+          if (s.skipped.isNotEmpty)
+            Text(
+              key: const Key('import.skipped'),
+              'Left out, because this version cannot use them:\n'
+              '${s.skipped.map((SkippedConnectionDto x) => '${x.name}: ${x.reason}').join('\n')}',
+              style: TextStyle(color: c.warning),
+            ),
           if (unbound) ...<Widget>[
             Text(
               'This file was made by an older version, which did not tie its passwords to these settings: anyone who could '
@@ -1374,6 +1382,29 @@ Widget _table(BuildContext context, List<String> headers, List<List<String>> row
   );
 }
 
+/// Where the value of a new row comes from when none is given.
+String columnValue(ColumnInfoDto c) => <String>[
+  if (c.generated case final String g) 'calculated: $g',
+  if (c.identity) 'numbered by the database',
+  if (c.generated == null && !c.identity && c.defaultValue != null) c.defaultValue!,
+  if (c.onUpdate case final String u) 'on update $u',
+].join(', ');
+
+/// `schema.table(columns)` with what happens to rows that refer to it.
+String foreignKeyTarget(ConstraintInfoDto c) {
+  final table = c.referencedTable;
+  if (table == null) {
+    return '';
+  }
+  final name = <String>[?c.referencedDatabase, ?c.referencedSchema, table].join('.');
+  return <String>[
+    '$name(${c.referencedColumns.join(', ')})',
+    if (c.onDelete case final String a) 'on delete ${a.replaceAll('_', ' ')}',
+    if (c.onUpdate case final String a) 'on update ${a.replaceAll('_', ' ')}',
+    if (!c.enforced) 'not enforced',
+  ].join(', ');
+}
+
 class _ColumnsView extends StatelessWidget {
   const _ColumnsView({required this.columns});
 
@@ -1382,9 +1413,9 @@ class _ColumnsView extends StatelessWidget {
   @override
   Widget build(BuildContext context) => _table(
     context,
-    const <String>['Name', 'Type', 'Nullable', 'Default', 'Key'],
+    const <String>['Name', 'Type', 'Nullable', 'Default', 'Key', 'Comment'],
     <List<String>>[
-      for (final c in columns) <String>[c.name, c.dataType, c.nullable ? 'yes' : 'no', c.defaultValue ?? '', c.primaryKey ? 'PK' : ''],
+      for (final c in columns) <String>[c.name, c.dataType, c.nullable ? 'yes' : 'no', columnValue(c), c.primaryKey ? 'PK' : '', c.comment],
     ],
   );
 }
@@ -1414,14 +1445,7 @@ class _ConstraintsView extends StatelessWidget {
     context,
     const <String>['Name', 'Kind', 'Columns', 'References', 'Definition'],
     <List<String>>[
-      for (final c in constraints)
-        <String>[
-          c.name,
-          c.kind.replaceAll('_', ' '),
-          c.columns.join(', '),
-          c.referencedTable == null ? '' : '${c.referencedTable}(${c.referencedColumns.join(', ')})',
-          c.definition,
-        ],
+      for (final c in constraints) <String>[c.name, c.kind.replaceAll('_', ' '), c.columns.join(', '), foreignKeyTarget(c), c.definition],
     ],
   );
 }

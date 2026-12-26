@@ -5,7 +5,9 @@ String countOf(int n, String noun) => '$n $noun${n == 1 ? '' : 's'}';
 
 /// Dart view of the `hds_modeler::DataModel` JSON document. The engine owns
 /// the format (validation, DDL, storage); the app edits this mirror and
-/// sends it back as JSON. Field names match the Rust serde names.
+/// sends it back as JSON. Field names match the Rust serde names. What this
+/// view does not know (native types, keys, indexes and checks of an imported
+/// model, …) is kept in `extra` at each level and sent back unchanged.
 class ModelDoc {
   ModelDoc({
     this.formatVersion = 1,
@@ -16,8 +18,10 @@ class ModelDoc {
     this.dialect = 'sqlite',
     List<EntityDoc>? entities,
     List<RelationshipDoc>? relationships,
+    Map<String, Object?>? extra,
   }) : entities = entities ?? <EntityDoc>[],
-       relationships = relationships ?? <RelationshipDoc>[];
+       relationships = relationships ?? <RelationshipDoc>[],
+       extra = extra ?? <String, Object?>{};
 
   int formatVersion;
   String id;
@@ -31,6 +35,9 @@ class ModelDoc {
   String dialect;
   final List<EntityDoc> entities;
   final List<RelationshipDoc> relationships;
+  final Map<String, Object?> extra;
+
+  static const List<String> _keys = <String>['format_version', 'id', 'name', 'description', 'kind', 'dialect', 'entities', 'relationships'];
 
   static const List<String> dialects = <String>['sqlite', 'postgres', 'mysql', 'duckdb'];
 
@@ -81,6 +88,7 @@ class ModelDoc {
     dialect: _str(m['dialect'], 'sqlite'),
     entities: _list(m['entities']).map(EntityDoc.fromMap).toList(),
     relationships: _list(m['relationships']).map(RelationshipDoc.fromMap).toList(),
+    extra: _others(m, _keys),
   );
 
   Map<String, Object?> toMap() => <String, Object?>{
@@ -92,6 +100,7 @@ class ModelDoc {
     'dialect': dialect,
     'entities': <Object?>[for (final e in entities) e.toMap()],
     'relationships': <Object?>[for (final r in relationships) r.toMap()],
+    ...extra,
   };
 
   String toJson() => jsonEncode(toMap());
@@ -148,10 +157,11 @@ class ModelDoc {
     relationships.removeWhere((RelationshipDoc r) => r.parent == id || r.child == id);
   }
 
-  /// Remove a column and the relationship column pairs that use it.
-  /// Relationships left without pairs are kept (they show up as issues).
+  /// Remove a column, the relationship column pairs that use it and the
+  /// table's unique keys and indexes with it. Relationships left without
+  /// pairs are kept (they show up as issues).
   void removeColumn(String entityId, String columnId) {
-    entity(entityId)?.columns.removeWhere((ColumnDoc c) => c.id == columnId);
+    entity(entityId)?.removeColumn(columnId);
     for (final r in relationships) {
       r.columns.removeWhere((ColumnPairDoc p) => p.parent == columnId || p.child == columnId);
     }
@@ -168,7 +178,9 @@ class EntityDoc {
     List<ColumnDoc>? columns,
     this.x = 0,
     this.y = 0,
-  }) : columns = columns ?? <ColumnDoc>[];
+    Map<String, Object?>? extra,
+  }) : columns = columns ?? <ColumnDoc>[],
+       extra = extra ?? <String, Object?>{};
 
   String id;
   String name;
@@ -180,6 +192,9 @@ class EntityDoc {
   final List<ColumnDoc> columns;
   double x;
   double y;
+  final Map<String, Object?> extra;
+
+  static const List<String> _keys = <String>['id', 'name', 'schema', 'role', 'description', 'columns', 'position'];
 
   static const List<String> roles = <String>['table', 'fact', 'dimension', 'bridge'];
 
@@ -195,6 +210,7 @@ class EntityDoc {
       columns: _list(m['columns']).map(ColumnDoc.fromMap).toList(),
       x: _double(p['x']),
       y: _double(p['y']),
+      extra: _others(m, _keys),
     );
   }
 
@@ -206,7 +222,23 @@ class EntityDoc {
     'description': description,
     'columns': <Object?>[for (final c in columns) c.toMap()],
     'position': <String, Object?>{'x': x, 'y': y},
+    ...extra,
   };
+
+  /// Remove a column, and the unique keys and indexes with it: without it
+  /// they would say something else.
+  void removeColumn(String id) {
+    columns.removeWhere((ColumnDoc c) => c.id == id);
+    for (final key in const <String>['uniques', 'indexes']) {
+      final all = extra[key];
+      if (all is List<Object?>) {
+        extra[key] = <Object?>[
+          for (final k in all)
+            if (k is! Map<String, Object?> || !(k['columns'] is List<Object?> && (k['columns']! as List<Object?>).contains(id))) k,
+        ];
+      }
+    }
+  }
 
   ColumnDoc? column(String id) {
     for (final c in columns) {
@@ -226,18 +258,19 @@ class ColumnDoc {
   ColumnDoc({
     required this.id,
     required this.name,
-    required this.dataType,
+    required this._dataType,
     this.nullable = true,
     this.primaryKey = false,
     this.unique = false,
     this.defaultValue,
     this.expression,
     this.description = '',
-  });
+    Map<String, Object?>? extra,
+  }) : extra = extra ?? <String, Object?>{};
 
   String id;
   String name;
-  String dataType;
+  String _dataType;
   bool nullable;
   bool primaryKey;
   bool unique;
@@ -246,6 +279,29 @@ class ColumnDoc {
   /// Set for a calculated (generated) column.
   String? expression;
   String description;
+  final Map<String, Object?> extra;
+
+  static const List<String> _keys = <String>[
+    'id',
+    'name',
+    'data_type',
+    'nullable',
+    'primary_key',
+    'unique',
+    'default_value',
+    'expression',
+    'description',
+  ];
+
+  String get dataType => _dataType;
+
+  /// Another type is no longer the spelling an import read from the database.
+  set dataType(String v) {
+    if (v != _dataType) {
+      _dataType = v;
+      extra.remove('native');
+    }
+  }
 
   factory ColumnDoc.fromMap(Map<String, Object?> m) => ColumnDoc(
     id: _str(m['id']),
@@ -257,6 +313,7 @@ class ColumnDoc {
     defaultValue: m['default_value'] is String ? m['default_value']! as String : null,
     expression: m['expression'] is String ? m['expression']! as String : null,
     description: _str(m['description']),
+    extra: _others(m, _keys),
   );
 
   Map<String, Object?> toMap() => <String, Object?>{
@@ -269,6 +326,7 @@ class ColumnDoc {
     'default_value': defaultValue,
     'expression': expression,
     'description': description,
+    ...extra,
   };
 }
 
@@ -297,7 +355,9 @@ class RelationshipDoc {
     this.cardinality = 'one_to_many',
     List<ColumnPairDoc>? columns,
     this.onDelete = 'no_action',
-  }) : columns = columns ?? <ColumnPairDoc>[];
+    Map<String, Object?>? extra,
+  }) : columns = columns ?? <ColumnPairDoc>[],
+       extra = extra ?? <String, Object?>{};
 
   String id;
   String name;
@@ -308,11 +368,14 @@ class RelationshipDoc {
   String cardinality;
   final List<ColumnPairDoc> columns;
 
-  /// `no_action`, `restrict`, `cascade` or `set_null`.
+  /// `no_action`, `restrict`, `cascade`, `set_null` or `set_default`.
   String onDelete;
+  final Map<String, Object?> extra;
+
+  static const List<String> _keys = <String>['id', 'name', 'parent', 'child', 'cardinality', 'columns', 'on_delete'];
 
   static const List<String> cardinalities = <String>['one_to_one', 'one_to_many', 'many_to_many'];
-  static const List<String> actions = <String>['no_action', 'restrict', 'cascade', 'set_null'];
+  static const List<String> actions = <String>['no_action', 'restrict', 'cascade', 'set_null', 'set_default'];
 
   static String cardinalityLabel(String c) => switch (c) {
     'one_to_one' => 'One to one',
@@ -326,6 +389,7 @@ class RelationshipDoc {
     'restrict' => 'Restrict',
     'cascade' => 'Cascade',
     'set_null' => 'Set null',
+    'set_default' => 'Set default',
     _ => a,
   };
 
@@ -337,6 +401,7 @@ class RelationshipDoc {
     cardinality: _str(m['cardinality'], 'one_to_many'),
     columns: _list(m['columns']).map(ColumnPairDoc.fromMap).toList(),
     onDelete: _str(m['on_delete'], 'no_action'),
+    extra: _others(m, _keys),
   );
 
   Map<String, Object?> toMap() => <String, Object?>{
@@ -347,8 +412,14 @@ class RelationshipDoc {
     'cardinality': cardinality,
     'columns': <Object?>[for (final p in columns) p.toMap()],
     'on_delete': onDelete,
+    ...extra,
   };
 }
+
+Map<String, Object?> _others(Map<String, Object?> m, List<String> known) => <String, Object?>{
+  for (final MapEntry(:key, :value) in m.entries)
+    if (!known.contains(key)) key: value,
+};
 
 String _str(Object? v, [String fallback = '']) => v is String ? v : fallback;
 
