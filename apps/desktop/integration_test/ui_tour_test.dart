@@ -424,6 +424,18 @@ void main() {
     }
     await shot('07l-notebook');
 
+    // The Python page: the notebook's Python and one environment.
+    final pythons = scope.python;
+    scope.app.setWorkspace(Workspace.python);
+    await settle();
+    await pythons.refresh();
+    if (python != null && python.isNotEmpty) {
+      await pythons.create(const PythonNewEnvDto(name: 'reports', inherit: true, note: 'For the monthly report', copyRuntime: false));
+      expect(pythons.env('reports')?.state, 'ready', reason: pythons.operation?.failure);
+      pythons.selectEnv('reports');
+    }
+    await shot('07v-python');
+
     // Catalog: what the project and the warehouse hold, described and searchable.
     final cat = scope.catalog;
     scope.app.setWorkspace(Workspace.catalog);
@@ -554,6 +566,9 @@ void main() {
 
     scope.app.setWorkspace(Workspace.settings);
     await shot('08-settings');
+    await Scrollable.ensureVisible(tester.element(find.byKey(const ValueKey<String>('storage-projects'))), alignment: 0.5);
+    await settle();
+    await shot('08a-settings-storage');
     // The background runtime card, as the real engine reports it here.
     await settle();
     // Leave room above the card so its title is in the picture.
@@ -574,6 +589,7 @@ void main() {
       ('18-dark-source-control', Workspace.sourceControl),
       ('19-dark-warehouse', Workspace.warehouse),
       ('20-dark-notebook', Workspace.notebooks),
+      ('20a-dark-python', Workspace.python),
       ('20b-dark-schedules', Workspace.scheduler),
       ('20c-dark-catalog', Workspace.catalog),
     ]) {
@@ -597,6 +613,7 @@ void main() {
       ('25-small-source-control', Workspace.sourceControl),
       ('26-small-warehouse', Workspace.warehouse),
       ('27-small-notebook', Workspace.notebooks),
+      ('27a-small-python', Workspace.python),
       ('27b-small-schedules', Workspace.scheduler),
     ]) {
       scope.app.setWorkspace(w);
