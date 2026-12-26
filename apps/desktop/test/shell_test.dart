@@ -260,6 +260,7 @@ void main() {
         Workspace.sourceControl => 'source control',
         Workspace.connections => 'connections',
         Workspace.warehouse => 'warehouse',
+        Workspace.python => 'Python',
         Workspace.catalog => 'catalog',
         Workspace.settings => throw StateError('its command is called Settings'),
       };

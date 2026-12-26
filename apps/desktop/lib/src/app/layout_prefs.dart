@@ -39,6 +39,7 @@ class LayoutPrefs {
     Workspace.notebooks,
     Workspace.sourceControl,
     Workspace.warehouse,
+    Workspace.python,
     Workspace.catalog,
     Workspace.connections,
   };

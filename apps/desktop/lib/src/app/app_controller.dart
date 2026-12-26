@@ -20,6 +20,7 @@ enum Workspace {
   notebooks,
   sourceControl,
   warehouse,
+  python,
   catalog,
   settings,
 }

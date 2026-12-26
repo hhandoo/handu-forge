@@ -18,6 +18,7 @@ import '../modeler/modeler_page.dart';
 import '../pipelines/pipelines_page.dart';
 import '../source_control/source_control_page.dart';
 import '../notebooks/notebook_page.dart';
+import '../python/python_page.dart';
 import '../scheduler/scheduler_page.dart';
 import '../warehouse/warehouse_page.dart';
 import '../prep/prep_page.dart';
@@ -70,6 +71,7 @@ const List<(String, List<_WorkspaceInfo>)> _navGroups = <(String, List<_Workspac
     <_WorkspaceInfo>[
       _WorkspaceInfo(Workspace.connections, 'Connections', Icons.storage_outlined),
       _WorkspaceInfo(Workspace.warehouse, 'Warehouse', Icons.warehouse_outlined),
+      _WorkspaceInfo(Workspace.python, 'Python', Icons.memory_outlined),
     ],
   ),
   ('Governance', <_WorkspaceInfo>[_WorkspaceInfo(Workspace.catalog, 'Catalog', Icons.manage_search)]),
@@ -322,6 +324,7 @@ class _ShellState extends State<Shell> {
         run: () => app.setWorkspace(Workspace.scheduler),
       ),
       AppCommand(id: 'view.modeler', category: 'View', label: 'Go to data modeler', run: () => app.setWorkspace(Workspace.modeler)),
+      AppCommand(id: 'view.python', category: 'View', label: 'Go to Python', run: () => app.setWorkspace(Workspace.python)),
       AppCommand(id: 'view.catalog', category: 'View', label: 'Go to catalog', run: () => app.setWorkspace(Workspace.catalog)),
       AppCommand(
         id: 'view.messages',
@@ -454,6 +457,7 @@ class _ShellState extends State<Shell> {
     Workspace.pipelines => const PipelinesPage(),
     Workspace.sourceControl => const SourceControlPage(),
     Workspace.warehouse => const WarehousePage(),
+    Workspace.python => const PythonPage(),
     Workspace.notebooks => const NotebookPage(),
     Workspace.scheduler => const SchedulerPage(),
     Workspace.catalog => const CatalogPage(),

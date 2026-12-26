@@ -23,6 +23,7 @@ import '../shell/splash.dart';
 import '../shell/window_frame.dart';
 import '../updates/update_controller.dart';
 import '../notebooks/notebook_controller.dart';
+import '../python/python_controller.dart';
 import '../scheduler/scheduler_controller.dart';
 import '../warehouse/warehouse_controller.dart';
 import 'app_controller.dart';
@@ -76,6 +77,7 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
   late final SourceControlController _sourceControl = SourceControlController(widget.engine, _app);
   late final WarehouseController _warehouse = WarehouseController(widget.engine, _app);
   late final NotebookController _notebooks = NotebookController(widget.engine, _app);
+  late final PythonController _python = PythonController(widget.engine, _app);
   late final SchedulerController _scheduler = _SavingScheduler(widget.engine, _app, saveFirst: _saveBeforeSchedule);
   late final CatalogController _catalog = CatalogController(widget.engine, _app);
   late final OpenTabsKeeper _openTabs = OpenTabsKeeper(
@@ -284,6 +286,7 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
     _sourceControl.dispose();
     _warehouse.dispose();
     _notebooks.dispose();
+    _python.dispose();
     _scheduler.dispose();
     _catalog.dispose();
     _sqlStudio.dispose();
@@ -314,6 +317,7 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
       sourceControl: _sourceControl,
       warehouse: _warehouse,
       notebooks: _notebooks,
+      python: _python,
       scheduler: _scheduler,
       catalog: _catalog,
       openTabs: _openTabs,
