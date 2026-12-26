@@ -40,7 +40,7 @@ mkdir -m 700 "$home/run"
 # others look for a bus in XDG_RUNTIME_DIR, so both are replaced.
 run_app() {
   HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" XDG_CACHE_HOME="$home/.cache" \
-    XDG_RUNTIME_DIR="$home/run" DBUS_SESSION_BUS_ADDRESS=disabled: \
+    XDG_STATE_HOME="$home/.local/state" XDG_RUNTIME_DIR="$home/run" DBUS_SESSION_BUS_ADDRESS=disabled: \
     env -u HDS_DATA_DIR -u WAYLAND_DISPLAY "$@"
 }
 

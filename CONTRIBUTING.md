@@ -31,7 +31,7 @@ cargo test --workspace
 ```
 
 ```bash
-for p in packages/design_system packages/data_grid packages/sql_editor apps/desktop; do (cd $p && flutter analyze && flutter test); done
+for p in packages/design_system packages/data_grid packages/code_editor packages/sql_editor apps/desktop; do (cd $p && flutter analyze && flutter test); done
 ```
 
 Dart code is formatted with `dart format -l 140`.

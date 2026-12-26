@@ -84,7 +84,7 @@ fi
 if want app; then
   step dart
   dfail=0
-  for p in packages/design_system packages/data_grid packages/sql_editor apps/desktop; do
+  for p in packages/design_system packages/data_grid packages/code_editor packages/sql_editor apps/desktop; do
     echo "--- $p"
     (cd "$p" && flutter pub get >/dev/null) || dfail=1
     (cd "$p" && find lib test -name '*.dart' -not -path 'lib/src/rust/*' -print0 2>/dev/null | xargs -0 dart format -l 140 --output=none --set-exit-if-changed) || dfail=1
