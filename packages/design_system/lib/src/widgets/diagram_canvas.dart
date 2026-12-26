@@ -134,7 +134,7 @@ class DiagramNodes {
   final DiagramOutline Function(int i) outline;
 
   /// Boxes that stay built out of view and at any zoom, because a gesture of
-  /// theirs is under way.
+  /// theirs is under way. Others that move with them need not be here.
   final Set<int> alwaysBuild;
   final ValueChanged<int>? onTap;
   final ValueChanged<int>? onDragStart;
@@ -291,6 +291,10 @@ class _OutlineDragRecognizer extends PanGestureRecognizer {
 
   @override
   bool isPointerAllowed(PointerEvent event) => starts(event.localPosition) && super.isPointerAllowed(event);
+
+  /// Two fingers on a trackpad pan and zoom the view.
+  @override
+  bool isPointerPanZoomAllowed(PointerPanZoomStartEvent event) => false;
 }
 
 /// The boxes in view, with a margin of about one box. Panning and zooming

@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:design_system/design_system.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -175,6 +176,26 @@ void main() {
       transform.value = centreDiagramOn(const Rect.fromLTWH(400, 6300, 240, 120), viewport, 0.4);
       await tester.pump();
       expect(find.text('841 compact'), findsOneWidget);
+    });
+
+    testWidgets('two fingers on a trackpad move the view, wherever they start', (WidgetTester tester) async {
+      await tester.pumpWidget(canvas());
+      for (final scale in const <double>[1, 0.1]) {
+        // On the surface between the boxes, and on a box.
+        for (final at in <Offset>[const Offset(320, 200) * scale, const Offset(520, 360) * scale]) {
+          transform.value = Matrix4.identity()..scaleByDouble(scale, scale, scale, 1);
+          await tester.pumpAndSettle();
+          final before = transform.value.clone();
+          final fingers = await tester.createGesture(kind: PointerDeviceKind.trackpad);
+          await fingers.panZoomStart(at);
+          await fingers.panZoomUpdate(at, pan: const Offset(-30, -30));
+          await fingers.panZoomUpdate(at, pan: const Offset(-60, -60));
+          await fingers.panZoomEnd();
+          await tester.pumpAndSettle();
+          expect(transform.value, isNot(before), reason: '$at at $scale');
+          expect(events, isEmpty, reason: 'no box is dragged');
+        }
+      }
     });
 
     testWidgets('far out no box is built, and taps and drags still find them', (WidgetTester tester) async {
