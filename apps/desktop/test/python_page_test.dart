@@ -26,12 +26,14 @@ class _Engine extends FakeEngine {
   final List<PythonNewEnvDto> created = <PythonNewEnvDto>[];
   String? envsFailure;
   Completer<void>? projectGate;
+  Completer<void>? envsGate;
 
   @override
   Future<List<PythonEnvDto>> pythonEnvs() async {
     if (envsFailure case final String why) {
       throw Exception(why);
     }
+    await envsGate?.future;
     return <PythonEnvDto>[for (final e in await super.pythonEnvs()) as[e.name]?.call(e) ?? e];
   }
 
@@ -55,7 +57,7 @@ class _Engine extends FakeEngine {
   }
 }
 
-PythonEnvDto Function(PythonEnvDto) state(String state, {String? problem, String? hint, bool inUse = false}) =>
+PythonEnvDto Function(PythonEnvDto) state(String state, {String? problem, String? hint, bool inUse = false, String? basePath}) =>
     (PythonEnvDto e) => PythonEnvDto(
       name: e.name,
       path: e.path,
@@ -66,7 +68,7 @@ PythonEnvDto Function(PythonEnvDto) state(String state, {String? problem, String
       problem: problem,
       hint: hint,
       baseKind: e.baseKind,
-      basePath: e.basePath,
+      basePath: basePath ?? e.basePath,
       baseVersion: e.baseVersion,
       inherit: e.inherit,
       inUse: inUse,
@@ -367,6 +369,117 @@ void main() {
       expect(find.text('etl-2'), findsOneWidget);
       await tap(tester, 'py-duplicate');
       expect(engine.calls, contains('pythonEnvDuplicate:etl:etl-2'));
+    });
+
+    for (final size in const <Size>[Size(800, 560), Size(1440, 900)]) {
+      testWidgets('what is shown stays until a new or restored one is listed, at ${size.width.toInt()}', (WidgetTester tester) async {
+        final engine = _Engine()..addPythonEnv('etl');
+        engine.pythonDeleted.add(('old-1', 'old', <PythonPackageDto>[]));
+        final scope = await pumpPython(tester, engine, size: size);
+        final ctl = scope.python;
+        for (final (name, work) in <(String, Future<void> Function())>[
+          ('reports', () => ctl.create(const PythonNewEnvDto(name: 'reports', inherit: true, note: '', copyRuntime: false))),
+          ('old', () => ctl.restore(ctl.deleted.single)),
+        ]) {
+          final gate = engine.envsGate = Completer<void>();
+          unawaited(work());
+          for (var i = 0; i < 5; i++) {
+            await tester.pump(const Duration(milliseconds: 20));
+          }
+          expect(find.text('No Python is set up'), findsNothing, reason: name);
+          expect(tester.takeException(), isNull, reason: name);
+          gate.complete();
+          engine.envsGate = null;
+          await tester.pumpAndSettle();
+          expect(ctl.selection, (group: PythonGroup.environment, id: name));
+        }
+      });
+    }
+
+    testWidgets('recreating keeps the Python it was made from, unless that is gone', (WidgetTester tester) async {
+      final engine = _Engine()
+        ..addPythonEnv('etl')
+        ..as['etl'] = state('ready', basePath: '/opt/other/python3');
+      final scope = await pumpPython(tester, engine);
+      await tap(tester, 'py-env-recreate');
+      expect(find.textContaining('/opt/other/python3'), findsOneWidget);
+      await tap(tester, 'py-recreate');
+      expect(engine.calls, contains('pythonEnvRecreate:etl:/opt/other/python3:true:true'));
+      engine.as['etl'] = state('base_missing', basePath: '/opt/other/python3');
+      await scope.python.refresh();
+      await tester.pumpAndSettle();
+      await tap(tester, 'py-env-recreate');
+      await tap(tester, 'py-recreate');
+      expect(engine.calls, contains('pythonEnvRecreate:etl:null:true:true'));
+    });
+
+    testWidgets('a file that a search found unusable can still be picked', (WidgetTester tester) async {
+      final engine = _Engine()
+        ..pythonCandidates = const <PythonCandidateDto>[
+          PythonCandidateDto(path: '/usr/bin/python3.9', origin: 'system', problem: 'Python 3.9 is too old'),
+        ];
+      await pumpPython(tester, engine, dialogs: QueueDialogs()..opens.add('/usr/bin/python3.9'));
+      await tap(tester, 'py-find');
+      await tap(tester, 'py-new');
+      await tap(tester, 'py-pick-base');
+      expect(tester.takeException(), isNull);
+      expect(find.descendant(of: find.byType(Dialog), matching: find.text('/usr/bin/python3.9')), findsOneWidget);
+    });
+
+    testWidgets('without a Python for notebooks, one has to be chosen, and the kernel settings stay in reach', (WidgetTester tester) async {
+      final engine = _Engine()..addPythonEnv('etl');
+      await engine.pythonSetInterpreter(null);
+      await pumpPython(tester, engine, dialogs: QueueDialogs()..opens.addAll(<String>['/opt/other/python3', '/opt/other/python3']));
+      await tap(tester, 'py-new');
+      await tester.enterText(byKey('py-new-name'), 'reports');
+      await tester.pump();
+      expect(enabled(tester, 'py-new-create'), isFalse);
+      expect(find.byTooltip('Choose a Python'), findsOneWidget);
+      await tap(tester, 'py-pick-base');
+      expect(enabled(tester, 'py-new-create'), isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      await tap(tester, 'py-row-runtime-none');
+      expect(find.text('Used for notebooks'), findsNothing);
+      await tap(tester, 'py-network');
+      expect(engine.calls, contains('pythonSetBlockNetwork:true'));
+      await tap(tester, 'py-choose');
+      expect(engine.calls, contains('pythonSetInterpreter:/opt/other/python3'));
+    });
+
+    testWidgets('a copy that cannot be answered for is said, not dropped', (WidgetTester tester) async {
+      final engine = _Engine()..addPythonEnv('etl');
+      final scope = await pumpPython(tester, engine);
+      engine.pythonOpEvents = Stream<PythonOpEventDto>.value(FakeEngine.pythonEvent('copy_needed', text: 'it needs a copy'));
+      await scope.python.duplicate('etl', 'etl-2');
+      await tester.pumpAndSettle();
+      expect(scope.python.operation!.failure, 'it needs a copy');
+      expect(byKey('py-operation'), findsOneWidget);
+    });
+
+    testWidgets('an answer about one project does nothing in the next', (WidgetTester tester) async {
+      final engine = _Engine()
+        ..addPythonEnv('etl')
+        ..pythonCopyNeeded = 'it needs a copy';
+      final scope = await pumpPython(tester, engine, project: true);
+      final ctl = scope.python;
+      final first = scope.app.project!.path;
+      scope.app.setWorkspace(Workspace.home);
+      await tester.pumpAndSettle();
+      const spec = PythonNewEnvDto(name: 'reports', inherit: true, note: '', copyRuntime: false, projectName: 'reports');
+      unawaited(ctl.create(spec, project: first));
+      await tester.pumpAndSettle();
+      final asked = ctl.question!;
+      await scope.app.createProject('/home/projects', 'Other');
+      await tester.pumpAndSettle();
+      await ctl.answer(asked, yes: true);
+      await ctl.create(spec, project: first);
+      expect(await ctl.bind('reports', 'etl', project: first), isFalse);
+      expect(await ctl.saveToProject('etl', replace: true, project: first), isNull);
+      await tester.pumpAndSettle();
+      expect(engine.created, hasLength(1), reason: 'only the first try, in its own project');
+      expect(engine.pythonEnvsByName.keys, <String>['etl']);
+      expect(engine.calls.where((String c) => c.startsWith('pythonEnvBind') || c.startsWith('pythonEnvSaveToProject')), isEmpty);
     });
   });
 

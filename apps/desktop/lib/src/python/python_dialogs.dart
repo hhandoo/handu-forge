@@ -130,12 +130,34 @@ mixin _WheelFolders<T extends StatefulWidget> on State<T> {
 mixin _BaseChoice<T extends StatefulWidget> on State<T> {
   /// None: the one notebooks use.
   String? base;
-  String? _picked;
+
+  /// One that is offered beside those of the page, and what it is called.
+  (String, String)? _extra;
+
+  /// Starts with the Python [env] was made from, unless that is of no use
+  /// any more.
+  void startWith(PythonController ctl, PythonEnvDto env) {
+    final path = env.basePath;
+    final current = ctl.runtimes.where((PythonRuntime r) => r.current && r.path != null).firstOrNull;
+    final same = current != null && (env.baseKind == 'bundled' ? current.protected : current.path == path);
+    if (same || path.isEmpty || env.state == 'base_missing' || env.state == 'too_old') {
+      return;
+    }
+    base = path;
+    _extra = (path, 'Python ${env.baseVersion}, $path');
+  }
+
+  /// Why no environment can be made from what is chosen.
+  String? baseProblem(PythonController ctl) =>
+      base == null && !ctl.runtimes.any((PythonRuntime r) => r.current && r.path != null) ? 'Choose a Python' : null;
 
   Future<void> _pick() async {
     final p = await AppScope.of(context).dialogs.openLocation(label: 'Python interpreter');
     if (p != null && mounted) {
-      setState(() => base = _picked = p);
+      setState(() {
+        base = p;
+        _extra = (p, p);
+      });
     }
   }
 
@@ -146,8 +168,10 @@ mixin _BaseChoice<T extends StatefulWidget> on State<T> {
       if (current != null) (null, 'Python ${current.version ?? '?'}, used for notebooks'),
       for (final r in runtimes)
         if (!r.current && r.path != null && r.version != null && r.problem == null) (r.path, 'Python ${r.version}, ${r.path}'),
-      if (_picked case final String p when !runtimes.any((PythonRuntime r) => !r.current && r.path == p)) (p, p),
     ];
+    if (_extra case final extra? when !choices.any(((String?, String) c) => c.$1 == extra.$1)) {
+      choices.add(extra);
+    }
     return HdsField(
       label: 'Python',
       helper: ctl.candidates == null ? '"Find Python" on the page looks for others on this computer.' : null,
@@ -197,7 +221,18 @@ class _NewEnvironmentDialogState extends State<NewEnvironmentDialog>
     super.dispose();
   }
 
-  String? get _problem => environmentNameProblem(_name.text.trim(), widget.controller.envs.map((PythonEnvDto e) => e.name));
+  /// The project that is open now: [NewEnvironmentDialog.project] is about it.
+  String? _open;
+
+  String? get _nameProblem => environmentNameProblem(_name.text.trim(), widget.controller.envs.map((PythonEnvDto e) => e.name));
+
+  String? get _problem => _nameProblem ?? baseProblem(widget.controller);
+
+  @override
+  void initState() {
+    super.initState();
+    _open = widget.controller.app.project?.path;
+  }
 
   void _create() {
     if (_problem != null) {
@@ -213,7 +248,7 @@ class _NewEnvironmentDialogState extends State<NewEnvironmentDialog>
       projectName: project?.name,
     );
     Navigator.pop(context);
-    widget.controller.create(spec, requirements: project?.requirements ?? const <String>[], findLinks: folders).ignore();
+    widget.controller.create(spec, project: _open, requirements: project?.requirements ?? const <String>[], findLinks: folders).ignore();
   }
 
   @override
@@ -229,7 +264,7 @@ class _NewEnvironmentDialogState extends State<NewEnvironmentDialog>
           HdsField(
             label: 'Name',
             required: true,
-            error: _name.text.isEmpty ? null : problem,
+            error: _name.text.isEmpty ? null : _nameProblem,
             child: TextField(
               key: const ValueKey<String>('py-new-name'),
               controller: _name,
@@ -303,6 +338,12 @@ class _RecreateDialogState extends State<RecreateDialog> with _WheelFolders<Recr
   late bool _inherit = widget.env.inherit;
   bool _same = true;
 
+  @override
+  void initState() {
+    super.initState();
+    startWith(widget.controller, widget.env);
+  }
+
   void _recreate() {
     Navigator.pop(context);
     widget.controller.recreate(widget.env.name, base: base, inherit: _inherit, sameVersions: _same, findLinks: folders).ignore();
@@ -342,7 +383,14 @@ class _RecreateDialogState extends State<RecreateDialog> with _WheelFolders<Recr
     ),
     actions: <Widget>[
       OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-      FilledButton(key: const ValueKey<String>('py-recreate'), onPressed: _recreate, child: const Text('Recreate environment')),
+      Tooltip(
+        message: baseProblem(widget.controller) ?? '',
+        child: FilledButton(
+          key: const ValueKey<String>('py-recreate'),
+          onPressed: baseProblem(widget.controller) == null ? _recreate : null,
+          child: const Text('Recreate environment'),
+        ),
+      ),
     ],
   );
 }

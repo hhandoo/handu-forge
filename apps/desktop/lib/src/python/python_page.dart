@@ -255,13 +255,17 @@ List<(String, List<_Row>)> _groups(PythonController ctl) => <(String, List<_Row>
           _Row(
             (group: PythonGroup.runtime, id: r.id),
             r.title,
-            r.version == null ? 'Version not known' : r.version!,
-            r.problem != null
+            r.origin == 'none' ? 'Choose one' : r.version ?? 'Version not known',
+            r.origin == 'none'
+                ? 'Not set up'
+                : r.problem != null
                 ? 'Not usable'
                 : r.current
                 ? 'Used for notebooks'
                 : 'Can be used',
-            r.problem != null
+            r.origin == 'none'
+                ? HdsTone.warning
+                : r.problem != null
                 ? HdsTone.danger
                 : r.current
                 ? HdsTone.success
@@ -589,18 +593,20 @@ class _RuntimeDetail extends StatelessWidget {
     final r = runtime;
     final py = ctl.python!;
     final free = !ctl.occupied;
+    final none = r.origin == 'none';
     return ListView(
       children: <Widget>[
         _Head(
           title: r.version == null ? r.title : 'Python ${r.version}',
           badges: <Widget>[
             if (r.protected) const StatusBadge(label: 'Protected', icon: Icons.lock_outline),
-            if (r.current) const StatusBadge(label: 'Used for notebooks', tone: HdsTone.success, dot: true),
+            if (r.current && !none) const StatusBadge(label: 'Used for notebooks', tone: HdsTone.success, dot: true),
           ],
           about: switch (r.origin) {
             'bundled' => 'Came with handuFORGE. Notebooks can use it; packages cannot be added.',
             'copy' => 'A copy of the Python that came with handuFORGE. Notebooks can use it; packages cannot be added.',
             'chosen' => 'You chose it for notebooks. Make an environment to add packages; this Python is not changed.',
+            'none' => 'Notebooks and scripts without an environment cannot run. Find a Python, or choose its file.',
             'development' => 'Set by HDS_PYTHON. Make an environment to add packages; this Python is not changed.',
             _ => '${r.title}. Make an environment to add packages; this Python is not changed.',
           },
@@ -621,30 +627,31 @@ class _RuntimeDetail extends StatelessWidget {
               OutlinedButton(
                 key: const ValueKey<String>('py-choose'),
                 onPressed: free ? () => _chooseFile(context, ctl) : null,
-                child: const Text('Choose another file…'),
+                child: Text(none ? 'Choose a file…' : 'Choose another file…'),
               ),
           ],
         ),
-        if (r.problem != null) _Banner(text: 'Not usable: ${r.problem}', tone: HdsTone.danger),
-        Padding(
-          padding: _pagePadding,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              if (r.path != null) _Location(path: r.path!, folder: _parent(r.path!)),
-              const SizedBox(height: HdsSpace.md),
-              KeyValueTable(
-                rows: <(String, String)>[
-                  ('ipykernel', r.ipykernel ?? 'not installed'),
-                  if (r.current) ...<(String, String)>[
-                    ('pyarrow', py.pyarrow ?? 'not installed'),
-                    ('pandas', py.pandas ?? 'not installed'),
+        if (r.problem != null && !none) _Banner(text: 'Not usable: ${r.problem}', tone: HdsTone.danger),
+        if (!none)
+          Padding(
+            padding: _pagePadding,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                if (r.path != null) _Location(path: r.path!, folder: _parent(r.path!)),
+                const SizedBox(height: HdsSpace.md),
+                KeyValueTable(
+                  rows: <(String, String)>[
+                    ('ipykernel', r.ipykernel ?? 'not installed'),
+                    if (r.current) ...<(String, String)>[
+                      ('pyarrow', py.pyarrow ?? 'not installed'),
+                      ('pandas', py.pandas ?? 'not installed'),
+                    ],
                   ],
-                ],
-              ),
-            ],
+                ),
+              ],
+            ),
           ),
-        ),
         if (r.protected) _bundled(context, ctl),
         if (r.protected && ctl.copies.isNotEmpty) _copies(context, ctl),
         if (r.current) _kernels(context, ctl, py),
@@ -837,7 +844,8 @@ class _EnvDetailState extends State<_EnvDetail> {
   }
 
   Future<void> _saveToProject() async {
-    if (await _ctl.saveToProject(_env.name) == false && mounted) {
+    final project = _ctl.app.project?.path;
+    if (await _ctl.saveToProject(_env.name, project: project) == false && mounted) {
       final ok = await confirmAction(
         context,
         title: 'Replace the description of "${_env.name}"?',
@@ -847,7 +855,7 @@ class _EnvDetailState extends State<_EnvDetail> {
         destructive: true,
       );
       if (ok) {
-        await _ctl.saveToProject(_env.name, replace: true);
+        await _ctl.saveToProject(_env.name, replace: true, project: project);
       }
     }
   }
@@ -1262,12 +1270,13 @@ class _ProjectDetail extends StatelessWidget {
                 key: const ValueKey<String>('py-project-bind'),
                 onPressed: free
                     ? () async {
+                        final open = ctl.app.project?.path;
                         final local = await showDialog<String>(
                           context: context,
                           builder: (_) => BindDialog(controller: ctl, project: p),
                         );
                         if (local != null) {
-                          await ctl.bind(p.name, local == p.name ? null : local);
+                          await ctl.bind(p.name, local == p.name ? null : local, project: open);
                         }
                       }
                     : null,
@@ -1276,7 +1285,7 @@ class _ProjectDetail extends StatelessWidget {
             if (p.local != p.name)
               OutlinedButton(
                 key: const ValueKey<String>('py-project-unbind'),
-                onPressed: free ? () => ctl.bind(p.name, null) : null,
+                onPressed: free ? () => ctl.bind(p.name, null, project: ctl.app.project?.path) : null,
                 child: Text('Use the one named "${p.name}"'),
               ),
           ],

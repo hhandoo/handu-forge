@@ -31,7 +31,8 @@ class PythonRuntime {
   final String id;
   final String title;
 
-  /// As [PythonCandidateDto.origin], or `copy` or `development`.
+  /// As [PythonCandidateDto.origin], or `copy`, `development` or `none`
+  /// (nothing is set up for notebooks).
   final String origin;
   final String? path;
   final String? version;
@@ -231,6 +232,10 @@ class PythonController extends ChangeNotifier {
     } finally {
       if (turn == _loads) {
         loading = false;
+        if (_next case final name? when env(name) != null) {
+          selection = (group: PythonGroup.environment, id: name);
+        }
+        _next = null;
         _keepSelection();
         _notify();
       }
@@ -288,6 +293,9 @@ class PythonController extends ChangeNotifier {
             ipykernel: f.ipykernel,
             problem: f.problem,
           ),
+      // The settings of kernels are there, also when only environments run them.
+      if (py.source == 'none' && (envs.isNotEmpty || found.isNotEmpty))
+        PythonRuntime(id: 'none', title: 'No Python for notebooks', origin: 'none', problem: py.problem, current: true),
     ];
   }
 
@@ -302,6 +310,10 @@ class PythonController extends ChangeNotifier {
   };
 
   PythonSelection? selection;
+
+  /// A new environment, to select once it is listed. Until then what is
+  /// selected stays.
+  String? _next;
 
   PythonRuntime? get selectedRuntime =>
       selection?.group == PythonGroup.runtime ? runtimes.where((PythonRuntime r) => r.id == selection!.id).firstOrNull : null;
@@ -322,6 +334,7 @@ class PythonController extends ChangeNotifier {
       return;
     }
     selection = to;
+    _next = null;
     _notify();
     unawaited(_loadPackages());
   }
@@ -542,13 +555,28 @@ class PythonController extends ChangeNotifier {
     _notify();
   }
 
-  /// Uses the environment [local] where the project says [declared]; null
-  /// goes back to the one of that name.
-  Future<bool> bind(String declared, String? local) => _act('Saving…', () => engine.pythonEnvBind(declared, local), after: refreshProject);
+  /// Whether [project], which the person was asked about, is no longer the
+  /// open one. Says so: an answer never goes to another project.
+  bool _left(String? project) {
+    if (project == app.project?.path && !app.changingProject) {
+      return false;
+    }
+    app.notify('Nothing was done: another project was opened meanwhile.', isError: true);
+    return true;
+  }
 
-  /// Describes the environment in the project. False when a description is
-  /// there already and [replace] is not set; null when it failed.
-  Future<bool?> saveToProject(String name, {bool replace = false}) async {
+  /// Uses the environment [local] where the open [project] says [declared];
+  /// null goes back to the one of that name.
+  Future<bool> bind(String declared, String? local, {required String? project}) async =>
+      !_left(project) && await _act('Saving…', () => engine.pythonEnvBind(declared, local), after: refreshProject);
+
+  /// Describes the environment in the open [project]. False when a
+  /// description is there already and [replace] is not set; null when it
+  /// failed.
+  Future<bool?> saveToProject(String name, {bool replace = false, required String? project}) async {
+    if (_left(project)) {
+      return null;
+    }
     PythonEnvSavedDto? saved;
     await _act('Saving…', () async {
       saved = await engine.pythonEnvSaveToProject(name, replace: replace);
@@ -613,7 +641,10 @@ class PythonController extends ChangeNotifier {
     python = now;
     app.notify(now.version == null ? 'Python choice cleared' : 'Notebooks use Python ${now.version}');
     final current = runtimes.where((PythonRuntime r) => r.current).firstOrNull;
-    selection = current == null ? null : (group: PythonGroup.runtime, id: current.id);
+    if (current != null) {
+      selection = (group: PythonGroup.runtime, id: current.id);
+    }
+    _keepSelection();
   }, after: _changed);
 
   Future<bool> setLimits({int? memoryMb, int? cpuSecs}) => _act('Saving…', () async {
@@ -646,7 +677,7 @@ class PythonController extends ChangeNotifier {
 
   Future<bool> restore(PythonDeletedEnvDto d) => _act('Restoring…', () async {
     final back = await engine.pythonEnvRestore(d.id);
-    selection = (group: PythonGroup.environment, id: back.name);
+    _next = back.name;
     app.notify('Environment "${back.name}" restored');
   }, after: _changed);
 
@@ -671,8 +702,8 @@ class PythonController extends ChangeNotifier {
   });
 
   /// Runs an operation to its end and returns its last event; null when it
-  /// did not start.
-  Future<PythonOpEventDto?> _run(String title, String env, Stream<PythonOpEventDto> Function(int op) start) async {
+  /// did not start. Without [canCopy], needing a copy of Python is a failure.
+  Future<PythonOpEventDto?> _run(String title, String env, Stream<PythonOpEventDto> Function(int op) start, {bool canCopy = false}) async {
     if (occupied) {
       app.notify('Wait until the current work on Python is done.', isError: true);
       return null;
@@ -715,7 +746,7 @@ class PythonController extends ChangeNotifier {
       return null;
     }
     end ??= PythonOpEventDto(kind: 'failed', text: thrown ?? 'It ended without a result.', notes: const <String>[]);
-    switch (end.kind) {
+    switch (end.kind == 'copy_needed' && !canCopy ? 'failed' : end.kind) {
       case 'failed':
         final reason = end.text ?? 'It failed without a reason.';
         o
@@ -749,7 +780,7 @@ class PythonController extends ChangeNotifier {
     Stream<PythonOpEventDto> Function(int op) start, {
     Future<void> Function()? withCopy,
   }) async {
-    final end = await _run(title, env, start);
+    final end = await _run(title, env, start, canCopy: withCopy != null);
     if (end == null) {
       return false;
     }
@@ -762,7 +793,7 @@ class PythonController extends ChangeNotifier {
     if (ok) {
       app.notify(done);
       if (this.env(env) == null || selection?.group == PythonGroup.project) {
-        selection = (group: PythonGroup.environment, id: end.name ?? env);
+        _next = end.name ?? env;
       }
     }
     // A change that failed may have left the environment to be repaired.
@@ -772,12 +803,17 @@ class PythonController extends ChangeNotifier {
   }
 
   /// Makes an environment, then plans to install [requirements] in it from
-  /// the wheel files in [findLinks].
+  /// the wheel files in [findLinks]. With a name for the project, [project]
+  /// is the one that was open when the person was asked.
   Future<void> create(
     PythonNewEnvDto spec, {
+    String? project,
     List<String> requirements = const <String>[],
     List<String> findLinks = const <String>[],
   }) async {
+    if (spec.projectName != null && _left(project)) {
+      return;
+    }
     final made = await _change(
       'Creating "${spec.name}"',
       spec.name,
@@ -792,6 +828,7 @@ class PythonController extends ChangeNotifier {
           copyRuntime: true,
           projectName: spec.projectName,
         ),
+        project: project,
         requirements: requirements,
         findLinks: findLinks,
       ),
