@@ -50,6 +50,11 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "tokens of the modeler's dialects",
     ),
     (
+        "crates/relocate/src/tests/fixture.rs",
+        2,
+        "saved connections of the made-up old data, as they are stored",
+    ),
+    (
         "crates/bridge/src/api/app.rs",
         2,
         "versions of the linked libraries",
