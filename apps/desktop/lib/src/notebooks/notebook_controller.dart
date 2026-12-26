@@ -529,6 +529,9 @@ class NotebookController extends ChangeNotifier {
   final List<_Deleted> _deleted = <_Deleted>[];
   bool _deletedShown = false;
 
+  /// Set while the notebook is being trusted: what was read is fixed then.
+  bool _trusting = false;
+
   final List<String> _queue = <String>[];
   bool _draining = false;
 
@@ -538,6 +541,9 @@ class NotebookController extends ChangeNotifier {
   /// Counts how often the queue was dropped: a cell taken from it that has
   /// not started yet does not start then.
   int _drops = 0;
+
+  /// Set while every cell is to run as soon as the kernel is there again.
+  bool _runAllNext = false;
 
   /// The kernel's restart, while it runs.
   Future<void>? _restarting;
@@ -674,7 +680,8 @@ class NotebookController extends ChangeNotifier {
 
   /// While the kernel starts nothing runs in it yet: Stop holds the cells back.
   bool get canInterrupt =>
-      _draining && (runningSql ? _sqlWarehouse != null : kernelState == KernelState.starting || (kernel != null && !interruptUnsupported));
+      (_draining || _runAllNext) &&
+      (runningSql ? _sqlWarehouse != null : kernelState == KernelState.starting || (kernel != null && !interruptUnsupported));
 
   NbCell? cell(String id) => cells.where((NbCell c) => c.id == id).firstOrNull;
 
@@ -1452,14 +1459,25 @@ class NotebookController extends ChangeNotifier {
   /// The person reviewed the code and allows the notebook to run.
   Future<void> trust() async {
     final p = path;
-    if (p == null) {
+    if (p == null || _trusting) {
       return;
     }
+    _trusting = true;
+    try {
+      await _trust(p);
+    } finally {
+      _trusting = false;
+    }
+  }
+
+  Future<void> _trust(String p) async {
     _saveTimer?.cancel();
     if (!await _settle() || path != p) {
       return;
     }
     final s = _session;
+    // Nobody reviewed these.
+    final unread = <NbCell>{for (final d in _deleted) d.cell};
     var changed = false;
     final ok = await _runOk('Trusting…', () async {
       try {
@@ -1481,8 +1499,7 @@ class NotebookController extends ChangeNotifier {
     // replace them unasked (HDS-153).
     if (ok && s == _session) {
       trusted = true;
-      // Nobody reviewed the cells that were deleted before.
-      _forgetDeleted();
+      _forgetDeleted(unread);
       _notify();
     }
   }
@@ -1576,7 +1593,7 @@ class NotebookController extends ChangeNotifier {
   /// [undoDelete], as long as the notebook is open.
   void deleteCell(String id) {
     final i = cells.indexWhere((NbCell c) => c.id == id);
-    if (i < 0 || cells[i].running) {
+    if (_locked || i < 0 || cells[i].running) {
       return;
     }
     final c = cells.removeAt(i);
@@ -1598,9 +1615,10 @@ class NotebookController extends ChangeNotifier {
     _edited();
   }
 
-  /// Brings back the cell that was deleted last, with its outputs.
+  /// Brings back the cell that was deleted last, with its outputs. Not while
+  /// the notebook is being trusted: nobody read that cell.
   void undoDelete() {
-    if (_locked || _deleted.isEmpty) {
+    if (_locked || _trusting || _deleted.isEmpty) {
       return;
     }
     final d = _deleted.removeLast();
@@ -1625,12 +1643,16 @@ class NotebookController extends ChangeNotifier {
     _notify();
   }
 
-  void _forgetDeleted() {
-    for (final d in _deleted) {
-      d.cell.dispose();
-    }
-    _deleted.clear();
-    _deletedShown = false;
+  /// Gives up the deleted cells, or only those in [only].
+  void _forgetDeleted([Set<NbCell>? only]) {
+    _deleted.removeWhere((_Deleted d) {
+      final gone = only == null || only.contains(d.cell);
+      if (gone) {
+        d.cell.dispose();
+      }
+      return gone;
+    });
+    _deletedShown = _deletedShown && _deleted.isNotEmpty;
   }
 
   void moveCell(String id, int delta) {
@@ -1839,10 +1861,16 @@ class NotebookController extends ChangeNotifier {
     }
     var drops = _drops;
     if (kernel != null && kernelState != KernelState.dead) {
-      final restarted = restart();
-      drops = _drops;
-      if (!await restarted) {
-        return;
+      _runAllNext = true;
+      try {
+        final restarted = restart();
+        drops = _drops;
+        if (!await restarted) {
+          return;
+        }
+      } finally {
+        _runAllNext = false;
+        _notify();
       }
     }
     // The stopped cell is still to say how it ended.

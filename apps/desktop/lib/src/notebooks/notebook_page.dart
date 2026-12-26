@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' show max;
 
 import 'package:design_system/design_system.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
@@ -374,7 +375,7 @@ class _Editor extends StatefulWidget {
 
 class _EditorState extends State<_Editor> {
   late NotebookFind _find = NotebookFind(widget.controller);
-  late NotebookKeys _cellKeys = NotebookKeys(widget.controller, onDelete: _delete);
+  late NotebookKeys _cellKeys = NotebookKeys(widget.controller, onDelete: _delete, onRetype: _retype);
 
   /// Has the focus when nothing in the editor has it, so that its keys work.
   final FocusNode _area = FocusNode(debugLabel: 'notebook', skipTraversal: true);
@@ -396,7 +397,7 @@ class _EditorState extends State<_Editor> {
       _find.dispose();
       _find = NotebookFind(controller);
       _cellKeys.dispose();
-      _cellKeys = NotebookKeys(controller, onDelete: _delete);
+      _cellKeys = NotebookKeys(controller, onDelete: _delete, onRetype: _retype);
     }
     if (_path != controller.path) {
       _path = controller.path;
@@ -456,6 +457,30 @@ class _EditorState extends State<_Editor> {
         _area.requestFocus();
       }
     }
+  }
+
+  /// Changes the type of a cell. Only notes have attached images: the file
+  /// loses them when it is saved with the cell as code.
+  Future<bool> _retype(String id, String type) async {
+    final ctl = controller;
+    final cell = ctl.cell(id);
+    if (cell == null || cell.running) {
+      return false;
+    }
+    if (!cell.runs && (type == 'code' || type == 'sql') && cell.source.contains('attachment:')) {
+      final ok = await confirmAction(
+        context,
+        title: 'Make this cell code, without its images?',
+        message: 'Only notes can have attached images. The text stays, but the images are removed from the notebook.',
+        confirm: 'Change type',
+        destructive: true,
+      );
+      if (!ok || !mounted || ctl.locked || !identical(ctl.cell(id), cell)) {
+        return false;
+      }
+    }
+    ctl.setCellType(id, type);
+    return true;
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
@@ -650,7 +675,8 @@ class _EditorState extends State<_Editor> {
     Widget editor(double width) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        if (width >= 900) ...<Widget>[
+        // Large text needs more room for one line.
+        if (width >= max(900, MediaQuery.textScalerOf(context).scale(560))) ...<Widget>[
           HdsToolbar(
             children: <Widget>[...title, ...choices(false), const ToolbarSeparator(), state(width), const ToolbarSeparator(), ...actions],
           ),

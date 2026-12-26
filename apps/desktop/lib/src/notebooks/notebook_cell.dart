@@ -78,6 +78,9 @@ class _NotebookCellsState extends State<NotebookCells> {
     super.dispose();
   }
 
+  /// Whether a cell, but not its editor, is about to get the focus.
+  bool get _leaving => widget.controller.focusRequest?.outside ?? _target?.focus == _Give.cell;
+
   void _onMatch(FindMatch m) => _show((id: m.cell.id, range: m.range, focus: _Give.nothing));
 
   void _show(_Target target) {
@@ -326,6 +329,16 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
 
   void _onFocus() {
     updateKeepAlive();
+    final ctl = widget.controller;
+    final next = ctl.selectedId;
+    if (_focus.hasFocus && next != null && next != widget.cell.id && widget.list._leaving) {
+      // Enter came before the focus could follow a command to another cell:
+      // it is for that one.
+      ctl
+        ..hide(next, code: false)
+        ..focusCell(next);
+      return;
+    }
     if (_focus.hasFocus) {
       // Open for find only: it stays open for what is typed, also when that
       // leaves no match here.
@@ -582,7 +595,7 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
           items: <DropdownMenuItem<String>>[
             for (final e in _typeLabels.entries) DropdownMenuItem<String>(value: e.key, child: Text(e.value)),
           ],
-          onChanged: cell.running ? null : (String? v) => ctl.setCellType(id, v!),
+          onChanged: cell.running ? null : (String? v) => unawaited(widget.keys.onRetype(id, v!)),
         ),
         const SizedBox(width: HdsSpace.md),
         if (cell.type == 'markdown' && cell.source.isNotEmpty && !_collapsed)

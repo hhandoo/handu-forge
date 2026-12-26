@@ -138,6 +138,17 @@ class RefusingEngine extends SaveEngine {
   }
 }
 
+/// An engine that takes a while to record that a notebook is trusted.
+class TrustEngine extends FakeEngine {
+  Completer<void>? trustGate;
+
+  @override
+  Future<void> notebookTrust(NotebookDocDto notebook) async {
+    await super.notebookTrust(notebook);
+    await trustGate?.future;
+  }
+}
+
 /// A [SaveEngine] with notebooks "analysis" and "other".
 SaveEngine twoNotebooks() {
   final e = SaveEngine();
@@ -3043,5 +3054,93 @@ void main() {
     await settle(tester);
     expect(scope.notebooks.selectedId, 'c40');
     expect(find.byKey(key('nb-count-c40')).hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('Enter right after a command edits the cell that is selected then', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('a', '1'), code('b', '2')]);
+    final scope = await commands(tester, engine);
+    // Both before the focus could follow the selection.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await settle(tester);
+    expect(scope.notebooks.selectedId, 'b');
+    expect(editing(tester, 'b'), isTrue);
+  });
+
+  testWidgets('making code of a note with attached images asks first', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('m', '![x](attachment:x.png)', type: 'markdown'), code('a', '1')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    await press(tester, LogicalKeyboardKey.keyY);
+    expect(nb.cell('m')!.type, 'markdown');
+    await tester.tap(find.text('Cancel'));
+    await settle(tester);
+    expect(nb.cell('m')!.type, 'markdown');
+
+    await tapKey(tester, 'nb-type-m');
+    await tester.tap(find.text('Python').last);
+    await settle(tester);
+    expect(nb.cell('m')!.type, 'markdown');
+    await tester.tap(find.widgetWithText(FilledButton, 'Change type'));
+    await settle(tester);
+    expect(nb.cell('m')!.type, 'code');
+
+    // A raw cell keeps its images in the file, so nothing is asked.
+    nb.setCellType('m', 'markdown');
+    await settle(tester);
+    await tapKey(tester, 'nb-type-m');
+    await tester.tap(find.text('Raw').last);
+    await settle(tester);
+    expect(nb.cell('m')!.type, 'raw');
+  });
+
+  testWidgets('a deleted cell cannot come back unread while the notebook is being trusted', (WidgetTester tester) async {
+    final engine = TrustEngine()
+      ..addNotebook('analysis', <NotebookCellDto>[code('a', '1'), code('b', '2'), code('bad', 'steal()')], trusted: false);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks..deleteCell('bad');
+    await settle(tester);
+    final gate = engine.trustGate = Completer<void>();
+    unawaited(nb.trust());
+    await tester.pump();
+    nb.undoDelete();
+    expect(ids(scope), <String>['a', 'b']);
+    // This one was read.
+    nb.deleteCell('b');
+    gate.complete();
+    await settle(tester);
+    expect(nb.trusted, isTrue);
+    nb.undoDelete();
+    expect(ids(scope), <String>['a', 'b']);
+    nb.undoDelete();
+    expect(ids(scope), <String>['a', 'b']);
+  });
+
+  testWidgets('Stop can be pressed while the kernel restarts to run all cells', (WidgetTester tester) async {
+    final engine = RefusingEngine()..addNotebook('analysis', <NotebookCellDto>[code('a', '1')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    await scope.notebooks.runCell('a');
+    await settle(tester);
+    final gate = engine.restartGate = Completer<void>();
+    unawaited(scope.notebooks.restartAndRunAll());
+    await tester.pump();
+    expect(enabled(tester, 'nb-interrupt'), isTrue);
+    await tester.tap(find.byKey(key('nb-interrupt')));
+    gate.complete();
+    await settle(tester);
+    expect(ran(engine), hasLength(1));
+    expect(enabled(tester, 'nb-interrupt'), isFalse);
+  });
+
+  testWidgets('the toolbar has room for text of twice the size', (WidgetTester tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await pumpNotebooks(tester, withNotebook(<NotebookCellDto>[code('a', '1')]), size: const Size(1440, 900));
+    await openAnalysis(tester);
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(key('nb-stop')).hitTestable(), findsOneWidget);
   });
 }

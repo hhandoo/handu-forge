@@ -17,12 +17,15 @@ bool get composingNow {
 /// The keys of the notebook's cells: those that run a cell, and those that
 /// are commands while a cell has the focus but its text has not.
 class NotebookKeys {
-  NotebookKeys(this.notebook, {required this.onDelete});
+  NotebookKeys(this.notebook, {required this.onDelete, required this.onRetype});
 
   final NotebookController notebook;
 
   /// Deletes a cell; may ask first.
   final void Function(String id) onDelete;
+
+  /// Changes the type of a cell; may ask first. True when it was changed.
+  final Future<bool> Function(String id, String type) onRetype;
 
   /// How soon the second D has to follow the first.
   static const Duration twice = Duration(seconds: 1);
@@ -94,8 +97,8 @@ class NotebookKeys {
       LogicalKeyboardKey.keyA => () => notebook.focusOutside(notebook.addCell('code', before: id)),
       LogicalKeyboardKey.keyB => () => notebook.focusOutside(notebook.addCell('code', after: id)),
       LogicalKeyboardKey.keyZ when notebook.deletedCount > 0 => notebook.undoDelete,
-      LogicalKeyboardKey.keyM when id != null => () => _retype(id, 'markdown'),
-      LogicalKeyboardKey.keyY when id != null => () => _retype(id, 'code'),
+      LogicalKeyboardKey.keyM when id != null => () => unawaited(_retype(id, 'markdown')),
+      LogicalKeyboardKey.keyY when id != null => () => unawaited(_retype(id, 'code')),
       LogicalKeyboardKey.keyD when id != null => () => _delete(id, again: first == id),
       LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter when id != null => () {
         notebook
@@ -113,14 +116,14 @@ class NotebookKeys {
     return KeyEventResult.handled;
   }
 
-  void _retype(String id, String type) {
+  Future<void> _retype(String id, String type) async {
     if (notebook.cell(id)?.running ?? false) {
       notebook.app.notify('The type of a running cell cannot be changed.', isError: true);
       return;
     }
-    notebook
-      ..setCellType(id, type)
-      ..focusOutside(id);
+    if (await onRetype(id, type)) {
+      notebook.focusOutside(id);
+    }
   }
 
   void _delete(String id, {required bool again}) {
