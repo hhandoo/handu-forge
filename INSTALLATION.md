@@ -54,7 +54,7 @@ Open the `.dmg` and drag the app to Applications. Until releases are signed and 
 
 ## Upgrading
 
-Install the new version over the old one, or use Settings → Updates. Your projects, settings, connections and history are kept. If your install is older than the rename to handuFORGE, the app offers at the first start to move its data to the new folder (below). The app's database is migrated on first start, after a backup is taken. On Linux, close the running app before you start the new version: a new start only shows the window of the copy that still runs.
+Install the new version over the old one, or use Settings → Updates. Your projects, settings, connections and history are kept. If your install is older than the rename to handuFORGE, or any earlier version on Windows or macOS, the app offers at the first start to move its data to the new folder (below). The app's database is migrated on first start, after a backup is taken. On Linux, close the running app before you start the new version: a new start only shows the window of the copy that still runs.
 
 On Linux, the `.deb` asks running background runtimes to stop first. They let runs in progress finish, for up to 60 seconds. systemd starts the service again 10 seconds later, on the new version. This works for a service registered by this version or a later one. For one registered earlier, click **Remove** and then **Start with the system** under Settings → Background runtime once, or it stays stopped until you next log in.
 
@@ -80,7 +80,11 @@ Installs from before the rename kept everything in a folder called `handu Data S
 
 The old folder is not changed, and the app never deletes it. Keep it until Settings > Storage says that nothing needs it any more, and read the notes there. Projects you keep in other places are not looked into: check yourself whether they read files from the old folder.
 
-To go back to 0.2.1 after a move, install it over the new version, then turn the background runtime off and on in the app.
+**Going back to 0.2.1 after a move:**
+
+- **Linux:** install 0.2.1 over the new version. It uses the moved data. Then turn the background runtime off and on in the app.
+- **Windows and macOS:** 0.2.1 does not know the new folder. It opens the old one, with your data as it was before the move. What you did since then is not lost, but it is only in the new folder and in the moved projects. If you install the new version again, it uses the new folder, without what you did in 0.2.1 in the meantime.
+- 0.2.1 does not open data models that were saved with native types or other new details (model format 2). It leaves those files as they are.
 
 ## Uninstalling
 
@@ -92,7 +96,7 @@ To go back to 0.2.1 after a move, install it over the new version, then turn the
 | macOS | Move the app to the Bin |
 
 Uninstalling removes the program only. Your projects, the app's data folder (settings, connections, run history, warehouses) and passwords in the credential vault stay. To remove those too:
-1. Delete your projects and the folders below yourself.
+1. Delete your projects and the folders listed above yourself. If you moved data from an earlier version, its old folder is also still there.
 2. Remove the "handuFORGE" entries from the system's credential vault: service `com.handu.handuforge`, and `com.handu.datastudio` for entries saved before the rename.
 
 If you registered the background runtime as a service on Linux, click **Remove** under Settings → Background runtime first, or run `systemctl --user disable --now hds-runtime.service`.

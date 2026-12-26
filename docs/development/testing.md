@@ -31,6 +31,7 @@
 - **Golden pictures** (`apps/desktop/test/golden_test.dart`, `packages/design_system/test`): Linux only. `flutter test --update-goldens test/golden_test.dart` writes them; look at each one before you commit it.
 - **Design guard** (`apps/desktop/test/style_literals_test.dart`): no colours, sizes, weights, fonts, corners or capitals written in the app's own code. Its allow-list gives a reason for each exception.
 - **Smallest window** (`minimum_window_test.dart`): every workspace at 800 x 560, also with window buttons and a long project name.
+- **Python page** (`integration_test/python_ui_test.dart`): environments and packages with the real engine. It is skipped without `HDS_TEST_PYTHON`, also in CI.
 - **UI tour** (`integration_test/ui_tour_test.dart`): every workspace with the real engine. `--dart-define=HDS_SHOTS=<folder>` keeps the pictures. `--dart-define=HDS_TOUR_DIR=<empty folder>` keeps its sample project, which the app opens with `HDS_DATA_DIR=<folder>/data`.
 - The notebook parts need `HDS_TEST_PYTHON=/path/to/python` (3.11 or newer, with `ipykernel`).
 

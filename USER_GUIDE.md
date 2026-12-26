@@ -23,7 +23,7 @@ This guide covers the development version after 0.2.1; the changes since then ar
 
 If the app cannot start, it says why and offers **Try again**, **Copy details**, **Open log folder** and **Quit**.
 
-**Data of an earlier version.** If handuFORGE finds data under its old name, it asks before it opens anything:
+**Data of an earlier version.** If handuFORGE finds data of an earlier version in an old folder, it asks before it opens anything:
 - **Move now** copies the data to the new folder, compares the copy with the original, and then uses the copy.
 - **Use the old folder for now** opens the data where it is, also while the copy is being made. The app asks again at the next start.
 - If something is in the way, such as another window, unfinished background runs or too little space, the screen says what it is and offers **Try again**.

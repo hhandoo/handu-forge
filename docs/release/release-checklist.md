@@ -40,7 +40,7 @@ Pinned downloads (bundled Python, JRE, Spark, appimagetool 1.9.1, the AppImage r
 - [ ] `python3 scripts/release/third_party.py check` passes (licence policy, ADR-0046). The release attaches `handu-forge-<ver>-sbom.cdx.json` and puts `THIRD_PARTY_NOTICES.txt`, `LICENSE` and `NOTICE` into every package.
 - [ ] Upgrade with a job running: a run in the background runtime finishes before the old runtime stops (`.deb` prerm sends `SIGTERM`, the runtime drains for up to 60 s). User data folders are untouched by install, upgrade and uninstall.
 - [ ] Migration tests cover any schema change; upgrade tested from the previous release with real data.
-- [ ] Move of old data: with a folder of the last release under its old name, the app offers the move, the moved data opens, and the old folder is byte for byte the same. Try it on Linux, Windows and macOS.
+- [ ] Move of old data: with an old folder (on Windows and macOS that of the last release, on Linux one with the former name), the app offers the move, the moved data opens, and the old folder is byte for byte the same. Try it on Linux, Windows and macOS.
 - [ ] Merge the pull request once CI has passed; the release workflow packages CI's tested bundle, then tags and publishes.
 - [ ] Release workflow: packages `handu-forge-<ver>-linux-x64.{AppImage,deb}` and the SBOM, smoke tests both packages, generates `SHA256SUMS`, signs `SHA256SUMS.sig` when configured, verifies the signature, attests provenance, publishes the release from a checked draft.
 - [ ] Try the AppImage and the `.deb` on a desktop; confirm the in-app updater on the previous version detects and verifies the draft (use a pre-release channel build to test before publishing).

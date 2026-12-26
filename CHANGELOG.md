@@ -6,11 +6,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 This version changes how the app looks and starts, gives each kind of data its own folder, adds a Python page and a code editor for notebooks, and rebuilds the Data Modeler's import and comparison. It also closes many ways in which edits could be lost. Tested on Linux only so far.
 
-**Before you upgrade:** data of an install from before the rename to handuFORGE is offered to be moved to its new folder at the first start. The old folder is never changed or deleted by the app (ADR-0062). If you go back to 0.2.1 afterwards, turn the background runtime off and on in the app.
+**Before you upgrade:** data of an install from before the rename to handuFORGE, and of every earlier version on Windows and macOS, is offered to be moved to its new folder at the first start. The old folder is never changed or deleted by the app (ADR-0062). If you go back to 0.2.1 afterwards on Linux, turn the background runtime off and on in the app. On Windows and macOS, 0.2.1 opens the old folder, without what you did since the move.
 
 ### Added
 
-- **Your data can move to its new folder.** If handuFORGE finds data of an earlier version under the old name, it offers at the start to move it: the data is copied, compared with the original, and then used from the new folder. Nothing happens without your click, and you can go on with the old folder (ADR-0062).
+- **Your data can move to its new folder.** If handuFORGE finds data of an earlier version in an old folder, it offers at the start to move it: the data is copied, compared with the original, and then used from the new folder. Nothing happens without your click, and you can go on with the old folder (ADR-0062).
 - **Settings > Storage** shows where data, settings, logs, cache and Python environments are kept, lets you choose the folder for new projects, and shows what a move left to do.
 - **Python page:** make, copy, recreate, repair, delete and restore environments, and install packages from wheel files or a requirements file. Every change is shown for review first. **Find Python** looks for the Pythons on this computer when you press it. Nothing is downloaded (ADR-0067).
 - A project can describe the Python environments it needs, and can use one of yours under its own name.

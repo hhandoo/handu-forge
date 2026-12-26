@@ -22,7 +22,7 @@ What does not work yet, or works with limits, in the current version (0.2.1 and 
 ## Renamed to handuFORGE (ADR-0055)
 
 - **0.1.0-alpha.4 and older do not offer 0.2.0-alpha.1 as an update**: release files are now named `handu-forge-…`. Download 0.2.0-alpha.1 once from the Releases page; it upgrades in place and keeps your data.
-- **Installs from before the rename keep their data in the old folder**, `handu Data Studio`, until you let the app move it (ADR-0062, INSTALLATION.md).
+- **Earlier installs keep their data in the old folder** until you let the app move it (ADR-0062, INSTALLATION.md). That is `handu Data Studio` for installs from before the rename and, on Windows and macOS, also the folder of 0.2.x.
 - **Projects created by this version do not open in 0.2.0-alpha.1 or older**: their format tag is now `handuforge-project`. Projects created earlier keep their tag and open in both.
 - **The new icons were not seen on Windows, macOS or phones.** They are generated from the owner's icon package (largest image 512 px) by `scripts/brand/make_icons.py`; the 1024 px macOS and iOS icons are upscaled from it.
 
@@ -50,7 +50,7 @@ What does not work yet, or works with limits, in the current version (0.2.1 and 
 - **Edits in the last fraction of a second** before the window closes, after the final save, are not kept.
 - **An earlier version's data is not opened** if 0.2.1 already started on an empty new data folder. Settings > Storage names the older folder; it is untouched (HDS-149).
 - **Moving old data** (ADR-0062): one damaged project database, or one from a newer version, stops the whole move, and the message names it. Extended attributes and access lists are not copied. On Windows, folders that contain links need a privilege or developer mode. So far the move has run on Linux only.
-- **After going back to 0.2.1,** the background runtime does not start until you turn it off and on in the app.
+- **After going back to 0.2.1** on Linux, the background runtime does not start until you turn it off and on in the app. On Windows and macOS, 0.2.1 opens the old folder, without anything done since the move (INSTALLATION.md).
 - **PostgreSQL:** when a result is cut off at the row limit, changes made by a function that the query called are undone (HDS-210).
 - **Data Modeler:** on PostgreSQL a comparison does not know views or foreign keys of tables outside the model, so a step can still be refused after earlier ones ran. One type that cannot be used, such as an enum value with `;`, stops DDL for the whole model.
 - **Python environments:** Repair, Recreate and Duplicate need the wheel files of the packages they install. A `pip` started in a terminal does not know that the app is changing the same environment.
