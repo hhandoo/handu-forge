@@ -711,12 +711,24 @@ class PythonController extends ChangeNotifier {
   });
 
   Future<bool> retire(String name) => _act('Removing…', () async {
-    // It goes with the environment, and comes back with it.
-    if (_typedNotes[name] case final String typed) {
-      await _saveNote(name, typed.trim());
+    // It goes with the environment, and comes back with it. One that is
+    // broken may not take a note, and can still be removed.
+    final typed = _typedNotes[name]?.trim();
+    String? unsaved;
+    if (typed != null) {
+      try {
+        await _saveNote(name, typed);
+      } catch (e) {
+        unsaved = describeError(e);
+      }
     }
     await engine.pythonEnvRetire(name);
-    app.notify('Environment "$name" is in the deleted environments');
+    if (unsaved == null) {
+      app.notify('Environment "$name" is in the deleted environments');
+      return;
+    }
+    _typedNotes.remove(name);
+    app.notify('Environment "$name" is in the deleted environments. Its note "$typed" could not be saved: $unsaved', isError: true);
   }, after: _changed);
 
   Future<bool> restore(PythonDeletedEnvDto d) => _act('Restoring…', () async {

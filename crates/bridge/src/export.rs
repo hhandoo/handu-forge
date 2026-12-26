@@ -14,8 +14,10 @@ pub(crate) fn write(dest: &str, overwrite: bool, bytes: &[u8]) -> Result<()> {
     let mut out = target.writer()?;
     out.write_all(bytes)
         .and_then(|()| out.flush())
-        .and_then(|()| out.get_ref().sync_all())
         .with_context(|| format!("could not write {dest}"))?;
+    // As safe as the disk allows: macOS refuses this on some mounts, where
+    // the export must work too.
+    let _ = out.get_ref().sync_all();
     target.commit()?;
     Ok(())
 }

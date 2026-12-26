@@ -878,6 +878,24 @@ void main() {
       expect(scope.python.noteOf(scope.python.env('etl')!), '');
     });
 
+    testWidgets('a note that cannot be saved does not keep a broken environment from being removed', (WidgetTester tester) async {
+      final engine = _Engine()..addPythonEnv('etl');
+      final scope = await pumpPython(tester, engine);
+      await tester.tap(find.text('Details'));
+      await tester.pumpAndSettle();
+      await tester.enterText(byKey('py-note'), 'For orders');
+      engine.noteError = Exception('its folder is a link');
+      expect(await scope.python.retire('etl'), isTrue);
+      await tester.pumpAndSettle();
+      expect(engine.calls, contains('pythonEnvRetire:etl'));
+      expect(
+        scope.app.notifications.records.map((r) => r.notice.message),
+        contains(allOf(contains('deleted environments'), contains('For orders'), contains('its folder is a link'))),
+        reason: 'the text can still be copied from the message',
+      );
+      expect(await tester.runAsync(() => saveOpenWork(scope)), isEmpty);
+    });
+
     testWidgets('closing the app saves a note, and asks when that fails', (WidgetTester tester) async {
       final engine = _Engine()
         ..addPythonEnv('etl')

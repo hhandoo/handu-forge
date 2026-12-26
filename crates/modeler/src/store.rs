@@ -231,7 +231,9 @@ pub(crate) fn write_export(dest: &Path, bytes: &[u8], overwrite: bool) -> StoreR
     let mut out = target.writer()?;
     out.write_all(bytes)?;
     out.flush()?;
-    out.get_ref().sync_all()?;
+    // As safe as the disk allows: macOS refuses this on some mounts, where
+    // the export must work too.
+    let _ = out.get_ref().sync_all();
     target.commit()?;
     Ok(())
 }
