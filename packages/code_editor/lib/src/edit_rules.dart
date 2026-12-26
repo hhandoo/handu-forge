@@ -164,7 +164,7 @@ class EditRules {
   TextEditingValue newline(TextEditingValue value) {
     final sel = value.selection;
     // The text without the selection, which the new line replaces.
-    final text = sel.textBefore(value.text) + sel.textAfter(value.text);
+    var text = sel.textBefore(value.text) + sel.textAfter(value.text);
     final at = sel.start;
     final lineStart = at == 0 ? 0 : text.lastIndexOf('\n', at - 1) + 1;
     var i = lineStart;
@@ -178,6 +178,14 @@ class EditRules {
     );
     if (_kindAt(text, at) == CodeTokenKind.string) {
       return insert(indent);
+    }
+    if (i < at) {
+      // Spaces between two pieces of code do not indent the second one.
+      var rest = at;
+      while (rest < text.length && _isBlank(text[rest])) {
+        rest++;
+      }
+      text = text.replaceRange(at, rest, '');
     }
     final code = <CodeToken>[
       for (final t in tokenize(text))

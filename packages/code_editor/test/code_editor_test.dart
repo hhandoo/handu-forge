@@ -2,6 +2,7 @@ import 'dart:ui' show PointerDeviceKind;
 
 import 'package:code_editor/code_editor.dart';
 import 'package:design_system/design_system.dart';
+import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -149,12 +150,16 @@ void main() {
       final row = editable(tester).getLocalRectForCaret(TextPosition(offset: controller.lines.start(1))).top;
       final most = 2 * 600 / row + 3;
       expect(numbers(tester).texts.length, inInclusiveRange(600 / row, most));
-      expect(await repainted(tester, () async => scroll.jumpTo(3000 * row)), isFalse);
-      expect(
-        await repainted(tester, () async => tester.pumpAndSettle()),
-        isTrue,
-        reason: 'the list moved the cell without painting it again',
-      );
+      expect(await repainted(tester, () async => scroll.jumpTo(3000 * row)), isTrue);
+      // The list moves the cell without painting it again, so the numbers have to ask for it.
+      final gutter = tester.renderObject<RenderBox>(gutterPaint);
+      late PaintPattern now;
+      await tester.pump();
+      now = paints
+        ..something((Symbol method, List<dynamic> arguments) => method == #drawParagraph && (arguments[1] as Offset).dy > 2900 * row);
+      expect(gutter, now);
+      expect(await repainted(tester, () async => tester.pump()), isFalse, reason: 'the frame of the jump had the right ones');
+      await tester.pumpAndSettle();
       final far = numbers(tester).texts;
       expect(far.length, lessThan(most + 600 / row));
       final gutterTop = tester.getTopLeft(find.byType(CodeGutter)).dy;
@@ -176,6 +181,35 @@ void main() {
         }),
         isTrue,
       );
+    });
+
+    testWidgets('go on selecting while a drag is held below the pane', (WidgetTester tester) async {
+      final controller = code(List<String>.generate(300, (int i) => 'x = $i').join('\n'));
+      await tester.pumpWidget(
+        app(
+          Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(height: 200, child: CodeEditor(controller: controller, expands: true)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final gutter = tester.getRect(find.byType(CodeGutter));
+      int last() => controller.lines.lineOf(controller.selection.extentOffset);
+      final drag = await tester.startGesture(gutter.topCenter + const Offset(0, 12), kind: PointerDeviceKind.mouse);
+      await drag.moveTo(gutter.bottomCenter + const Offset(0, 30));
+      await tester.pump();
+      final first = last();
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(last(), greaterThan(first + 5));
+      expect(tester.state<EditableTextState>(find.byType(EditableText)).widget.scrollController!.offset, greaterThan(100));
+      expect(controller.selection.baseOffset, 0);
+      await drag.up();
+      final end = last();
+      await tester.pump(const Duration(seconds: 1));
+      expect(last(), end);
     });
 
     testWidgets('leave room for more digits and larger text', (WidgetTester tester) async {
@@ -309,6 +343,63 @@ void main() {
       expect(changes.last, ')');
     }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
+    testWidgets('a character that is pasted stays alone', (WidgetTester tester) async {
+      var clip = '(';
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (MethodCall call) async {
+        return switch (call.method) {
+          'Clipboard.getData' => <String, Object?>{'text': clip},
+          'Clipboard.hasStrings' => <String, Object?>{'value': true},
+          _ => null,
+        };
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      final controller = code('f');
+      final changes = <String>[];
+      await tester.pumpWidget(app(CodeEditor(controller: controller, onChanged: changes.add)));
+      await tester.tap(find.byType(EditableText));
+      controller.selection = const TextSelection.collapsed(offset: 1);
+      await tester.pump(const Duration(seconds: 1));
+      await chord(tester, LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyV);
+      await tester.pumpAndSettle();
+      expect(show(controller.value), 'f(|');
+      expect(changes, <String>['f(']);
+      await tester.tapAt(tester.getCenter(find.byType(EditableText)), buttons: kSecondaryButton, kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+      controller.selection = const TextSelection.collapsed(offset: 2);
+      await tester.tap(find.text('Paste'));
+      await tester.pumpAndSettle();
+      expect(controller.text, 'f((');
+      clip = 'a\r\nb';
+      await chord(tester, LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyV);
+      await tester.pumpAndSettle();
+      expect(controller.text, 'f((a\nb');
+      await chord(tester, LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyZ);
+      expect(controller.text, 'f((', reason: 'a paste is one step of undo');
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    testWidgets('undo goes on in an editor built anew', (WidgetTester tester) async {
+      final controller = code('a');
+      await tester.pumpWidget(app(CodeEditor(controller: controller)));
+      await tester.tap(find.byType(EditableText));
+      await tester.pump();
+      await input(tester, marked('ab|'));
+      await input(tester, marked('ab c|'));
+      await tester.pumpWidget(app(const SizedBox()));
+      final changes = <String>[];
+      await tester.pumpWidget(app(CodeEditor(controller: controller, onChanged: changes.add)));
+      await tester.tap(find.byType(EditableText));
+      await tester.pump();
+      await chord(tester, LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyZ);
+      await chord(tester, LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyZ);
+      await chord(tester, LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyZ);
+      expect(changes, <String>['ab', 'a']);
+      await chord(tester, LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyZ, shift: true);
+      expect(controller.text, 'ab');
+      await tester.pumpWidget(app(CodeEditor(controller: controller, readOnly: true)));
+      await chord(tester, LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyZ);
+      expect(controller.text, 'ab', reason: 'it cannot be edited');
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
     testWidgets('undo of a typed space in the indentation takes only that space', (WidgetTester tester) async {
       final controller = code('   ');
       await tester.pumpWidget(app(CodeEditor(controller: controller)));
@@ -354,6 +445,17 @@ void main() {
       const done = TextEditingValue(text: '\u4F60', selection: TextSelection.collapsed(offset: 1));
       await input(tester, done);
       expect(controller.value, done);
+      // One step takes back the whole word, and nothing half composed comes back.
+      await chord(tester, LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyZ);
+      expect(controller.text, '');
+      await chord(tester, LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyZ, shift: true);
+      expect(controller.text, '\u4F60');
+      await input(
+        tester,
+        const TextEditingValue(text: '\u4F60h', selection: TextSelection.collapsed(offset: 2), composing: TextRange(start: 1, end: 2)),
+      );
+      await chord(tester, LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyZ);
+      expect(controller.text, '\u4F60h', reason: 'the input method has the keys');
     });
   });
 

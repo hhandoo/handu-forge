@@ -102,6 +102,14 @@ void main() {
     expect(functions('x = 1\n%%bash'), isEmpty, reason: 'only first in a cell');
   });
 
+  test('code after a bracket that is never closed is read again', () {
+    expect(functions('x = foo(1,\n\n@cache\ndef f():\n  pass\n%time y'), containsAll(<String>['@cache', 'f', '%time']));
+    expect(functions('if a:\n    foo(b,\n        %c)\n    bar(\n    @dec'), <String>['@dec']);
+    expect(of(CodeTokenKind.other, 'foo(\n!ls (x\n'), <String>['ls (x']);
+    expect(functions('foo(\n  %b'), isEmpty, reason: 'deeper than the bracket: still inside');
+    expect(functions('foo(\n%b)\n@c'), <String>['@c'], reason: 'a closed one holds its lines');
+  });
+
   test('the tokens cover any text without gaps, and it never throws', () {
     for (final text in <String>[
       '',

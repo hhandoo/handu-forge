@@ -153,6 +153,13 @@ void main() {
     });
   });
 
+  test('Enter in front of a space does not indent what follows by it', () {
+    expect(typed('if x:| y', '\n'), 'if x:\n    |y');
+    expect(typed('a = 1;|  b = 2', '\n'), 'a = 1;\n|b = 2');
+    expect(typed('  |  x', '\n'), '  \n  |  x', reason: 'in the indentation nothing is lost');
+    expect(typed("'a| b'", '\n'), "'a\n| b'", reason: 'nor in a string');
+  });
+
   group('Backspace', () {
     String erased(String before) => (Typist(before)..backspace()).shown;
 

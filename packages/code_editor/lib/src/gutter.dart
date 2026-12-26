@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:design_system/design_system.dart';
@@ -9,13 +10,17 @@ import 'package:material_ui/material_ui.dart';
 import 'code_controller.dart';
 import 'line_index.dart';
 
+/// The state of the text in the [TextField] with this [key], once it is built.
+EditableTextState? editableStateOf(GlobalKey key) {
+  final state = key.currentState;
+  return state is TextSelectionGestureDetectorBuilderDelegate
+      ? (state as TextSelectionGestureDetectorBuilderDelegate).editableTextKey.currentState
+      : null;
+}
+
 /// The text of the [TextField] with this [key] as it is laid out, once it is.
 RenderEditable? renderEditableOf(GlobalKey key) {
-  final state = key.currentState;
-  if (state is! TextSelectionGestureDetectorBuilderDelegate) {
-    return null;
-  }
-  final editable = (state as TextSelectionGestureDetectorBuilderDelegate).editableTextKey.currentState?.renderEditable;
+  final editable = editableStateOf(key)?.renderEditable;
   return editable != null && editable.attached && editable.hasSize ? editable : null;
 }
 
@@ -96,6 +101,14 @@ class CodeGutterState extends State<CodeGutter> {
   /// The line a drag began on.
   int _anchor = 0;
 
+  /// Goes on selecting while a drag is held past the edge of what can be seen.
+  Timer? _beyond;
+
+  /// The scrolling of the list around the editor, and where it was when the
+  /// numbers were painted last.
+  ScrollPosition? _around;
+  double _paintedAt = 0;
+
   /// The marked line under the pointer.
   ({String message, double top, double height})? _hovered;
 
@@ -104,6 +117,24 @@ class CodeGutterState extends State<CodeGutter> {
     super.initState();
     widget.controller.addListener(_onText);
     WidgetsBinding.instance.addPostFrameCallback(_afterFrame);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final around = Scrollable.maybeOf(context)?.position;
+    if (!identical(around, _around)) {
+      _around?.removeListener(_onAround);
+      _around = around?..addListener(_onAround);
+    }
+  }
+
+  /// A jump past the numbers painted needs others in the same frame.
+  void _onAround() {
+    final around = _around;
+    if (around != null && around.hasPixels && (around.pixels - _paintedAt).abs() > _window / 2) {
+      _moved.value++;
+    }
   }
 
   @override
@@ -120,6 +151,8 @@ class CodeGutterState extends State<CodeGutter> {
   @override
   void dispose() {
     widget.controller.removeListener(_onText);
+    _around?.removeListener(_onAround);
+    _beyond?.cancel();
     _moved.dispose();
     super.dispose();
   }
@@ -151,6 +184,9 @@ class CodeGutterState extends State<CodeGutter> {
   (double, double) _stretch(RenderBox box) {
     final (top, bottom) = _visible(box);
     final more = _window / 2;
+    if (_around case final ScrollPosition around when around.hasPixels) {
+      _paintedAt = around.pixels;
+    }
     return _painted = (top - more, bottom + more);
   }
 
@@ -213,11 +249,21 @@ class CodeGutterState extends State<CodeGutter> {
   }
 
   void _drag(double y) {
+    _beyond?.cancel();
     final line = _lineAt(y);
-    if (line != null) {
-      _extendTo(line);
+    final box = _box;
+    if (line == null || box == null) {
+      return;
+    }
+    _extendTo(line);
+    final (top, bottom) = _visible(box);
+    if (y < top || y > bottom) {
+      editableStateOf(widget.fieldKey)?.bringIntoView(widget.controller.selection.extent);
+      _beyond = Timer(const Duration(milliseconds: 50), () => _drag(y));
     }
   }
+
+  void _dragEnd() => _beyond?.cancel();
 
   void _extendTo(int line) {
     final lines = widget.controller.lines;
@@ -294,6 +340,8 @@ class CodeGutterState extends State<CodeGutter> {
               dragStartBehavior: DragStartBehavior.down,
               onVerticalDragDown: (DragDownDetails d) => _press(d.localPosition.dy),
               onVerticalDragUpdate: (DragUpdateDetails d) => _drag(d.localPosition.dy),
+              onVerticalDragEnd: (_) => _dragEnd(),
+              onVerticalDragCancel: _dragEnd,
               child: Container(
                 width: CodeGutter.widthFor(context, _lines),
                 decoration: widget.surface

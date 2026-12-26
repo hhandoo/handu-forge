@@ -53,11 +53,24 @@ bool isPythonStringPrefix(String word) => word.length <= 2 && _prefixes.contains
 /// It knows the magics of a notebook (`%x`, `%%x` in the first line, `!cmd`),
 /// the code in the braces of an f-string, and `match`, `case` and `type`
 /// where they are keywords. A string without its end stops at the end of its
-/// line, a triple-quoted one at the end of the text. It never throws.
-List<CodeToken> tokenizePython(String text) => _Python(text).run();
+/// line, a triple-quoted one at the end of the text. After a bracket that is
+/// never closed, the next line that is not deeper than its own is read as a
+/// new statement. It never throws.
+List<CodeToken> tokenizePython(String text) {
+  final first = _Python(text);
+  final tokens = first.run();
+  final open = first.brackets.toSet();
+  return open.isEmpty ? tokens : _Python(text, neverClosed: open).run();
+}
 
 class _Python {
-  _Python(this.s) : n = s.length;
+  _Python(this.s, {this.neverClosed = const <int>{}}) : n = s.length;
+
+  /// Where the brackets are that nothing closes.
+  final Set<int> neverClosed;
+
+  /// Where the open brackets outside of strings are.
+  final List<int> brackets = <int>[];
 
   final String s;
   final int n;
@@ -136,8 +149,14 @@ class _Python {
         i++;
       }
       add(CodeTokenKind.whitespace, start);
-      if (newline && depth == 0 && nesting == 0) {
-        newStatement();
+      if (newline && nesting == 0) {
+        if (depth > 0 && leavesBracket()) {
+          depth = 0;
+          brackets.clear();
+        }
+        if (depth == 0) {
+          newStatement();
+        }
       }
       return;
     }
@@ -167,8 +186,14 @@ class _Python {
       i++;
       if (c == 0x28 || c == 0x5B || c == 0x7B) {
         depth++;
+        if (nesting == 0) {
+          brackets.add(start);
+        }
       } else if ((c == 0x29 || c == 0x5D || c == 0x7D) && depth > 0) {
         depth--;
+        if (nesting == 0) {
+          brackets.removeLast();
+        }
       }
       add(CodeTokenKind.operator, start);
       if (nesting == 0 && depth == 0) {
@@ -183,6 +208,25 @@ class _Python {
       add(CodeTokenKind.other, start);
     }
     statementStart = false;
+  }
+
+  /// Whether the line that begins at [i] is outside a bracket that is never
+  /// closed: it is not deeper than the line of that bracket.
+  bool leavesBracket() {
+    final open = brackets.where(neverClosed.contains).firstOrNull;
+    if (open == null || i >= n) {
+      return false;
+    }
+    int column(int offset) {
+      final start = offset == 0 ? 0 : s.lastIndexOf('\n', offset - 1) + 1;
+      var j = start;
+      while (_isBlank(at(j))) {
+        j++;
+      }
+      return j - start;
+    }
+
+    return column(i) <= column(open);
   }
 
   void newStatement() {

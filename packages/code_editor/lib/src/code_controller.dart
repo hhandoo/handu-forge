@@ -2,6 +2,7 @@ import 'package:design_system/design_system.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'code_history.dart';
 import 'code_token.dart';
 import 'line_index.dart';
 import 'python_tokenizer.dart';
@@ -29,8 +30,8 @@ class CodeMark {
 }
 
 /// The text of a code editor, painted with the colors of its language. What
-/// find found and problems are painted too. Selection, input methods, undo
-/// and accessibility come from Flutter's text field.
+/// find found and problems are painted too. Selection, input methods and
+/// accessibility come from Flutter's text field; undo comes from [history].
 class CodeController extends TextEditingController {
   CodeController({super.text, CodeLanguage language = CodeLanguage.python, CodeTokenizer? tokenizer})
     // Private fields cannot be named initializing formals.
@@ -53,6 +54,54 @@ class CodeController extends TextEditingController {
   List<CodeMark> _marks = const <CodeMark>[];
 
   CodeLanguage get language => _language;
+
+  /// What can be undone in this text.
+  final CodeHistory history = CodeHistory();
+  bool _replaying = false;
+
+  /// Takes back the last change; false when there is none. [apply] puts the
+  /// earlier text in place, if not this controller itself.
+  bool undo([void Function(TextEditingValue value)? apply]) => _replay(history.undo(text), apply);
+
+  /// Makes the change again that was undone last.
+  bool redo([void Function(TextEditingValue value)? apply]) => _replay(history.redo(text), apply);
+
+  bool _replay(TextEditingValue? next, void Function(TextEditingValue value)? apply) {
+    if (next == null) {
+      return false;
+    }
+    _replaying = true;
+    try {
+      apply == null ? value = next : apply(next);
+    } finally {
+      _replaying = false;
+    }
+    return true;
+  }
+
+  /// Puts new texts in place of ranges, which are in order and do not
+  /// overlap. It is one step of undo; the cursor goes behind the last one.
+  void replaceRanges(List<(TextRange, String)> edits) {
+    if (edits.isEmpty) {
+      return;
+    }
+    final out = StringBuffer();
+    var from = 0;
+    for (final (range, replacement) in edits) {
+      out
+        ..write(text.substring(from, range.start))
+        ..write(replacement);
+      from = range.end;
+    }
+    final cursor = out.length;
+    out.write(text.substring(from));
+    history.seal();
+    value = TextEditingValue(
+      text: out.toString(),
+      selection: TextSelection.collapsed(offset: cursor),
+    );
+    history.seal();
+  }
 
   /// Changes the language. Only Python has a [tokenizer] of its own; without
   /// one a text has no colors.
@@ -113,6 +162,9 @@ class CodeController extends TextEditingController {
 
   @override
   set value(TextEditingValue next) {
+    if (!_replaying) {
+      history.record(value, next);
+    }
     if (next.text != text) {
       _lines = null;
       _tokens = null;

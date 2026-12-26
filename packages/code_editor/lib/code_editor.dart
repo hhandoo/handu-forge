@@ -5,6 +5,7 @@ library;
 
 export 'src/code_controller.dart';
 export 'src/code_editor.dart';
+export 'src/code_history.dart';
 export 'src/code_token.dart';
 export 'src/edit_rules.dart';
 export 'src/gutter.dart';

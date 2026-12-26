@@ -174,6 +174,74 @@ class CodeEditorState extends State<CodeEditor> {
     return true;
   }
 
+  /// Ctrl+Z: takes back the last change.
+  void undo() => _replay(widget.controller.undo);
+
+  /// Ctrl+Shift+Z or Ctrl+Y: makes the change again that was undone last.
+  void redo() => _replay(widget.controller.redo);
+
+  void _replay(bool Function(void Function(TextEditingValue value)) step) {
+    final field = _editable;
+    if (widget.readOnly || field == null || _composing) {
+      return;
+    }
+    step((TextEditingValue value) {
+      _formatter.unchanged(() => field.userUpdateTextEditingValue(value, SelectionChangedCause.keyboard));
+      field.bringIntoView(value.selection.extent);
+    });
+  }
+
+  /// Puts in what the clipboard holds, exactly as it is: one character that
+  /// is pasted is not one that was typed. Only line ends of Windows change.
+  Future<void> paste(SelectionChangedCause cause) async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text?.replaceAll('\r\n', '\n');
+    final field = _editable;
+    final value = widget.controller.value;
+    if (!mounted || widget.readOnly || field == null || text == null || !value.selection.isValid) {
+      return;
+    }
+    final next = TextEditingValue(
+      text: value.text.replaceRange(value.selection.start, value.selection.end, text),
+      selection: TextSelection.collapsed(offset: value.selection.start + text.length),
+    );
+    widget.controller.history.seal();
+    _formatter.unchanged(() => field.userUpdateTextEditingValue(next, cause));
+    widget.controller.history.seal();
+    if (cause == SelectionChangedCause.toolbar) {
+      field.hideToolbar();
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (field.mounted) {
+        field.bringIntoView(field.textEditingValue.selection.extent);
+      }
+    });
+  }
+
+  /// Scrolls until [range] can be seen, in the editor and in what is around it.
+  void reveal(TextRange range) {
+    final field = _editable;
+    final length = widget.controller.text.length;
+    if (field != null && range.isValid) {
+      field
+        ..bringIntoView(TextPosition(offset: range.end.clamp(0, length)))
+        ..bringIntoView(TextPosition(offset: range.start.clamp(0, length)));
+    }
+  }
+
+  bool get _composing {
+    final composing = widget.controller.value.composing;
+    return composing.isValid && !composing.isCollapsed;
+  }
+
+  Widget _contextMenu(BuildContext context, EditableTextState field) => AdaptiveTextSelectionToolbar.buttonItems(
+    anchors: field.contextMenuAnchors,
+    buttonItems: <ContextMenuButtonItem>[
+      for (final item in field.contextMenuButtonItems)
+        item.type == ContextMenuButtonType.paste ? item.copyWith(onPressed: () => unawaited(paste(SelectionChangedCause.toolbar))) : item,
+    ],
+  );
+
   /// Makes an edit as if it had been typed: it is reported to
   /// [CodeEditor.onChanged] and can be undone. False when nothing can be
   /// edited; a rule that has nothing to change counts as done.
@@ -185,7 +253,9 @@ class CodeEditorState extends State<CodeEditor> {
     }
     final next = rule(_formatter.rules, value);
     if (next != null) {
+      widget.controller.history.seal();
       _formatter.unchanged(() => field.userUpdateTextEditingValue(next, SelectionChangedCause.keyboard));
+      widget.controller.history.seal();
       field.bringIntoView(next.selection.extent);
     }
     return true;
@@ -213,8 +283,7 @@ class CodeEditorState extends State<CodeEditor> {
     }
     for (final MapEntry<ShortcutActivator, bool Function()>(key: activator, value: action) in _keys.entries) {
       if (activator.accepts(event, HardwareKeyboard.instance)) {
-        final composing = widget.controller.value.composing;
-        if (composing.isValid && !composing.isCollapsed) {
+        if (_composing) {
           // The key belongs to the input method.
           return KeyEventResult.skipRemainingHandlers;
         }
@@ -251,6 +320,7 @@ class CodeEditorState extends State<CodeEditor> {
       smartQuotesType: SmartQuotesType.disabled,
       onChanged: widget.onChanged,
       onTap: widget.onTap,
+      contextMenuBuilder: _contextMenu,
       decoration: InputDecoration(
         isDense: true,
         filled: !widget.expands,
@@ -269,8 +339,9 @@ class CodeEditorState extends State<CodeEditor> {
     }
     return Actions(
       actions: <Type, Action<Intent>>{
-        UndoTextIntent: _Unchanged<UndoTextIntent>(_formatter),
-        RedoTextIntent: _Unchanged<RedoTextIntent>(_formatter),
+        UndoTextIntent: CallbackAction<UndoTextIntent>(onInvoke: (_) => undo()),
+        RedoTextIntent: CallbackAction<RedoTextIntent>(onInvoke: (_) => redo()),
+        PasteTextIntent: CallbackAction<PasteTextIntent>(onInvoke: (PasteTextIntent i) => unawaited(paste(i.cause))),
       },
       child: Focus(
         focusNode: _outside,
@@ -301,24 +372,4 @@ class CodeEditorState extends State<CodeEditor> {
       ),
     );
   }
-}
-
-/// Undo and redo bring back a text as it was; the editing rules must not
-/// take that for typing.
-class _Unchanged<T extends Intent> extends Action<T> {
-  _Unchanged(this.formatter);
-
-  final CodeInputFormatter formatter;
-
-  @override
-  Object? invoke(T intent) => formatter.unchanged(() => callingAction?.invoke(intent));
-
-  @override
-  bool get isActionEnabled => callingAction?.isActionEnabled ?? false;
-
-  @override
-  bool isEnabled(T intent) => callingAction?.isEnabled(intent) ?? false;
-
-  @override
-  bool consumesKey(T intent) => callingAction?.consumesKey(intent) ?? false;
 }
