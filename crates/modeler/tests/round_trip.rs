@@ -79,7 +79,7 @@ fn sqlite_round_trip() {
     let mut conn = open(&source);
     let first =
         reverse_engineer(conn.as_mut(), "main", None, None, "shop", "Shop").expect("reverse");
-    assert_eq!(first.truncated, 0);
+    assert!(first.skipped.is_empty() && first.warnings.is_empty());
     assert!(
         first.unresolved_foreign_keys.is_empty(),
         "{:?}",
@@ -120,11 +120,7 @@ fn sqlite_round_trip() {
     // Edit: add a table and a relationship, as a user would on the canvas.
     let review_id = model.fresh_id("e");
     model.entities.push(Entity {
-        id: review_id.clone(),
-        name: "reviews".into(),
-        schema: None,
         role: EntityRole::Fact,
-        description: String::new(),
         columns: vec![
             Column {
                 primary_key: true,
@@ -134,7 +130,7 @@ fn sqlite_round_trip() {
             Column::new("rv2", "sku", "text"),
             Column::new("rv3", "stars", "integer"),
         ],
-        position: Point::default(),
+        ..Entity::new(review_id.clone(), "reviews")
     });
     let suggestions = suggest_relationships(&model);
     let s = suggestions
@@ -142,18 +138,7 @@ fn sqlite_round_trip() {
         .find(|s| s.child == review_id)
         .expect("reviews.sku is suggested");
     let rid = model.fresh_id("r");
-    model.relationships.push(Relationship {
-        id: rid,
-        name: String::new(),
-        parent: s.parent.clone(),
-        child: s.child.clone(),
-        cardinality: s.cardinality,
-        columns: vec![ColumnPair {
-            parent: s.parent_column.clone(),
-            child: s.child_column.clone(),
-        }],
-        on_delete: RefAction::NoAction,
-    });
+    model.relationships.push(s.relationship(rid));
     assert!(
         validate(&model)
             .iter()

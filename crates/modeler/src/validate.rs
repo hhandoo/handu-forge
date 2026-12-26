@@ -1,11 +1,12 @@
 //! Model validation. Errors block DDL generation; warnings are advice.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use hds_file_engine::sql_text;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Cardinality, DataModel, Dialect, ModelKind, RefAction};
+use crate::dialect::{CommentStyle, GeneratedStyle, IdentityStyle, NameLimit, Profile};
+use crate::model::{Cardinality, Column, DataModel, Dialect, Entity, ModelKind, RefAction};
 use crate::types;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,19 +56,19 @@ pub fn has_errors(issues: &[Issue]) -> bool {
     issues.iter().any(|i| i.severity == Severity::Error)
 }
 
-/// Names that are safe and portable: 1–63 characters, no control characters.
-/// Anything else is quoted in DDL, so this is only about usability.
-fn name_problem(name: &str) -> Option<&'static str> {
+/// Names that are safe and fit the dialect: not empty, no control
+/// characters. Anything else is quoted in DDL.
+fn name_problem(name: &str, limit: Option<NameLimit>) -> Option<String> {
     if name.trim().is_empty() {
-        Some("is empty")
+        Some("is empty".into())
     } else if name != name.trim() {
-        Some("has leading or trailing spaces")
-    } else if name.chars().count() > 63 {
-        Some("is longer than 63 characters")
+        Some("has leading or trailing spaces".into())
     } else if name.chars().any(char::is_control) {
-        Some("contains control characters")
+        Some("contains control characters".into())
     } else {
-        None
+        limit
+            .filter(|l| !l.fits(name))
+            .map(|l| format!("is longer than {l}"))
     }
 }
 
@@ -146,9 +147,26 @@ pub fn fragment_problem(sql: &str) -> Option<&'static str> {
     }
 }
 
+/// `CURRENT_TIMESTAMP` with optional digits, the one thing MySQL's
+/// `ON UPDATE` can set.
+fn is_current_timestamp(sql: &str) -> bool {
+    let lower = sql.trim().to_ascii_lowercase();
+    lower.strip_prefix("current_timestamp").is_some_and(|rest| {
+        let digits = rest
+            .trim()
+            .strip_prefix('(')
+            .and_then(|r| r.strip_suffix(')'));
+        rest.is_empty() || digits.is_some_and(|d| d.chars().all(|c| c.is_ascii_digit()))
+    })
+}
+
 pub fn validate(model: &DataModel) -> Vec<Issue> {
     use Severity::*;
     let mut out = Vec::new();
+    let profile = model.dialect.profile();
+    let physical = model.kind == ModelKind::Physical;
+    let limit = profile.max_name.filter(|_| physical);
+    let by_id: HashMap<&str, &Entity> = model.entities.iter().map(|e| (e.id.as_str(), e)).collect();
     let mut ids = HashSet::new();
     let mut names = HashSet::new();
     // The model's name heads generated DDL as a comment.
@@ -170,13 +188,17 @@ pub fn validate(model: &DataModel) -> Vec<Issue> {
                 .entity(&e.id),
             );
         }
-        if let Some(p) = name_problem(&e.name) {
+        if let Some(p) = name_problem(&e.name, limit) {
             out.push(Issue::new(Error, "invalid_name", format!("Table name {p}")).entity(&e.id));
         }
-        let key = (
-            e.schema.clone().unwrap_or_default().to_lowercase(),
-            e.name.to_lowercase(),
-        );
+        // Without a schema, a table is in the default one.
+        let schema = e.schema.as_deref().filter(|s| !s.is_empty());
+        let schema = match schema {
+            _ if !profile.schemas && physical => "",
+            Some(s) => s,
+            None => profile.sql.default_schema,
+        };
+        let key = (schema.to_lowercase(), e.name.to_lowercase());
         if !names.insert(key) {
             out.push(
                 Issue::new(
@@ -218,7 +240,7 @@ pub fn validate(model: &DataModel) -> Vec<Issue> {
             let at = |code: &str, sev, msg: String| {
                 Issue::new(sev, code, msg).entity(&e.id).column(&c.id)
             };
-            if let Some(p) = name_problem(&c.name) {
+            if let Some(p) = name_problem(&c.name, limit) {
                 out.push(at(
                     "invalid_name",
                     Error,
@@ -232,13 +254,38 @@ pub fn validate(model: &DataModel) -> Vec<Issue> {
                     format!("{} has two columns named {}", e.name, c.name),
                 ));
             }
-            if !types::is_valid_type(&c.data_type) {
+            if let Err(problem) = types::parse_type(&c.data_type, c.native) {
                 out.push(at(
                     "invalid_type",
                     Error,
                     format!(
-                        "{}.{}: \"{}\" is not a valid type",
+                        "{}.{}: \"{}\" is not a valid type: it {problem}",
                         e.name, c.name, c.data_type
+                    ),
+                ));
+            } else if physical {
+                check_column(profile, e, c, &mut |code, severity, message| {
+                    out.push(at(code, severity, message));
+                });
+            }
+            if let Some(name) = &c.collation
+                && !types::is_sql_name(name)
+            {
+                out.push(at(
+                    "invalid_collation",
+                    Error,
+                    format!("Collation of {}.{} is not a name", e.name, c.name),
+                ));
+            }
+            if let Some(x) = &c.on_update
+                && !is_current_timestamp(x)
+            {
+                out.push(at(
+                    "invalid_on_update",
+                    Error,
+                    format!(
+                        "{}.{}: ON UPDATE can only set CURRENT_TIMESTAMP",
+                        e.name, c.name
                     ),
                 ));
             }
@@ -279,6 +326,16 @@ pub fn validate(model: &DataModel) -> Vec<Issue> {
                         ),
                     ));
                 }
+                if c.identity.is_some() {
+                    out.push(at(
+                        "calculated_identity",
+                        Error,
+                        format!(
+                            "{}.{} is calculated and cannot be numbered automatically",
+                            e.name, c.name
+                        ),
+                    ));
+                }
                 if c.default_value.is_some() {
                     out.push(at(
                         "calculated_default",
@@ -291,6 +348,11 @@ pub fn validate(model: &DataModel) -> Vec<Issue> {
                 }
             }
         }
+        check_keys(e, limit, &mut out);
+        if physical {
+            check_comments(profile, e, &mut out);
+            check_identities(profile, e, &mut out);
+        }
     }
 
     for r in &model.relationships {
@@ -302,7 +364,8 @@ pub fn validate(model: &DataModel) -> Vec<Issue> {
                 format!("Id {} is used more than once", r.id),
             ));
         }
-        let (Some(parent), Some(child)) = (model.entity(&r.parent), model.entity(&r.child)) else {
+        let ends = (by_id.get(r.parent.as_str()), by_id.get(r.child.as_str()));
+        let (Some(&parent), Some(&child)) = ends else {
             out.push(at(
                 "dangling_relationship",
                 Error,
@@ -343,7 +406,7 @@ pub fn validate(model: &DataModel) -> Vec<Issue> {
                             format!("{label}: {}.{} is calculated", child.name, c.name),
                         ));
                     }
-                    if !types::compatible(&c.data_type, &p.data_type) {
+                    if !types::compatible_columns(c, p) {
                         out.push(at(
                             "type_mismatch",
                             Warning,
@@ -362,53 +425,266 @@ pub fn validate(model: &DataModel) -> Vec<Issue> {
             }
         }
         if parent_cols.len() == r.columns.len() {
-            let pk: HashSet<&str> = parent.primary_key().iter().map(|c| c.id.as_str()).collect();
-            let used: HashSet<&str> = parent_cols.iter().map(|c| c.id.as_str()).collect();
-            let single_unique = parent_cols.len() == 1 && parent_cols[0].unique;
-            if used != pk && !single_unique {
+            let mut used: Vec<&str> = parent_cols.iter().map(|c| c.id.as_str()).collect();
+            used.sort_unstable();
+            if !parent.key_sets().contains(&used) {
                 out.push(at(
                     "parent_not_key",
                     Error,
-                    format!("{label}: the referenced columns of {} must be its primary key or a unique column", parent.name),
+                    format!("{label}: the referenced columns of {} must be its primary key or a unique key", parent.name),
                 ));
             }
         }
     }
 
-    if model.kind == ModelKind::Physical && model.dialect == Dialect::Duckdb {
-        // DuckDB foreign keys only support NO ACTION / RESTRICT.
+    if physical {
         for r in &model.relationships {
-            if matches!(r.on_delete, RefAction::Cascade | RefAction::SetNull) {
-                let mut issue = Issue::new(
-                    Error,
-                    "duckdb_on_delete",
-                    format!(
-                        "DuckDB foreign keys cannot use ON DELETE {} ({}); choose No action or Restrict",
-                        r.on_delete.sql().unwrap_or_default(),
-                        if r.name.is_empty() {
-                            r.id.as_str()
-                        } else {
-                            r.name.as_str()
-                        }
-                    ),
+            let name = if r.name.is_empty() { &r.id } else { &r.name };
+            for (clause, action, offered) in [
+                ("DELETE", r.on_delete, profile.on_delete),
+                ("UPDATE", r.on_update, profile.on_update),
+            ] {
+                if r.cardinality == Cardinality::ManyToMany || offered.contains(&action) {
+                    continue;
+                }
+                let code = match (model.dialect, clause) {
+                    (Dialect::Duckdb, "DELETE") => "duckdb_on_delete",
+                    (_, "DELETE") => "on_delete_not_available",
+                    _ => "on_update_not_available",
+                };
+                let choices: Vec<&str> = offered
+                    .iter()
+                    .map(|a| a.sql().unwrap_or(RefAction::NO_ACTION))
+                    .collect();
+                out.push(
+                    Issue::new(
+                        Error,
+                        code,
+                        format!(
+                            "{} foreign keys cannot use ON {clause} {} ({name}); choose {}",
+                            profile.label,
+                            action.sql().unwrap_or(RefAction::NO_ACTION),
+                            choices.join(", ")
+                        ),
+                    )
+                    .relationship(&r.id),
                 );
-                issue.relationship = Some(r.id.clone());
-                out.push(issue);
             }
         }
-        // DuckDB cannot add foreign keys after CREATE TABLE, so cycles cannot be created.
-        if let Some(cycle) = crate::ddl::fk_cycle(model) {
+        if !profile.deferred_cycles
+            && let Some(cycle) = crate::ddl::fk_cycle(model)
+        {
             out.push(Issue::new(
                 Error,
                 "foreign_key_cycle",
                 format!(
-                    "DuckDB cannot create circular foreign keys ({})",
+                    "{} cannot create circular foreign keys ({})",
+                    profile.label,
                     cycle.join(" → ")
                 ),
             ));
         }
     }
     out
+}
+
+type Report<'a> = dyn FnMut(&str, Severity, String) + 'a;
+
+/// What the model says about a column and its dialect cannot: a native type
+/// of another one, a collation, automatic numbers.
+fn check_column(profile: &Profile, e: &Entity, c: &Column, report: &mut Report<'_>) {
+    use Severity::*;
+    let name = format!("{}.{}", e.name, c.name);
+    if let Some(own) = c.native.filter(|&d| d != profile.dialect) {
+        let rendered = types::render_column(c, profile.dialect);
+        let own = own.profile().label;
+        if rendered.unavailable {
+            report(
+                "type_not_available",
+                Error,
+                format!(
+                    "{name}: {} has nothing like {own}'s type {}; choose another type",
+                    profile.label, c.data_type
+                ),
+            );
+        } else if let Some(loss) = rendered.loss {
+            report(
+                "type_conversion",
+                Warning,
+                format!(
+                    "{name}: {} ({own}) becomes {} ({}): {loss}",
+                    c.data_type, rendered.sql, profile.label
+                ),
+            );
+        }
+    }
+    let mut missing = |what: String| {
+        report(
+            "not_in_dialect",
+            Warning,
+            format!("{name}: {} has no {what}; it is left out", profile.label),
+        );
+    };
+    if let Some(collation) = &c.collation
+        && crate::ddl::collation(c, profile.dialect).is_none()
+    {
+        missing(format!("collation {collation} for this column"));
+    }
+    if c.on_update.is_some() && profile.dialect != Dialect::Mysql {
+        missing("ON UPDATE for columns".into());
+    }
+    if c.expression.is_some()
+        && c.stored == Some(true)
+        && profile.generated == GeneratedStyle::VirtualOnly
+    {
+        missing("calculated columns that are kept in the table".into());
+    }
+    if let Some(identity) = &c.identity {
+        let start = identity.start.is_some_and(|n| n != 1);
+        let step = identity.increment.is_some_and(|n| n != 1);
+        match profile.identity {
+            IdentityStyle::Standard => {}
+            IdentityStyle::AutoIncrement if step => missing("step for automatic numbers".into()),
+            IdentityStyle::PrimaryKey if start || step => {
+                missing("start or step for automatic numbers".into());
+            }
+            IdentityStyle::AutoIncrement | IdentityStyle::PrimaryKey => {}
+            IdentityStyle::None => {
+                missing("automatic numbers (use a sequence and a default)".into());
+            }
+        }
+    }
+    if c.default_value
+        .as_deref()
+        .is_some_and(|d| d.to_ascii_lowercase().contains("nextval("))
+    {
+        report(
+            "sequence_missing",
+            Warning,
+            format!("{name}: the default reads a sequence, which the script does not create"),
+        );
+    }
+}
+
+/// Descriptions longer than the comments of the dialect.
+fn check_comments(profile: &Profile, e: &Entity, out: &mut Vec<Issue>) {
+    if profile.comments != CommentStyle::Inline {
+        return;
+    }
+    let columns = e
+        .columns
+        .iter()
+        .map(|c| (Some(c), &c.description, crate::ddl::MAX_COLUMN_COMMENT));
+    let table = (None, &e.description, crate::ddl::MAX_TABLE_COMMENT);
+    for (column, text, longest) in std::iter::once(table).chain(columns) {
+        if text.chars().count() <= longest {
+            continue;
+        }
+        let name = column.map_or(e.name.clone(), |c| format!("{}.{}", e.name, c.name));
+        let issue = Issue::new(
+            Severity::Warning,
+            "comment_cut",
+            format!(
+                "{name}: {} keeps the first {longest} characters of the description",
+                profile.label
+            ),
+        )
+        .entity(&e.id);
+        out.push(match column {
+            Some(c) => issue.column(&c.id),
+            None => issue,
+        });
+    }
+}
+
+/// Unique keys, indexes and checks of a table.
+fn check_keys(e: &Entity, limit: Option<NameLimit>, out: &mut Vec<Issue>) {
+    use Severity::Error;
+    let mut report = |code: &str, message: String| {
+        out.push(Issue::new(Error, code, message).entity(&e.id));
+    };
+    let ids: HashSet<&str> = e.columns.iter().map(|c| c.id.as_str()).collect();
+    let keys = e
+        .uniques
+        .iter()
+        .map(|u| ("unique key", &u.name, &u.columns));
+    let indexes = e.indexes.iter().map(|i| ("index", &i.name, &i.columns));
+    for (what, name, columns) in keys.chain(indexes) {
+        if !name.is_empty()
+            && let Some(p) = name_problem(name, limit)
+        {
+            report(
+                "invalid_name",
+                format!("The name of a {what} of {} {p}", e.name),
+            );
+        }
+        let distinct: HashSet<&str> = columns.iter().map(String::as_str).collect();
+        if columns.is_empty() || distinct.len() != columns.len() || !distinct.is_subset(&ids) {
+            report(
+                "invalid_key_columns",
+                format!(
+                    "The {what} {name} of {} needs columns of the table, each of them once",
+                    e.name
+                ),
+            );
+        }
+    }
+    for c in &e.checks {
+        if !c.name.is_empty()
+            && let Some(p) = name_problem(&c.name, limit)
+        {
+            report(
+                "invalid_name",
+                format!("The name of a check of {} {p}", e.name),
+            );
+        }
+        if let Some(p) = fragment_problem(&c.expression) {
+            report(
+                "invalid_check",
+                format!("The check {} of {} {p}", c.name, e.name),
+            );
+        }
+    }
+}
+
+/// Automatic numbers where the dialect ties them to a key.
+fn check_identities(profile: &Profile, e: &Entity, out: &mut Vec<Issue>) {
+    let numbered: Vec<&Column> = e.columns.iter().filter(|c| c.identity.is_some()).collect();
+    let Some(first) = numbered.first() else {
+        return;
+    };
+    let pk = e.primary_key();
+    let problem = match profile.identity {
+        IdentityStyle::Standard | IdentityStyle::None => None,
+        IdentityStyle::AutoIncrement => {
+            let begins = |ids: &[String]| ids.first() == Some(&first.id);
+            let keyed = first.unique
+                || pk.first().is_some_and(|c| c.id == first.id)
+                || e.uniques.iter().any(|u| begins(&u.columns))
+                || e.indexes.iter().any(|i| begins(&i.columns));
+            (numbered.len() > 1 || !keyed)
+                .then_some("allows one automatically numbered column, the first of a key")
+        }
+        IdentityStyle::PrimaryKey => {
+            let alone = numbered.len() == 1 && pk.len() == 1 && pk[0].id == first.id;
+            let integer = types::render_column(first, profile.dialect)
+                .sql
+                .eq_ignore_ascii_case("integer");
+            (!alone || !integer)
+                .then_some("numbers only an INTEGER column that is the whole primary key")
+        }
+    };
+    if let Some(problem) = problem {
+        out.push(
+            Issue::new(
+                Severity::Error,
+                "identity_not_key",
+                format!("{}.{}: {} {problem}", e.name, first.name, profile.label),
+            )
+            .entity(&e.id)
+            .column(&first.id),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -526,5 +802,160 @@ mod tests {
         assert_eq!(issue.relationship.as_deref(), Some("r1"));
         m.dialect = Dialect::Postgres;
         assert!(!validate(&m).iter().any(|i| i.code == "duckdb_on_delete"));
+    }
+
+    /// The issues that a change of `shop` for `d` adds, and whether they stop
+    /// the DDL.
+    fn after(d: Dialect, edit: impl FnOnce(&mut DataModel)) -> Vec<(String, bool)> {
+        let mut m = DataModel {
+            dialect: d,
+            ..shop()
+        };
+        edit(&mut m);
+        validate(&m)
+            .into_iter()
+            .map(|i| (i.code, i.severity == Severity::Error))
+            .collect()
+    }
+
+    fn total(m: &mut DataModel) -> &mut Column {
+        &mut m.entities[1].columns[2]
+    }
+
+    #[test]
+    fn says_what_a_column_cannot_be() {
+        use Dialect::*;
+        type Edit = fn(&mut DataModel);
+        let cases: &[(Dialect, &str, bool, Edit)] = &[
+            (Postgres, "invalid_collation", true, |m| {
+                total(m).collation = Some("C\"; x".into());
+            }),
+            (Mysql, "invalid_on_update", true, |m| {
+                total(m).on_update = Some("1, DROP COLUMN id".into());
+            }),
+            (Postgres, "calculated_identity", true, |m| {
+                total(m).identity = Some(Identity::default());
+                total(m).expression = Some("1".into());
+            }),
+            (Sqlite, "type_not_available", true, |m| {
+                total(m).native = Some(Postgres);
+                total(m).data_type = "tsvector".into();
+            }),
+            (Postgres, "type_conversion", false, |m| {
+                total(m).native = Some(Mysql);
+                total(m).data_type = "bigint unsigned".into();
+            }),
+            (Postgres, "not_in_dialect", false, |m| {
+                total(m).on_update = Some("CURRENT_TIMESTAMP(3)".into());
+            }),
+            (Duckdb, "not_in_dialect", false, |m| {
+                m.entities[1].columns[0].identity = Some(Identity::default());
+            }),
+            (Duckdb, "not_in_dialect", false, |m| {
+                total(m).expression = Some("1".into());
+                total(m).stored = Some(true);
+            }),
+            (Postgres, "sequence_missing", false, |m| {
+                total(m).default_value = Some("nextval('s')".into());
+            }),
+            (Mysql, "comment_cut", false, |m| {
+                total(m).description = "ä".repeat(1_025);
+            }),
+        ];
+        for (d, code, stops, edit) in cases {
+            assert_eq!(after(*d, edit), [(code.to_string(), *stops)], "{d:?}");
+        }
+        // The longest that fits, and what the dialect has.
+        assert!(after(Mysql, |m| total(m).description = "ä".repeat(1_024)).is_empty());
+        assert!(
+            after(Mysql, |m| total(m).on_update =
+                Some("CURRENT_TIMESTAMP".into()))
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn says_what_a_table_cannot_have() {
+        use Dialect::*;
+        let key = |name: &str, columns: &[&str]| UniqueKey {
+            name: name.into(),
+            columns: columns.iter().map(|c| c.to_string()).collect(),
+        };
+        let codes = |found: Vec<(String, bool)>| -> Vec<String> {
+            found.into_iter().map(|(code, _)| code).collect()
+        };
+        for columns in [&[][..], &["c4", "c4"], &["c1"]] {
+            let found = after(Postgres, |m| m.entities[1].uniques.push(key("", columns)));
+            assert_eq!(found, [("invalid_key_columns".to_string(), true)]);
+        }
+        let found = after(Postgres, |m| {
+            m.entities[1].checks.push(ModelCheck {
+                name: String::new(),
+                expression: "1); DROP TABLE x; --".into(),
+            });
+        });
+        assert_eq!(found, [("invalid_check".to_string(), true)]);
+        // MySQL numbers only a key; SQLite only the primary key.
+        for d in [Mysql, Sqlite] {
+            let found = after(d, |m| {
+                m.entities[1].columns[1].identity = Some(Identity::default());
+            });
+            assert_eq!(codes(found), ["identity_not_key"], "{d:?}");
+        }
+        // 63 bytes, not characters, on PostgreSQL; 64 characters on MySQL.
+        let named = |d, name: String| codes(after(d, |m| m.entities[1].name = name));
+        assert!(named(Postgres, "ä".repeat(31)).is_empty());
+        assert_eq!(named(Postgres, "ä".repeat(32)), ["invalid_name"]);
+        assert!(named(Mysql, "ä".repeat(64)).is_empty());
+        assert_eq!(named(Mysql, "ä".repeat(65)), ["invalid_name"]);
+        assert!(named(Sqlite, "ä".repeat(200)).is_empty());
+        // A table without a schema is in the default one.
+        let found = after(Postgres, |m| {
+            m.entities[1].name = "Customers".into();
+            m.entities[1].schema = Some("public".into());
+        });
+        assert_eq!(codes(found), ["duplicate_table"]);
+        // A foreign key may refer to a unique key of several columns.
+        let refer = |m: &mut DataModel| {
+            m.relationships[0].columns = vec![
+                ColumnPair {
+                    parent: "c1".into(),
+                    child: "c3".into(),
+                },
+                ColumnPair {
+                    parent: "c2".into(),
+                    child: "c4".into(),
+                },
+            ];
+            m.entities[1].columns[1].data_type = m.entities[0].columns[1].data_type.clone();
+        };
+        assert_eq!(codes(after(Postgres, refer)), ["parent_not_key"]);
+        let found = after(Postgres, |m| {
+            refer(m);
+            m.entities[0].uniques.push(key("", &["c2", "c1"]));
+        });
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn refuses_actions_the_dialect_does_not_have() {
+        let codes = |d, delete, update| -> Vec<String> {
+            let found = after(d, |m| {
+                m.relationships[0].on_delete = delete;
+                m.relationships[0].on_update = update;
+            });
+            assert!(found.iter().all(|(_, stops)| *stops));
+            found.into_iter().map(|(code, _)| code).collect()
+        };
+        use RefAction::*;
+        assert_eq!(
+            codes(Dialect::Duckdb, Cascade, SetNull),
+            ["duckdb_on_delete", "on_update_not_available"]
+        );
+        assert_eq!(
+            codes(Dialect::Mysql, SetDefault, Cascade),
+            ["on_delete_not_available"]
+        );
+        assert!(codes(Dialect::Postgres, SetDefault, SetDefault).is_empty());
     }
 }

@@ -1,27 +1,41 @@
 //! Diff-to-ALTER: the statements that bring a live database's tables in line
 //! with a model.
 //!
-//! The live side is a model built by reverse engineering
-//! ([`crate::reverse_engineer`]), so both sides are compared in the same
-//! terms. Tables are matched by schema and name and columns by name, both
-//! ignoring case. A rename therefore looks like a drop plus an add; the plan
-//! says so in its notes.
+//! The live side is a model as well, read by [`read_live`], so both sides are
+//! compared in the same terms. Tables are matched by schema and name and
+//! columns by name, both ignoring case. A rename therefore looks like a drop
+//! plus an add; the plan says so in its notes.
 //!
 //! Each step says whether it can destroy data (dropping a table or column,
 //! narrowing a type). The caller shows that to the user and runs nothing
 //! without confirmation. Changes a dialect cannot make with `ALTER TABLE`
 //! (for example a type change on SQLite, which needs a table rebuild) are
-//! not attempted: they are listed in [`MigrationPlan::manual`]. So are the
-//! column changes of MySQL and MariaDB, whose `MODIFY` would drop what the
-//! model does not hold (HDS-156).
+//! not attempted: they are listed in [`MigrationPlan::manual`]. So are
+//! differences of keys, indexes and checks, and everything about a table that
+//! could not be read.
+//!
+//! MySQL and MariaDB restate a whole column to change one thing about it.
+//! What the live column has and the model lacks (a comment, `ON UPDATE`, a
+//! collation, `AUTO_INCREMENT`) is therefore written again, never dropped.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
+use hds_connectors::{ColumnMeta, Connector, ConnectorResult, ObjectKind, RowSink, TableDetails};
 use serde::Serialize;
 
-use crate::ddl::{create_table, creation_order, fk_clause, fk_relationships, quote, table_name};
-use crate::model::{Column, DataModel, Dialect, Entity, Relationship};
-use crate::types;
+use crate::ddl::{
+    column_line, comment_on, comments, create_index, create_table, creation_order, fk_clause,
+    fk_relationships, in_parentheses, quote, table_name,
+};
+use crate::dialect::ForeignKeys;
+use crate::model::{
+    Cardinality, Column, DataModel, Dialect, Entity, Origin, RefAction, Relationship,
+};
+use crate::names::Names;
+use crate::reverse::{
+    ImportOptions, ImportProgress, TableIndex, TableRef, build_model, dialect_of, read_tables,
+};
+use crate::types::{self, Kind};
 use crate::validate::{Issue, Severity, validate};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -34,11 +48,23 @@ pub struct MigrationStep {
     pub destructive: bool,
 }
 
+impl MigrationStep {
+    fn new(sql: String, summary: String) -> Self {
+        Self {
+            sql,
+            summary,
+            destructive: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct MigrationPlan {
     pub steps: Vec<MigrationStep>,
     /// Differences that are not turned into SQL, with the reason.
     pub manual: Vec<String>,
+    /// These statements were never run on a real database of this kind.
+    pub untested: bool,
 }
 
 impl MigrationPlan {
@@ -53,6 +79,9 @@ impl MigrationPlan {
     /// The steps as one script, destructive ones marked with a comment.
     pub fn script(&self) -> String {
         let mut out = String::new();
+        if self.untested {
+            out.push_str("-- Not tested on a real database of this kind: check it first.\n");
+        }
         for s in &self.steps {
             out.push_str(&format!(
                 "-- {}{}\n{}\n",
@@ -75,112 +104,399 @@ impl MigrationPlan {
     }
 }
 
-/// Options for [`diff`].
+/// Options for [`diff`] and [`diff_live`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DiffOptions {
     /// Drop live tables that the model does not have. Off by default: a
     /// model often covers only part of a database.
     pub drop_missing_tables: bool,
-    /// How many live tables were not read ([`crate::ReverseResult::truncated`]).
-    /// Unless it is 0, a table that is missing from the live side may exist
-    /// there, so no table is created or dropped, and the plan says so
-    /// (HDS-157).
-    pub live_tables_not_read: usize,
 }
 
-fn same_name(a: &str, b: &str) -> bool {
-    a.eq_ignore_ascii_case(b)
+// ---- the live side -------------------------------------------------------------------
+
+/// The tables of a database that matter for a model.
+#[derive(Debug, Clone)]
+pub struct LiveSchema {
+    /// The tables that were read: those of the model, and others only when
+    /// the comparison needs them.
+    pub model: DataModel,
+    /// Tables in the model's schemas that the model does not have.
+    pub extra_tables: Vec<TableRef>,
+    /// Tables that are there, or may be, and could not be read, with the
+    /// reason. They are neither created, changed nor dropped.
+    pub unreadable: Vec<(TableRef, String)>,
+    /// Where tables of the model without a schema are.
+    default_schema: Option<String>,
+    facts: Facts,
+    untested: bool,
 }
 
-fn find_entity<'a>(live: &'a DataModel, e: &Entity) -> Option<&'a Entity> {
-    live.entities.iter().find(|l| {
-        same_name(&l.name, &e.name)
-            && match (&l.schema, &e.schema) {
-                (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => same_name(a, b),
-                _ => true,
-            }
-    })
+/// What a comparison must know about live tables and a model cannot say.
+/// By the ids of the live model.
+#[derive(Debug, Clone, Default)]
+struct Facts {
+    /// Tables with an index of any kind that is no key.
+    indexed: HashSet<String>,
+    /// Columns that cannot be restated, with the reason.
+    fixed: HashMap<String, String>,
 }
 
-/// A type in canonical form for comparison: aliases folded, then rendered
-/// for the dialect, with integer display widths (MySQL `int(11)`) ignored.
-/// A type name with its aliases folded (`int4` → `integer`).
-fn fold(name: &str) -> &str {
-    match name {
-        "int" | "int4" | "serial" | "integer" | "mediumint" => "integer",
-        "int8" | "bigserial" => "bigint",
-        "int2" | "smallserial" => "smallint",
-        "character varying" | "nvarchar" => "varchar",
-        "character" | "bpchar" | "nchar" => "char",
-        "numeric" => "decimal",
-        "float8" | "double precision" => "double",
-        "float4" => "real",
-        "bool" => "boolean",
-        "timestamp without time zone" | "datetime" => "timestamp",
-        "timestamp with time zone" => "timestamptz",
-        "time without time zone" => "time",
-        "jsonb" => "json",
-        "bytea" => "blob",
-        other => other,
+/// Collects the rows of a small result.
+struct Rows(Vec<Vec<Option<String>>>);
+
+impl RowSink for Rows {
+    fn columns(&mut self, _: &[ColumnMeta]) -> ConnectorResult<()> {
+        Ok(())
+    }
+    fn row(&mut self, row: &[Option<String>]) -> ConnectorResult<()> {
+        self.0.push(row.to_vec());
+        Ok(())
     }
 }
 
-fn canonical_type(data_type: &str, dialect: Dialect) -> String {
-    let (name, args) = types::split_type(data_type);
-    let folded = fold(&name);
-    let args = if types::family(folded) == types::TypeFamily::Integer {
-        None
+/// Read what [`diff_live`] compares `model` with: the names of all tables in
+/// every schema the model uses, and the definitions of the model's tables.
+/// A table of the model without a schema is looked for in `default_schema`.
+///
+/// `progress` is asked between batches; `false` ends the read with
+/// `ConnectorError::Cancelled`.
+pub fn read_live(
+    conn: &mut dyn Connector,
+    database: &str,
+    default_schema: Option<&str>,
+    model: &DataModel,
+    opts: DiffOptions,
+    progress: &mut dyn FnMut(ImportProgress) -> bool,
+) -> ConnectorResult<LiveSchema> {
+    let dialect = dialect_of(conn)?;
+    let profile = dialect.profile();
+    let caps = conn.capabilities();
+    let default_schema = caps.schemas.then(|| {
+        default_schema
+            .filter(|s| !s.is_empty())
+            .unwrap_or(profile.sql.default_schema)
+            .to_string()
+    });
+    let schema_of = |e: &Entity| {
+        let own = e.schema.clone().filter(|s| !s.is_empty());
+        own.filter(|_| profile.schemas)
+            .or_else(|| default_schema.clone())
+    };
+    // On engines without schemas, a model's schema is a database.
+    let place = |schema: &Option<String>| match schema {
+        Some(s) if !caps.schemas => (s.clone(), None),
+        _ => (database.to_string(), schema.clone()),
+    };
+    let mut schemas: Vec<Option<String>> = Vec::new();
+    for e in &model.entities {
+        let schema = schema_of(e);
+        if !schemas.contains(&schema) {
+            schemas.push(schema);
+        }
+    }
+    let known: Vec<String> = if caps.schemas {
+        conn.list_schemas(database)?
+    } else if schemas.iter().any(Option::is_some) {
+        conn.list_databases()?
     } else {
-        args
+        Vec::new()
     };
-    let t = match args {
-        Some(a) => format!("{folded}({a})"),
-        None => folded.to_string(),
+
+    let mut wanted: Vec<TableRef> = Vec::new();
+    let mut extra_tables: Vec<TableRef> = Vec::new();
+    let mut unreadable: Vec<(TableRef, String)> = Vec::new();
+    for schema in &schemas {
+        let own: Vec<&Entity> = model
+            .entities
+            .iter()
+            .filter(|e| schema_of(e) == *schema)
+            .collect();
+        let mut none = |reason: &str| {
+            unreadable.extend(own.iter().map(|e| {
+                let table = TableRef {
+                    schema: schema.clone(),
+                    name: e.name.clone(),
+                };
+                (table, reason.to_string())
+            }));
+        };
+        // Some engines answer with an empty list for a schema that is not
+        // there or not open to this user.
+        if let Some(s) = schema
+            && !known.iter().any(|k| k.eq_ignore_ascii_case(s))
+        {
+            none(&format!("{s} does not exist, or this user cannot see it"));
+            continue;
+        }
+        let (db, in_schema) = place(schema);
+        let objects = match conn.list_objects(&db, in_schema.as_deref()) {
+            Ok(objects) => objects,
+            Err(e) if e.stops_everything() => return Err(e),
+            Err(e) => {
+                none(&e.to_string());
+                continue;
+            }
+        };
+        let names: HashSet<String> = own.iter().map(|e| e.name.to_lowercase()).collect();
+        for o in objects.into_iter().filter(|o| o.kind.is_relation()) {
+            let ours = names.contains(&o.name.to_lowercase());
+            let table = TableRef {
+                schema: schema.clone(),
+                name: o.name,
+            };
+            match (o.kind, ours) {
+                (ObjectKind::Table, true) => wanted.push(table),
+                (ObjectKind::Table, false) => extra_tables.push(table),
+                (_, true) => unreadable.push((table, "a view has this name".into())),
+                (_, false) => {}
+            }
+        }
+    }
+    // The order of drops follows from foreign keys, and DuckDB refuses to
+    // change a table that any other one refers to.
+    if opts.drop_missing_tables || dialect == Dialect::Duckdb {
+        wanted.extend(extra_tables.iter().cloned());
+    }
+    let mut read = |schema: Option<&str>, names: &[String]| {
+        let (db, in_schema) = place(&schema.map(str::to_string));
+        conn.describe_many(&db, in_schema.as_deref(), names)
     };
-    types::render(&t, dialect).to_ascii_uppercase()
+    let (described, failed) = read_tables(&mut read, &wanted, progress)?;
+    unreadable.extend(failed);
+    let import = ImportOptions {
+        dialect,
+        database: database.into(),
+        tables: Vec::new(),
+        model_id: "live".into(),
+        model_name: "live".into(),
+    };
+    let live = build_model(&import, &described).model;
+    let mut facts = Facts {
+        indexed: live
+            .entities
+            .iter()
+            .zip(&described)
+            .filter(|(_, (_, details))| has_index(details))
+            .map(|(e, _)| e.id.clone())
+            .collect(),
+        fixed: HashMap::new(),
+    };
+    if dialect == Dialect::Mysql {
+        for schema in &schemas {
+            let (db, _) = place(schema);
+            let sql = format!(
+                "SELECT TABLE_NAME, COLUMN_NAME, EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = {} AND EXTRA <> ''",
+                profile.sql.literal(&db)
+            );
+            let mut rows = Rows(Vec::new());
+            conn.stream_query_read_only(Some(database), &sql, &mut rows)?;
+            let index = TableIndex::new(&live);
+            for row in rows.0 {
+                let [Some(table), Some(column), Some(extra)] = row.as_slice() else {
+                    continue;
+                };
+                let extra = extra.to_uppercase();
+                let property = ["INVISIBLE", "WITHOUT SYSTEM VERSIONING"]
+                    .into_iter()
+                    .find(|p| extra.contains(p));
+                let schema = schema.as_deref().unwrap_or_default();
+                let column = index
+                    .find(schema, table, "")
+                    .and_then(|i| live.entities[i].column_by_name(column));
+                if let (Some(property), Some(c)) = (property, column) {
+                    facts
+                        .fixed
+                        .insert(c.id.clone(), format!("the column is {property}"));
+                }
+            }
+        }
+    }
+    Ok(LiveSchema {
+        model: live,
+        extra_tables,
+        unreadable,
+        default_schema,
+        facts,
+        untested: !conn.driver().modeling.ddl_tested,
+    })
+}
+
+fn has_index(details: &TableDetails) -> bool {
+    details
+        .indexes
+        .iter()
+        .any(|i| !i.primary && !details.constraints.iter().any(|c| c.name == i.name))
+}
+
+/// The statements that make the database `live` was read from match `model`.
+///
+/// Refused (with the blocking issues) when the model has validation errors.
+pub fn diff_live(
+    model: &DataModel,
+    live: &LiveSchema,
+    opts: DiffOptions,
+) -> Result<MigrationPlan, Vec<Issue>> {
+    let mut model = model.clone();
+    if live.default_schema.is_some() {
+        // Named in full: the statements must not depend on a search path.
+        for e in &mut model.entities {
+            if e.schema.as_deref().unwrap_or_default().is_empty() {
+                e.schema.clone_from(&live.default_schema);
+            }
+        }
+    }
+    let mut plan = Differ::new(&model, &live.model, &live.facts, &live.unreadable)?.plan(opts);
+    plan.untested = live.untested;
+    let index = TableIndex::new(&live.model);
+    let left = live.extra_tables.iter().filter(|t| {
+        let schema = t.schema.as_deref().unwrap_or_default();
+        index.find(schema, &t.name, "").is_none() && !live.unreadable.iter().any(|(u, _)| u == *t)
+    });
+    let left: Vec<String> = left.map(TableRef::to_string).collect();
+    plan.manual.extend(tables_left(&left));
+    Ok(plan)
+}
+
+/// The statements that make `live` match `model`, for two models.
+///
+/// Refused (with the blocking issues) when the model has validation errors.
+pub fn diff(
+    model: &DataModel,
+    live: &DataModel,
+    opts: DiffOptions,
+) -> Result<MigrationPlan, Vec<Issue>> {
+    let facts = Facts {
+        indexed: live
+            .entities
+            .iter()
+            .filter(|e| !e.indexes.is_empty())
+            .map(|e| e.id.clone())
+            .collect(),
+        fixed: HashMap::new(),
+    };
+    let mut plan = Differ::new(model, live, &facts, &[])?.plan(opts);
+    plan.untested = !model.dialect.ddl_tested();
+    Ok(plan)
+}
+
+/// One line about tables that stay as they are, however many they are.
+fn tables_left(names: &[String]) -> Option<String> {
+    const SHOWN: usize = 10;
+    match names {
+        [] => None,
+        [name] => Some(format!(
+            "table {name} is not in the model and is left as it is"
+        )),
+        _ => {
+            let shown = names[..names.len().min(SHOWN)].join(", ");
+            let more = match names.len().saturating_sub(SHOWN) {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            Some(format!(
+                "{} tables are not in the model and are left as they are: {shown}{more}",
+                names.len()
+            ))
+        }
+    }
+}
+
+// ---- comparing values ------------------------------------------------------------------
+
+/// `sql` with the spaces outside quotes left out and the letters outside
+/// quotes in lower case. `also` names more characters to leave out.
+fn normal(sql: &str, also: &[char]) -> String {
+    let mut out = String::new();
+    let mut in_text = false;
+    for c in sql.chars() {
+        if c == '\'' {
+            in_text = !in_text;
+        }
+        if in_text {
+            out.push(c);
+        } else if !c.is_whitespace() && !also.contains(&c) {
+            out.extend(c.to_lowercase());
+        }
+    }
+    out
+}
+
+/// An expression for comparison: engines add parentheses and quotes of their
+/// own, and DuckDB a cast around a calculated column.
+fn canonical_expression(sql: &str) -> String {
+    let lower = sql.trim().to_lowercase();
+    let inner = lower
+        .starts_with("cast(")
+        .then(|| sql.trim().get(5..sql.trim().len().saturating_sub(1)))
+        .flatten()
+        .filter(|_| in_parentheses(&sql.trim()[4..]))
+        .and_then(|s| s.to_lowercase().rfind(" as ").and_then(|i| s.get(..i)));
+    normal(inner.unwrap_or(sql), &['(', ')', '`', '"'])
 }
 
 /// A default in canonical form: casts (`'a'::text`), outer parentheses and
-/// case removed, so `('0')` and `0` compare equal.
-fn canonical_default(d: &str) -> String {
-    let mut s = d.trim().to_string();
+/// the quotes of a single value removed, so `('0')` and `0` compare equal.
+fn canonical_default(sql: &str, d: Dialect) -> String {
+    let mut s = sql.trim();
     loop {
-        let before = s.clone();
+        let before = s;
         if let Some(i) = s.rfind("::")
-            && !s[i..].contains('\'')
-            && !s[i..].contains(')')
+            && types::parse_type(&s[i + 2..], Some(Dialect::Postgres)).is_ok()
         {
-            s.truncate(i);
+            s = s[..i].trim_end();
         }
-        if s.starts_with('(') && s.ends_with(')') {
-            s = s[1..s.len() - 1].trim().to_string();
-        }
-        if s.len() >= 2
-            && s.starts_with('\'')
-            && s.ends_with('\'')
-            && !s[1..s.len() - 1].contains('\'')
-        {
-            s = s[1..s.len() - 1].to_string();
+        if in_parentheses(s) {
+            s = s[1..s.len() - 1].trim();
         }
         if s == before {
             break;
         }
     }
-    s.to_ascii_lowercase()
+    let text = s
+        .strip_prefix('\'')
+        .and_then(|t| t.strip_suffix('\''))
+        .filter(|t| !t.replace("''", "").contains('\''));
+    if let Some(text) = text {
+        return text.replace("''", "'");
+    }
+    let s = normal(s, &[]);
+    let s = match (s.as_str(), d) {
+        (
+            "now()" | "current_timestamp()" | "get_current_timestamp()" | "transaction_timestamp()",
+            _,
+        ) => "current_timestamp".into(),
+        ("curdate()" | "current_date()" | "today()", _) => "current_date".into(),
+        ("true", Dialect::Mysql) => "1".into(),
+        ("false", Dialect::Mysql) => "0".into(),
+        _ => match s.strip_prefix("now(") {
+            Some(digits) => format!("current_timestamp({digits}"),
+            None => s,
+        },
+    };
+    // There the precision is always that of the column.
+    if d == Dialect::Mysql && s.starts_with("current_timestamp(") {
+        return "current_timestamp".into();
+    }
+    s
 }
 
-fn is_generated_default(d: &str) -> bool {
-    let l = d.to_ascii_lowercase();
-    l.starts_with("nextval(") || l.contains("auto_increment") || l.starts_with("generated ")
-}
-
-fn defaults_differ(model: &Option<String>, live: &Option<String>) -> bool {
-    match (model, live) {
+fn defaults_differ(model: &Column, live: &Column, d: Dialect) -> bool {
+    let given = |c: &Column| {
+        let v = c.default_value.clone();
+        v.filter(|v| !v.trim().eq_ignore_ascii_case("null"))
+    };
+    match (given(model), given(live)) {
         (None, None) => false,
-        (None, Some(l)) => !is_generated_default(l) && !l.eq_ignore_ascii_case("null"),
-        (Some(m), None) => !m.eq_ignore_ascii_case("null"),
+        // Older models have the sequence's default of a numbered column.
+        (Some(m), None) => {
+            live.identity.is_none() || !m.to_ascii_lowercase().starts_with("nextval(")
+        }
+        // Older models did not take over what the database numbers itself.
+        (None, Some(l)) => {
+            model.native.is_some() || !l.to_ascii_lowercase().starts_with("nextval(")
+        }
         (Some(m), Some(l)) => {
-            let (a, b) = (canonical_default(m), canonical_default(l));
+            let (a, b) = (canonical_default(&m, d), canonical_default(&l, d));
             // Engines echo numeric defaults in their own form (0 → 0.00).
             match (a.parse::<f64>(), b.parse::<f64>()) {
                 (Ok(x), Ok(y)) => x != y,
@@ -190,556 +506,1106 @@ fn defaults_differ(model: &Option<String>, live: &Option<String>) -> bool {
     }
 }
 
-/// Whether moving from type `from` to type `to` on `d` can lose values: a
-/// different family, a smaller type of the same family (`bigint` →
-/// `integer`, `double` → `real`, `timestamp` → `date`), or a shorter length,
-/// precision or scale (security scan C88). Only changes known to widen are
-/// not marked.
-fn narrows(from: &str, to: &str, d: Dialect) -> bool {
-    use types::TypeFamily as F;
-    let family = types::family(from);
-    if family != types::family(to) {
-        return true;
-    }
-    let (na, aa) = types::split_type(from);
-    let (nb, ab) = types::split_type(to);
-    let (na, nb) = (fold(&na), fold(&nb));
-    let nums = |s: Option<String>| -> Vec<u64> {
-        s.map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect())
-            .unwrap_or_default()
-    };
-    let (a, b) = (nums(aa), nums(ab));
-    // Same name: a limit added where there was none, or a smaller one.
-    let shorter_args = || match (a.first(), b.first()) {
-        (None, Some(_)) => true,
-        (Some(x), Some(y)) => y < x || b.get(1).unwrap_or(&0) < a.get(1).unwrap_or(&0),
-        _ => false,
-    };
-    // Room as a number: `None` is unlimited.
-    let smaller = |x: Option<u64>, y: Option<u64>| match (x, y) {
-        (_, None) => false,
-        (None, Some(_)) => true,
-        (Some(x), Some(y)) => y < x,
-    };
-    match family {
-        F::Integer => {
-            let rank = |n: &str| match n {
-                "tinyint" | "utinyint" => 1,
-                "smallint" | "usmallint" => 2,
-                "integer" | "uinteger" => 4,
-                "bigint" | "ubigint" => 8,
-                "hugeint" => 16,
-                _ => 0,
-            };
-            let unsigned = |n: &str| n.starts_with('u');
-            rank(nb) < rank(na) || unsigned(na) != unsigned(nb) || (rank(na) == 0 && na != nb)
-        }
-        F::Float => {
-            // MySQL's and DuckDB's FLOAT has four bytes, PostgreSQL's eight.
-            let rank = |n: &str| match n {
-                "real" => 4,
-                "float" if d == Dialect::Postgres => 8,
-                "float" => 4,
-                _ => 8,
-            };
-            rank(nb) < rank(na)
-        }
-        F::Decimal => {
-            // (digits before the point, after it); `None` is unlimited.
-            let room = |args: &[u64]| -> Option<(u64, u64)> {
-                match (args.first(), d) {
-                    (Some(&p), _) => {
-                        let s = args.get(1).copied().unwrap_or(0);
-                        Some((p.saturating_sub(s), s))
-                    }
-                    (None, Dialect::Mysql) => Some((10, 0)),
-                    (None, Dialect::Duckdb) => Some((15, 3)),
-                    (None, _) => None,
-                }
-            };
-            match (room(&a), room(&b)) {
-                (_, None) => false,
-                (None, Some(_)) => true,
-                (Some((ia, sa)), Some((ib, sb))) => ib < ia || sb < sa,
-            }
-        }
-        F::Text => {
-            let cap = |n: &str, args: &[u64]| -> Option<u64> {
-                match (n, args.first(), d) {
-                    (_, Some(&len), _) if d != Dialect::Duckdb => Some(len),
-                    (_, _, Dialect::Duckdb) => None,
-                    ("char", None, _) => Some(1),
-                    ("varchar", None, Dialect::Mysql) => Some(255),
-                    ("tinytext", ..) => Some(255),
-                    ("text", None, Dialect::Mysql) => Some(65_535),
-                    ("mediumtext", ..) => Some(16_777_215),
-                    ("name", ..) => Some(63),
-                    _ => None,
-                }
-            };
-            smaller(cap(na, &a), cap(nb, &b))
-        }
-        F::Binary => {
-            let cap = |n: &str, args: &[u64]| -> Option<u64> {
-                match (n, args.first(), d) {
-                    (_, Some(&len), _) => Some(len),
-                    ("tinyblob", ..) => Some(255),
-                    ("blob", None, Dialect::Mysql) => Some(65_535),
-                    ("mediumblob", ..) => Some(16_777_215),
-                    ("binary" | "varbinary", None, _) => Some(1),
-                    _ => None,
-                }
-            };
-            smaller(cap(na, &a), cap(nb, &b))
-        }
-        F::Temporal => {
-            if na == nb {
-                return shorter_args();
-            }
-            // MySQL's TIMESTAMP holds 1970–2038 only.
-            let widens = match (na, nb) {
-                ("date", "timestamp") => true,
-                ("date" | "timestamp", "timestamptz") => d != Dialect::Mysql,
-                _ => false,
-            };
-            !widens || shorter_args()
-        }
-        F::Json | F::Uuid => false,
-        F::Boolean | F::Other => na != nb || shorter_args(),
+/// Whether the types differ in `d`. A portable type also equals what its
+/// name means in `d` itself: older imports kept `json` and `timestamp` as
+/// the database said them, not as this crate writes them.
+fn types_differ(model: &Column, live: &Column, d: Dialect) -> bool {
+    let read = live.native.is_some();
+    let live = types::render_column(live, d).sql;
+    !types::same_type(&types::render_column(model, d).sql, &live, d)
+        && !(model.native.is_none() && read && types::same_type(&model.data_type, &live, d))
+}
+
+fn effective(d: Dialect, action: RefAction) -> RefAction {
+    match action {
+        RefAction::Restrict if d.profile().restrict_is_no_action => RefAction::NoAction,
+        a => a,
     }
 }
 
-fn column_def(model: &DataModel, c: &Column) -> String {
-    let d = model.dialect;
-    let mut s = format!("{} {}", quote(d, &c.name), types::render(&c.data_type, d));
-    if !c.nullable {
-        s.push_str(" NOT NULL");
-    }
-    if let Some(v) = &c.default_value {
-        s.push_str(&format!(" DEFAULT {v}"));
-    }
-    s
+// ---- the plan --------------------------------------------------------------------------
+
+/// A foreign key by names, which both sides have in common: the live child
+/// table's id, the live parent's and the pairs of live columns, sorted.
+type Signature = (String, String, Vec<(String, String)>);
+
+/// What differs about one column.
+struct Change<'a> {
+    c: &'a Column,
+    l: &'a Column,
+    kind: bool,
+    null: bool,
+    default: bool,
+    collation: bool,
+    on_update: bool,
+    comment: bool,
 }
 
-/// The statements that make `live` match `model`.
-///
-/// Refused (with the blocking issues) when the model has validation errors.
-pub fn diff(
-    model: &DataModel,
-    live: &DataModel,
-    opts: DiffOptions,
-) -> Result<MigrationPlan, Vec<Issue>> {
-    let issues = validate(model);
-    if issues.iter().any(|i| i.severity == Severity::Error) {
-        return Err(issues
-            .into_iter()
-            .filter(|i| i.severity == Severity::Error)
-            .collect());
+impl Change<'_> {
+    fn any(&self) -> bool {
+        self.kind || self.null || self.default || self.collation || self.on_update || self.comment
     }
-    let d = model.dialect;
-    let mut plan = MigrationPlan::default();
 
-    let mut creates: Vec<MigrationStep> = Vec::new();
-    let mut fk_adds: Vec<MigrationStep> = Vec::new();
-    let mut fk_drops: Vec<MigrationStep> = Vec::new();
-    let mut table_drops: Vec<MigrationStep> = Vec::new();
-    // Tables the model adds, in creation order (parents first).
-    let new_ids: HashSet<&str> = model
-        .entities
-        .iter()
-        .filter(|e| find_entity(live, e).is_none())
-        .map(|e| e.id.as_str())
-        .collect();
-    // A table that was not found may be one of those not read.
-    let unread = opts.live_tables_not_read;
-    let may_exist = |id: &str| unread > 0 && new_ids.contains(id);
-    if unread > 0 {
-        plan.manual.push(format!(
-            "{unread} live tables were not read (import limit), so this comparison is not complete: no table is created or dropped"
+    /// The differences in words.
+    fn words(&self) -> String {
+        let mut parts = Vec::new();
+        if self.kind {
+            parts.push(format!(
+                "type ({} → {})",
+                self.l.data_type, self.c.data_type
+            ));
+        }
+        for (differs, name) in [
+            (self.null, "nullability"),
+            (self.default, "default"),
+            (self.collation, "collation"),
+            (self.on_update, "ON UPDATE"),
+            (self.comment, "comment"),
+        ] {
+            if differs {
+                parts.push(name.into());
+            }
+        }
+        parts.join(", ")
+    }
+}
+
+struct Differ<'a> {
+    d: Dialect,
+    model: &'a DataModel,
+    live: &'a DataModel,
+    facts: &'a Facts,
+    names: Names,
+    /// Live tables by the ids of the model's.
+    live_of: HashMap<&'a str, &'a Entity>,
+    /// Live tables that the model has.
+    matched: HashSet<&'a str>,
+    /// Model tables that may exist and were not read, with the reason.
+    unread: HashMap<&'a str, &'a str>,
+    unreadable: &'a [(TableRef, String)],
+    /// Live foreign keys.
+    live_keys: HashMap<Signature, &'a Relationship>,
+    manual: Vec<String>,
+    alters: Vec<MigrationStep>,
+    fk_drops: Vec<MigrationStep>,
+    fk_adds: Vec<MigrationStep>,
+}
+
+impl<'a> Differ<'a> {
+    fn new(
+        model: &'a DataModel,
+        live: &'a DataModel,
+        facts: &'a Facts,
+        unreadable: &'a [(TableRef, String)],
+    ) -> Result<Self, Vec<Issue>> {
+        let mut errors = validate(model);
+        errors.retain(|i| i.severity == Severity::Error);
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        let index = TableIndex::new(live);
+        let mut live_of = HashMap::new();
+        let mut unread = HashMap::new();
+        for e in &model.entities {
+            if let Some(i) = index.find_like(e) {
+                live_of.insert(e.id.as_str(), &live.entities[i]);
+                continue;
+            }
+            let schema = e.schema.as_deref().unwrap_or_default();
+            let same = |t: &TableRef| {
+                t.name.eq_ignore_ascii_case(&e.name)
+                    && (!model.dialect.profile().schemas
+                        || t.schema
+                            .as_deref()
+                            .unwrap_or_default()
+                            .eq_ignore_ascii_case(schema))
+            };
+            if let Some((_, why)) = unreadable.iter().find(|(t, _)| same(t)) {
+                unread.insert(e.id.as_str(), why.as_str());
+            }
+        }
+        let live_keys = fk_relationships(live)
+            .map(|r| {
+                let mut pairs: Vec<(String, String)> = r
+                    .columns
+                    .iter()
+                    .map(|p| (p.parent.clone(), p.child.clone()))
+                    .collect();
+                pairs.sort();
+                ((r.child.clone(), r.parent.clone(), pairs), r)
+            })
+            .collect();
+        Ok(Self {
+            d: model.dialect,
+            model,
+            live,
+            facts,
+            names: Names::new(model, Some(live)),
+            matched: live_of.values().map(|e: &&Entity| e.id.as_str()).collect(),
+            live_of,
+            unread,
+            unreadable,
+            live_keys,
+            manual: Vec::new(),
+            alters: Vec::new(),
+            fk_drops: Vec::new(),
+            fk_adds: Vec::new(),
+        })
+    }
+
+    fn alterable_keys(&self) -> bool {
+        self.d.profile().foreign_keys == ForeignKeys::Alterable
+    }
+
+    /// The live foreign key that is relationship `r` of the model.
+    fn live_key(&self, r: &Relationship) -> Option<&'a Relationship> {
+        let child = self.live_of.get(r.child.as_str())?;
+        let parent = self.live_of.get(r.parent.as_str())?;
+        let (mc, mp) = (self.model.entity(&r.child)?, self.model.entity(&r.parent)?);
+        let mut pairs = Vec::new();
+        for p in &r.columns {
+            let c = child.column_by_name(&mc.column(&p.child)?.name)?;
+            let p = parent.column_by_name(&mp.column(&p.parent)?.name)?;
+            pairs.push((p.id.clone(), c.id.clone()));
+        }
+        pairs.sort();
+        let key = (child.id.clone(), parent.id.clone(), pairs);
+        self.live_keys.get(&key).copied()
+    }
+
+    fn plan(mut self, opts: DiffOptions) -> MigrationPlan {
+        let creates = self.new_tables();
+        let blocked = self.columns();
+        let kept = self.foreign_keys(&blocked);
+        self.removed_foreign_keys(&kept);
+        let drops = self.extra_tables(opts);
+        // Order: old keys go first so columns can change, new tables come
+        // after the columns they may refer to, and new keys after their
+        // tables.
+        let steps = [self.fk_drops, self.alters, creates, self.fk_adds, drops];
+        MigrationPlan {
+            steps: steps.into_iter().flatten().collect(),
+            manual: self.manual,
+            untested: false,
+        }
+    }
+
+    /// Tables the model adds, parents first.
+    fn new_tables(&mut self) -> Vec<MigrationStep> {
+        let (d, model) = (self.d, self.model);
+        let mut steps = Vec::new();
+        let mut created: HashSet<&str> = HashSet::new();
+        for e in creation_order(model) {
+            if self.live_of.contains_key(e.id.as_str()) {
+                continue;
+            }
+            if let Some(why) = self.unread.get(e.id.as_str()) {
+                self.manual.push(format!(
+                    "table {} was not read ({why}), so it is neither created nor compared",
+                    e.qualified_name()
+                ));
+                continue;
+            }
+            let mut inline = Vec::new();
+            for r in fk_relationships(model).filter(|r| r.child == e.id) {
+                let Some(clause) = fk_clause(model, r, &self.names) else {
+                    continue;
+                };
+                let parent = r.parent.as_str();
+                if self.unread.contains_key(parent) {
+                    self.not_read_parent(&clause, &e.name);
+                } else if self.live_of.contains_key(parent)
+                    || created.contains(parent)
+                    || parent == e.id
+                    || !self.alterable_keys()
+                {
+                    inline.push(clause);
+                } else {
+                    self.fk_adds.push(add_key(d, e, &clause));
+                }
+            }
+            steps.push(MigrationStep::new(
+                create_table(model, e, &self.names, inline).trim().into(),
+                format!("Create table {}", e.name),
+            ));
+            for n in 0..e.indexes.len() {
+                if let Some(sql) = create_index(d, e, &self.names, n) {
+                    let name = self.names.index(&e.id, n);
+                    let summary = format!("Create index {name} of {}", e.name);
+                    steps.push(MigrationStep::new(sql, summary));
+                }
+            }
+            for sql in comments(d, e) {
+                steps.push(MigrationStep::new(sql, format!("Describe {}", e.name)));
+            }
+            created.insert(e.id.as_str());
+        }
+        steps
+    }
+
+    fn not_read_parent(&mut self, clause: &str, child: &str) {
+        self.manual.push(format!(
+            "foreign key {clause} on {child}: its parent table was not read, so the key is not added"
         ));
     }
-    let mut created: HashSet<&str> = HashSet::new();
-    let mut later_fks: Vec<(&Relationship, String)> = Vec::new();
-    for e in creation_order(model)
-        .into_iter()
-        .filter(|e| new_ids.contains(e.id.as_str()))
-    {
-        if unread > 0 {
-            plan.manual.push(format!(
-                "table {} was not found among the live tables that were read; it may be one of those that were not, so it is not created",
-                e.name
-            ));
-            continue;
-        }
-        let mut inline = Vec::new();
-        for r in fk_relationships(model).filter(|r| r.child == e.id) {
-            let Some(clause) = fk_clause(model, r, d) else {
+
+    /// Changes to the tables both sides have. Returns the columns (their
+    /// model ids) whose type stays different.
+    fn columns(&mut self) -> HashSet<&'a str> {
+        let model = self.model;
+        let mut changes: HashMap<&str, Change<'a>> = HashMap::new();
+        let mut blocked: HashMap<&'a str, String> = HashMap::new();
+        for e in &model.entities {
+            let Some(&l) = self.live_of.get(e.id.as_str()) else {
                 continue;
             };
-            let parent_ready = !new_ids.contains(r.parent.as_str())
-                || created.contains(r.parent.as_str())
-                || r.parent == e.id;
-            if parent_ready || !matches!(d, Dialect::Postgres | Dialect::Mysql) {
-                inline.push(clause);
-            } else {
-                later_fks.push((r, clause));
+            for c in &e.columns {
+                let Some(lc) = l.column_by_name(&c.name) else {
+                    continue;
+                };
+                let change = self.compare(c, lc);
+                if change.any()
+                    && let Some(why) = self.cannot_change(l, &change)
+                {
+                    blocked.insert(&c.id, why);
+                }
+                changes.insert(&c.id, change);
             }
         }
-        creates.push(MigrationStep {
-            sql: create_table(model, e, inline).trim().to_string(),
-            summary: format!("Create table {}", e.name),
-            destructive: false,
-        });
-        created.insert(e.id.as_str());
+        let rebuilt = self.keys_in_the_way(&changes, &mut blocked);
+        for (r, live) in rebuilt {
+            self.replace_key(r, live, r.on_delete, r.on_update);
+        }
+        for e in &model.entities {
+            if let Some(&l) = self.live_of.get(e.id.as_str()) {
+                self.table(e, l, &changes, &blocked);
+            }
+        }
+        blocked
+            .into_keys()
+            .filter(|id| changes.get(id).is_some_and(|c| c.kind))
+            .collect()
     }
 
-    // Changes to tables both sides have.
-    for e in &model.entities {
-        let Some(l) = find_entity(live, e) else {
-            continue;
+    fn compare(&self, c: &'a Column, l: &'a Column) -> Change<'a> {
+        let d = self.d;
+        let same_name = |a: &Option<String>, b: &Option<String>| {
+            let plain = |s: &Option<String>| normal(s.as_deref().unwrap_or_default(), &['(', ')']);
+            plain(a) == plain(b)
         };
-        let t = table_name(d, e);
-        let steps_before = plan.steps.len();
-        for c in &e.columns {
-            let Some(lc) = l.column_by_name(&c.name) else {
-                if c.expression.is_some() {
-                    plan.manual.push(format!(
-                        "{}.{} is a calculated column; add it by rebuilding the table",
-                        e.name, c.name
-                    ));
-                    continue;
+        let calculated = c.expression.is_some() || l.expression.is_some();
+        // What the model leaves open stays as it is.
+        let collation =
+            crate::ddl::collation(c, d).is_some() && !same_name(&c.collation, &l.collation);
+        Change {
+            c,
+            l,
+            kind: types_differ(c, l, d),
+            null: c.nullable != l.nullable && !c.primary_key && !l.primary_key && !calculated,
+            default: !calculated && defaults_differ(c, l, d),
+            collation,
+            on_update: d == Dialect::Mysql
+                && c.on_update.is_some()
+                && c.on_update.as_deref().map(|x| canonical_default(x, d))
+                    != l.on_update.as_deref().map(|x| canonical_default(x, d)),
+            comment: d.profile().comments != crate::dialect::CommentStyle::None
+                && !c.description.is_empty()
+                && c.description != l.description,
+        }
+    }
+
+    /// Why a column of live table `l` cannot be changed in place.
+    fn cannot_change(&self, l: &Entity, change: &Change<'_>) -> Option<String> {
+        let lc = change.l;
+        let in_check = || {
+            let name = lc.name.to_lowercase();
+            l.checks.iter().any(|k| mentions(&k.expression, &name))
+        };
+        // A comment is a statement of its own there.
+        let only_comment = Change {
+            comment: false,
+            ..*change
+        };
+        match self.d {
+            Dialect::Sqlite => {
+                Some("SQLite cannot alter a column without rebuilding the table".into())
+            }
+            _ if lc.expression.is_some() && only_comment.any() => {
+                Some("the column is calculated; change it by hand".into())
+            }
+            Dialect::Postgres => None,
+            Dialect::Mysql => {
+                if let Some(why) = self.facts.fixed.get(&lc.id) {
+                    Some(format!("{why}, which a change would undo"))
+                } else if lc.expression.is_some() {
+                    Some("the column is calculated; change it by hand".into())
+                } else if matches!(Kind::of_column(lc), Kind::Spatial(_)) {
+                    Some("a change would undo its coordinate system".into())
+                } else if l
+                    .checks
+                    .iter()
+                    .any(|k| k.name.eq_ignore_ascii_case(&lc.name))
+                {
+                    Some("a change would undo the check that belongs to the column".into())
+                } else {
+                    None
                 }
-                if !c.nullable && c.default_value.is_none() {
-                    plan.manual.push(format!(
-                        "{}.{} is NOT NULL without a default, so it cannot be added to a table that may hold rows; give it a default first",
-                        e.name, c.name
-                    ));
-                    continue;
-                }
-                if c.primary_key || c.unique {
-                    plan.manual.push(format!(
-                        "{}.{} is a key column; adding key columns to an existing table is not automated",
-                        e.name, c.name
-                    ));
-                    continue;
-                }
-                plan.steps.push(MigrationStep {
-                    sql: format!("ALTER TABLE {t} ADD COLUMN {};", column_def(model, c)),
-                    summary: format!("Add column {}.{}", e.name, c.name),
-                    destructive: false,
+            }
+            Dialect::Duckdb if !(change.kind || change.null) => None,
+            Dialect::Duckdb if self.facts.indexed.contains(&l.id) => Some(format!(
+                "DuckDB cannot alter {} while it has an index; drop the index first",
+                l.name
+            )),
+            Dialect::Duckdb if change.kind && (self.in_key(l, lc) || in_check()) => Some(
+                "DuckDB cannot change the type of a column in a key, a foreign key or a check"
+                    .into(),
+            ),
+            Dialect::Duckdb => None,
+        }
+    }
+
+    /// Whether `c` is part of a key or foreign key of live table `l`.
+    fn in_key(&self, l: &Entity, c: &Column) -> bool {
+        c.primary_key
+            || c.unique
+            || l.uniques.iter().any(|u| u.columns.contains(&c.id))
+            || self
+                .live
+                .relationships
+                .iter()
+                .any(|r| r.child == l.id && r.columns.iter().any(|p| p.child == c.id))
+    }
+
+    /// Foreign keys that must go while the types of their columns change,
+    /// and come back after. Both sides of a key change together or not at
+    /// all: what cannot is added to `blocked`.
+    fn keys_in_the_way(
+        &self,
+        changes: &HashMap<&str, Change<'a>>,
+        blocked: &mut HashMap<&'a str, String>,
+    ) -> Vec<(&'a Relationship, &'a Relationship)> {
+        if !self.alterable_keys() {
+            return Vec::new();
+        }
+        let d = self.d;
+        // PostgreSQL checks a key again by itself while the types compare.
+        let matters = |id: &str| {
+            changes.get(id).is_some_and(|c| {
+                c.kind
+                    && (d == Dialect::Mysql
+                        || types::family(&types::render_column(c.c, d).sql)
+                            != types::family(&types::render_column(c.l, d).sql))
+            })
+        };
+        let affected: Vec<_> = fk_relationships(self.model)
+            .filter(|r| {
+                r.columns
+                    .iter()
+                    .any(|p| matters(&p.parent) || matters(&p.child))
+            })
+            .filter_map(|r| Some((r, self.live_key(r)?)))
+            .collect();
+        loop {
+            let before = blocked.len();
+            for (r, _) in &affected {
+                let equal = r.columns.iter().all(|p| {
+                    let sql = |id: &str| changes.get(id).map(|c| types::render_column(c.c, d).sql);
+                    match (sql(&p.parent), sql(&p.child)) {
+                        (Some(a), Some(b)) => types::same_type(&a, &b, d),
+                        _ => false,
+                    }
                 });
-                continue;
-            };
-            alter_column(&mut plan, model, e, &t, c, lc);
+                let ids = || r.columns.iter().flat_map(|p| [&p.parent, &p.child]);
+                if equal && !ids().any(|id| blocked.contains_key(id.as_str())) {
+                    continue;
+                }
+                for id in ids().filter(|id| changes.get(id.as_str()).is_some_and(|c| c.kind)) {
+                    blocked.entry(id).or_insert_with(|| {
+                        "a foreign key needs the same type on both sides; change both by hand"
+                            .into()
+                    });
+                }
+            }
+            if blocked.len() == before {
+                break;
+            }
+        }
+        affected
+            .into_iter()
+            .filter(|(r, _)| {
+                !r.columns.iter().any(|p| {
+                    blocked.contains_key(p.parent.as_str())
+                        || blocked.contains_key(p.child.as_str())
+                })
+            })
+            .collect()
+    }
+
+    /// Drop a live foreign key and add it again as the model has it.
+    fn replace_key(
+        &mut self,
+        r: &Relationship,
+        live: &Relationship,
+        on_delete: RefAction,
+        on_update: RefAction,
+    ) {
+        let (Some(child), Some(e)) = (self.live.entity(&live.child), self.model.entity(&r.child))
+        else {
+            return;
+        };
+        self.fk_drops.push(drop_key(self.d, child, live));
+        let r = Relationship {
+            on_delete,
+            on_update,
+            ..r.clone()
+        };
+        if let Some(clause) = fk_clause(self.model, &r, &self.names) {
+            self.fk_adds.push(add_key(self.d, e, &clause));
+        }
+    }
+
+    fn table(
+        &mut self,
+        e: &'a Entity,
+        l: &'a Entity,
+        changes: &HashMap<&str, Change<'a>>,
+        blocked: &HashMap<&'a str, String>,
+    ) {
+        let d = self.d;
+        // The live table's own spelling.
+        let t = table_name(d, l);
+        let first = self.alters.len();
+        for c in &e.columns {
+            match changes.get(c.id.as_str()) {
+                None => self.add_column(e, l, &t, c),
+                Some(change) => match blocked.get(c.id.as_str()) {
+                    Some(why) => self.manual.push(format!(
+                        "{}.{}: {} differ; {why}",
+                        e.name,
+                        c.name,
+                        change.words()
+                    )),
+                    None => self.alter_column(e, &t, change),
+                },
+            }
         }
         for lc in &l.columns {
             if e.column_by_name(&lc.name).is_none() {
-                if d == Dialect::Sqlite && (lc.primary_key || lc.unique) {
-                    plan.manual.push(format!(
-                        "{}.{} is a key column on SQLite, which cannot drop it without a table rebuild",
-                        e.name, lc.name
-                    ));
-                    continue;
+                match self.cannot_drop(l, lc) {
+                    Some(why) => self.manual.push(format!("{}.{} {why}", e.name, lc.name)),
+                    None => self.alters.push(MigrationStep {
+                        sql: format!("ALTER TABLE {t} DROP COLUMN {};", quote(d, &lc.name)),
+                        summary: format!(
+                            "Drop column {}.{} (a renamed column also shows as drop and add)",
+                            e.name, lc.name
+                        ),
+                        destructive: true,
+                    }),
                 }
-                plan.steps.push(MigrationStep {
-                    sql: format!("ALTER TABLE {t} DROP COLUMN {};", quote(d, &lc.name)),
-                    summary: format!(
-                        "Drop column {}.{} (a renamed column also shows as drop and add)",
-                        e.name, lc.name
-                    ),
-                    destructive: true,
-                });
+            }
+        }
+        if !e.description.is_empty() && e.description != l.description {
+            let comment = match d {
+                Dialect::Mysql => Some(format!(
+                    "ALTER TABLE {t} COMMENT = {};",
+                    crate::ddl::table_comment(e)
+                )),
+                _ => comment_on(d, &named(l, e), None),
+            };
+            if let Some(sql) = comment {
+                self.alters
+                    .push(MigrationStep::new(sql, format!("Describe {}", e.name)));
             }
         }
         // DuckDB refuses ALTER TABLE on a table that other tables' foreign
         // keys depend on, so those changes cannot be applied in place.
         if d == Dialect::Duckdb
-            && plan.steps.len() > steps_before
-            && fk_relationships(live).any(|r| r.parent == l.id && r.child != l.id)
+            && self.alters.len() > first
+            && fk_relationships(self.live).any(|r| r.parent == l.id && r.child != l.id)
         {
-            for step in plan.steps.drain(steps_before..).collect::<Vec<_>>() {
-                plan.manual.push(format!(
+            for step in self.alters.split_off(first) {
+                self.manual.push(format!(
                     "{} (DuckDB cannot alter {} while other tables' foreign keys refer to it)",
                     step.summary, e.name
                 ));
             }
         }
-        let model_pk: Vec<String> = e
-            .primary_key()
-            .iter()
-            .map(|c| c.name.to_ascii_lowercase())
-            .collect();
-        let live_pk: Vec<String> = l
-            .primary_key()
-            .iter()
-            .map(|c| c.name.to_ascii_lowercase())
-            .collect();
-        if model_pk != live_pk {
-            plan.manual.push(format!(
+        let key = |e: &Entity| -> Vec<String> {
+            let key = e.primary_key();
+            key.iter().map(|c| c.name.to_lowercase()).collect()
+        };
+        if key(e) != key(l) {
+            self.manual.push(format!(
                 "the primary key of {} differs; changing primary keys is not automated",
                 e.name
             ));
         }
+        self.compare_keys(e, l);
+        self.compare_kept(e, changes);
     }
 
-    // Foreign keys between tables that both sides have.
-    for r in fk_relationships(model) {
-        if new_ids.contains(r.child.as_str()) {
-            continue;
-        }
-        if live_has_fk(model, live, r) {
-            continue;
-        }
-        let Some(clause) = fk_clause(model, r, d) else {
-            continue;
+    fn add_column(&mut self, e: &Entity, l: &Entity, t: &str, c: &Column) {
+        let d = self.d;
+        let default = c.default_value.as_deref().map(str::trim);
+        let required = !c.nullable;
+        let why = if c.expression.is_some() {
+            Some("is a calculated column; add it by rebuilding the table")
+        } else if required && default.is_none_or(|v| v.eq_ignore_ascii_case("null")) {
+            Some(
+                "is NOT NULL without a default, so it cannot be added to a table that may hold rows; give it a default first",
+            )
+        } else if c.primary_key || c.unique || c.identity.is_some() {
+            Some("is a key column; adding key columns to an existing table is not automated")
+        } else if d == Dialect::Sqlite && default.is_some_and(|v| !crate::ddl::is_constant(v)) {
+            Some("has a default that is not a constant, which SQLite cannot add; rebuild the table")
+        } else if d == Dialect::Duckdb && required && self.facts.indexed.contains(&l.id) {
+            Some("is NOT NULL, which DuckDB cannot add while the table has an index")
+        } else {
+            None
         };
-        let child = model
-            .entity(&r.child)
-            .map(|e| e.name.clone())
-            .unwrap_or_default();
-        if may_exist(&r.parent) {
-            plan.manual.push(format!(
-                "foreign key {clause} on {child}: its parent table was not read, so the key is not added"
-            ));
-            continue;
+        if let Some(why) = why {
+            self.manual.push(format!("{}.{} {why}", e.name, c.name));
+            return;
         }
-        match d {
-            Dialect::Postgres | Dialect::Mysql => later_fks.push((r, clause)),
-            _ => plan.manual.push(format!(
-                "foreign key {clause} on {child}: {} cannot add foreign keys to an existing table",
-                d.token()
-            )),
+        // DuckDB takes no constraints here.
+        let later = d == Dialect::Duckdb && required;
+        let line = column_line(
+            &Column {
+                nullable: c.nullable || later,
+                ..c.clone()
+            },
+            d,
+        );
+        self.alters.push(MigrationStep::new(
+            format!("ALTER TABLE {t} ADD COLUMN {line};"),
+            format!("Add column {}.{}", e.name, c.name),
+        ));
+        if later {
+            self.alters.push(MigrationStep::new(
+                format!(
+                    "ALTER TABLE {t} ALTER COLUMN {} SET NOT NULL;",
+                    quote(d, &c.name)
+                ),
+                format!("Require values in {}.{}", e.name, c.name),
+            ));
+        }
+        if let Some(sql) = comment_on(d, &named(l, e), Some(c)) {
+            let summary = format!("Describe {}.{}", e.name, c.name);
+            self.alters.push(MigrationStep::new(sql, summary));
         }
     }
-    for (r, clause) in later_fks {
-        if let Some(child) = model.entity(&r.child) {
-            fk_adds.push(MigrationStep {
-                sql: format!("ALTER TABLE {} ADD {clause};", table_name(d, child)),
-                summary: format!("Add foreign key from {}", child.name),
-                destructive: false,
+
+    /// Why live column `c` cannot be dropped by a step.
+    fn cannot_drop(&self, l: &Entity, c: &Column) -> Option<&'static str> {
+        let name = c.name.to_lowercase();
+        let indexed = |c: &Column| l.indexes.iter().any(|i| i.columns.contains(&c.id));
+        let used = || {
+            l.checks.iter().any(|k| mentions(&k.expression, &name))
+                || l.columns
+                    .iter()
+                    .filter_map(|c| c.expression.as_deref())
+                    .any(|x| mentions(x, &name))
+        };
+        if c.primary_key && self.d != Dialect::Sqlite {
+            return Some("is in the primary key; changing primary keys is not automated");
+        }
+        match self.d {
+            Dialect::Sqlite if self.in_key(l, c) || indexed(c) || used() => {
+                Some("is a key column on SQLite, which cannot drop it without a table rebuild")
+            }
+            Dialect::Duckdb if self.facts.indexed.contains(&l.id) => {
+                Some("cannot be dropped on DuckDB while the table has an index")
+            }
+            // Its key indexes know columns by position.
+            Dialect::Duckdb
+                if used()
+                    || l.columns
+                        .iter()
+                        .skip_while(|other| other.id != c.id)
+                        .any(|other| self.in_key(l, other)) =>
+            {
+                Some(
+                    "cannot be dropped on DuckDB: a key, a foreign key or a check uses it or a column after it",
+                )
+            }
+            Dialect::Sqlite | Dialect::Duckdb | Dialect::Postgres | Dialect::Mysql => None,
+        }
+    }
+
+    fn alter_column(&mut self, e: &Entity, t: &str, change: &Change<'_>) {
+        if !change.any() {
+            return;
+        }
+        let d = self.d;
+        let (c, l) = (change.c, change.l);
+        let col = quote(d, &c.name);
+        let what = |s: &str| format!("{s} of {}.{}", e.name, c.name);
+        let sql_type = types::render_column(c, d).sql;
+        let loses = change.kind && types::narrows(&types::render_column(l, d).sql, &sql_type, d);
+        let same_family =
+            types::family(&sql_type) == types::family(&types::render_column(l, d).sql);
+        if d == Dialect::Mysql {
+            // What it leaves out is lost, so the column is stated in full.
+            let text = Kind::of(&sql_type, Some(d)).is_text();
+            let whole = Column {
+                name: l.name.clone(),
+                data_type: sql_type,
+                native: Some(d),
+                collation: match crate::ddl::collation(c, d) {
+                    Some(name) => Some(name.to_string()),
+                    None => l.collation.clone().filter(|_| text),
+                },
+                on_update: c.on_update.clone().or(l.on_update.clone()),
+                identity: c.identity.clone().or(l.identity.clone()),
+                description: if c.description.is_empty() {
+                    l.description.clone()
+                } else {
+                    c.description.clone()
+                },
+                ..c.clone()
+            };
+            // Without strict mode, NULL becomes 0 or an empty text.
+            let fills = change.null && !c.nullable;
+            self.alters.push(MigrationStep {
+                sql: format!("ALTER TABLE {t} MODIFY COLUMN {};", column_line(&whole, d)),
+                summary: format!("Change {}.{}: {}", e.name, c.name, change.words()),
+                destructive: loses || fills,
+            });
+            return;
+        }
+        // A default of another kind of value stands in the way of the type.
+        let default_first =
+            d == Dialect::Postgres && change.kind && !same_family && l.default_value.is_some();
+        if change.kind || change.collation {
+            let collation = crate::ddl::collation(c, d).or(l.collation.as_deref());
+            let collate = collation
+                .filter(|_| Kind::of(&sql_type, Some(d)).is_text())
+                .map(|name| format!(" COLLATE {name}"))
+                .unwrap_or_default();
+            let alter = format!("ALTER COLUMN {col} TYPE {sql_type}{collate}");
+            let sql = match d {
+                Dialect::Postgres if default_first => {
+                    let set = c
+                        .default_value
+                        .as_deref()
+                        .map(|v| format!(", ALTER COLUMN {col} SET DEFAULT {v}"));
+                    format!(
+                        "ALTER TABLE {t} ALTER COLUMN {col} DROP DEFAULT, {alter} USING {col}::{sql_type}{};",
+                        set.unwrap_or_default()
+                    )
+                }
+                Dialect::Postgres => format!("ALTER TABLE {t} {alter} USING {col}::{sql_type};"),
+                _ => format!("ALTER TABLE {t} {alter};"),
+            };
+            self.alters.push(MigrationStep {
+                sql,
+                summary: if change.kind {
+                    format!(
+                        "Change {} ({} → {})",
+                        what("the type"),
+                        l.data_type,
+                        c.data_type
+                    )
+                } else {
+                    format!("Change {}", what("the collation"))
+                },
+                destructive: loses,
             });
         }
-    }
-    for r in fk_relationships(live) {
-        if model_has_fk(live, model, r) {
-            continue;
+        if change.default && !default_first {
+            let sql = match &c.default_value {
+                Some(v) => format!("ALTER TABLE {t} ALTER COLUMN {col} SET DEFAULT {v};"),
+                None => format!("ALTER TABLE {t} ALTER COLUMN {col} DROP DEFAULT;"),
+            };
+            let summary = format!("Change {}", what("the default"));
+            self.alters.push(MigrationStep::new(sql, summary));
         }
-        let (Some(child), Some(parent)) = (live.entity(&r.child), live.entity(&r.parent)) else {
-            continue;
-        };
-        // Only for tables the model keeps; dropped tables take their keys along.
-        if find_entity(model, child).is_none() {
-            continue;
+        if change.null {
+            self.alters.push(MigrationStep::new(
+                format!(
+                    "ALTER TABLE {t} ALTER COLUMN {col} {} NOT NULL;",
+                    if c.nullable { "DROP" } else { "SET" }
+                ),
+                if c.nullable {
+                    format!("Allow NULL in {}.{}", e.name, c.name)
+                } else {
+                    format!(
+                        "Require values in {}.{} (fails if rows hold NULL)",
+                        e.name, c.name
+                    )
+                },
+            ));
         }
-        let name = r.name.trim();
-        match (d, name.is_empty()) {
-            (Dialect::Postgres, false) => fk_drops.push(MigrationStep {
-                sql: format!("ALTER TABLE {} DROP CONSTRAINT {};", table_name(d, child), quote(d, name)),
-                summary: format!("Drop foreign key {name} from {} to {}", child.name, parent.name),
-                destructive: false,
-            }),
-            (Dialect::Mysql, false) => fk_drops.push(MigrationStep {
-                sql: format!("ALTER TABLE {} DROP FOREIGN KEY {};", table_name(d, child), quote(d, name)),
-                summary: format!("Drop foreign key {name} from {} to {}", child.name, parent.name),
-                destructive: false,
-            }),
-            _ => plan.manual.push(format!(
-                "the foreign key from {} to {} is not in the model; removing it is not automated on {}",
-                child.name,
-                parent.name,
-                d.token()
-            )),
+        if change.comment
+            && let Some(live) = self.live_of.get(e.id.as_str())
+            && let Some(sql) = comment_on(d, &named(live, e), Some(c))
+        {
+            let summary = format!("Describe {}.{}", e.name, c.name);
+            self.alters.push(MigrationStep::new(sql, summary));
         }
     }
 
-    // Live tables the model does not have.
-    let mut extra: Vec<&Entity> = live
-        .entities
-        .iter()
-        .filter(|l| find_entity(model, l).is_none())
-        .collect();
-    if opts.drop_missing_tables && unread == 0 {
+    /// Unique keys, indexes and checks are compared and not changed.
+    fn compare_keys(&mut self, e: &Entity, l: &Entity) {
+        // Older models did not know what the database has beyond columns.
+        let complete = e.columns.iter().any(|c| c.native.is_some())
+            || !(e.uniques.is_empty() && e.indexes.is_empty() && e.checks.is_empty());
+        let names = |e: &Entity, ids: &[&str]| -> Vec<String> {
+            let columns = ids.iter().filter_map(|id| e.column(id));
+            columns.map(|c| c.name.to_lowercase()).collect()
+        };
+        let sorted = |e: &Entity, ids: &[&str]| {
+            let mut names = names(e, ids);
+            names.sort();
+            names
+        };
+        let sets = |e: &Entity| -> Vec<Vec<String>> {
+            let mut sets: Vec<Vec<String>> = e.key_sets().iter().map(|s| sorted(e, s)).collect();
+            let key: Vec<&str> = e.primary_key().iter().map(|c| c.id.as_str()).collect();
+            let key = sorted(e, &key);
+            sets.retain(|s| *s != key);
+            sets
+        };
+        let mut wanted = sets(e);
+        let primary: Vec<&str> = e.primary_key().iter().map(|c| c.id.as_str()).collect();
+        let primary = sorted(e, &primary);
+        for r in fk_relationships(self.model)
+            .filter(|r| r.child == e.id && r.cardinality == Cardinality::OneToOne)
+        {
+            let ids: Vec<&str> = r.columns.iter().map(|p| p.child.as_str()).collect();
+            let set = sorted(e, &ids);
+            if set != primary && !wanted.contains(&set) {
+                wanted.push(set);
+            }
+        }
+        let there = sets(l);
+        let indexes = |e: &Entity| -> Vec<Vec<String>> {
+            let plain = e.indexes.iter().filter(|i| !i.unique);
+            plain
+                .map(|i| {
+                    let ids: Vec<&str> = i.columns.iter().map(String::as_str).collect();
+                    names(e, &ids)
+                })
+                .collect()
+        };
+        for (what, model, live) in [
+            ("unique key", wanted, there),
+            ("index", indexes(e), indexes(l)),
+        ] {
+            for set in model.iter().filter(|s| !live.contains(s)) {
+                self.manual.push(format!(
+                    "the {what} ({}) of {} is not in the database; add it by hand",
+                    set.join(", "),
+                    e.name
+                ));
+            }
+            for set in live.iter().filter(|s| complete && !model.contains(s)) {
+                self.manual.push(format!(
+                    "the {what} ({}) of {} is not in the model and is left as it is",
+                    set.join(", "),
+                    e.name
+                ));
+            }
+        }
+        let same = |a: &crate::model::ModelCheck, b: &crate::model::ModelCheck| {
+            (!a.name.is_empty() && a.name.eq_ignore_ascii_case(&b.name))
+                || canonical_expression(&a.expression) == canonical_expression(&b.expression)
+        };
+        for k in &e.checks {
+            if !l.checks.iter().any(|x| same(k, x)) {
+                self.manual.push(format!(
+                    "the check ({}) of {} is not in the database; add it by hand",
+                    k.expression, e.name
+                ));
+            }
+        }
+        for k in l.checks.iter().filter(|_| complete) {
+            if !e.checks.iter().any(|x| same(k, x)) {
+                self.manual.push(format!(
+                    "the check {} ({}) of {} is not in the model and is left as it is",
+                    k.name, k.expression, e.name
+                ));
+            }
+        }
+    }
+
+    /// Properties of columns that no step changes.
+    fn compare_kept(&mut self, e: &Entity, changes: &HashMap<&str, Change<'a>>) {
+        for c in &e.columns {
+            let Some(change) = changes.get(c.id.as_str()) else {
+                continue;
+            };
+            let l = change.l;
+            let calculated = |c: &Column| c.expression.as_deref().map(canonical_expression);
+            if calculated(c) != calculated(l) {
+                self.manual.push(format!(
+                    "{}.{} is calculated differently in the model and in the database; change it by hand",
+                    e.name, c.name
+                ));
+            }
+            // An older model does not know these.
+            let known = c.native == Some(self.d);
+            if (known || c.identity.is_some())
+                && c.identity.is_some() != l.identity.is_some()
+                && self.d.profile().identity != crate::dialect::IdentityStyle::None
+            {
+                let place = |has| if has { "model" } else { "database" };
+                self.manual.push(format!(
+                    "{}.{} is numbered automatically only in the {}; change it by hand",
+                    e.name,
+                    c.name,
+                    place(c.identity.is_some())
+                ));
+            }
+            for (name, mine, theirs) in [
+                ("collation", &c.collation, &l.collation),
+                ("ON UPDATE", &c.on_update, &l.on_update),
+            ] {
+                if let (true, None, Some(value)) = (known, mine, theirs) {
+                    self.manual.push(format!(
+                        "{}.{} has {name} {value} only in the database, where it stays",
+                        e.name, c.name
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Foreign keys of tables that both sides have. Returns the live ones
+    /// that the model has too.
+    fn foreign_keys(&mut self, blocked: &HashSet<&str>) -> HashSet<&'a str> {
+        let (d, model) = (self.d, self.model);
+        let mut kept = HashSet::new();
+        for r in fk_relationships(model) {
+            let Some(child) = model.entity(&r.child) else {
+                continue;
+            };
+            if !self.live_of.contains_key(r.child.as_str()) {
+                continue;
+            }
+            if let Some(live) = self.live_key(r) {
+                kept.insert(live.id.as_str());
+                self.compare_actions(r, live, child);
+                continue;
+            }
+            let Some(clause) = fk_clause(model, r, &self.names) else {
+                continue;
+            };
+            if self.unread.contains_key(r.parent.as_str()) {
+                self.not_read_parent(&clause, &child.name);
+            } else if !self.alterable_keys() {
+                self.manual.push(format!(
+                    "foreign key {clause} on {}: {} cannot add foreign keys to an existing table",
+                    child.name,
+                    d.token()
+                ));
+            } else if r
+                .columns
+                .iter()
+                .any(|p| blocked.contains(p.parent.as_str()) || blocked.contains(p.child.as_str()))
+            {
+                self.manual.push(format!(
+                    "foreign key {clause} on {}: the type of one of its columns must be changed by hand first",
+                    child.name
+                ));
+            } else {
+                self.fk_adds.push(add_key(d, child, &clause));
+            }
+        }
+        kept
+    }
+
+    /// `ON DELETE` and `ON UPDATE` of a foreign key both sides have.
+    fn compare_actions(&mut self, r: &Relationship, live: &Relationship, child: &Entity) {
+        let d = self.d;
+        // Older models did not read ON UPDATE, nor MySQL's ON DELETE.
+        let unsure = |action: RefAction, read_before: bool| {
+            r.origin == Origin::Manual && action == RefAction::NoAction && !read_before
+        };
+        let (mut on_delete, mut on_update) = (r.on_delete, r.on_update);
+        let mut changed = false;
+        for (action, live, clause, read_before) in [
+            (
+                &mut on_delete,
+                live.on_delete,
+                "DELETE",
+                d != Dialect::Mysql,
+            ),
+            (&mut on_update, live.on_update, "UPDATE", false),
+        ] {
+            if effective(d, *action) == effective(d, live) {
+                continue;
+            }
+            if unsure(*action, read_before) {
+                self.manual.push(format!(
+                    "the foreign key {} of {} has ON {clause} {} only in the database, where it stays",
+                    r.name,
+                    child.name,
+                    live.sql().unwrap_or(RefAction::NO_ACTION)
+                ));
+                *action = live;
+            } else {
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        if !self.alterable_keys() || live.name.trim().is_empty() {
+            self.manual.push(format!(
+                "the foreign key from {} to {} does something else when rows of the parent change; {} cannot alter it without rebuilding the table",
+                child.name,
+                self.model.entity(&r.parent).map_or("", |p| p.name.as_str()),
+                d.token()
+            ));
+            return;
+        }
+        // It may already be on its way out and back for a change of type.
+        let drop = self.live.entity(&live.child).map(|l| drop_key(d, l, live));
+        if let Some(n) = drop.and_then(|s| self.fk_drops.iter().position(|x| *x == s)) {
+            self.fk_drops.remove(n);
+            if let Some(clause) = fk_clause(self.model, r, &self.names) {
+                let add = add_key(d, child, &clause);
+                self.fk_adds.retain(|x| *x != add);
+            }
+        }
+        self.replace_key(r, live, on_delete, on_update);
+    }
+
+    /// Live foreign keys the model does not have.
+    fn removed_foreign_keys(&mut self, kept: &HashSet<&str>) {
+        let d = self.d;
+        let live = self.live;
+        for r in fk_relationships(live).filter(|r| !kept.contains(r.id.as_str())) {
+            // Only for tables the model keeps; dropped tables take their
+            // keys along.
+            if !self.matched.contains(r.child.as_str()) {
+                continue;
+            }
+            let (Some(child), Some(parent)) = (live.entity(&r.child), live.entity(&r.parent))
+            else {
+                continue;
+            };
+            if self.alterable_keys() && !r.name.trim().is_empty() {
+                self.fk_drops.push(drop_key(d, child, r));
+            } else {
+                self.manual.push(format!(
+                    "the foreign key from {} to {} is not in the model; removing it is not automated on {}",
+                    child.name,
+                    parent.name,
+                    d.token()
+                ));
+            }
+        }
+    }
+
+    /// Live tables the model does not have.
+    fn extra_tables(&mut self, opts: DiffOptions) -> Vec<MigrationStep> {
+        let (d, live) = (self.d, self.live);
+        let extra = |id: &str| !self.matched.contains(id);
         // Children first, so foreign keys do not block the drops.
-        let order = creation_order(live);
-        extra.sort_by_key(|e| std::cmp::Reverse(order.iter().position(|o| o.id == e.id)));
-        for l in extra {
-            table_drops.push(MigrationStep {
+        let order: Vec<&Entity> = creation_order(live);
+        if !opts.drop_missing_tables {
+            let left: Vec<String> = live
+                .entities
+                .iter()
+                .filter(|l| extra(&l.id))
+                .map(|l| l.name.clone())
+                .collect();
+            self.manual.extend(tables_left(&left));
+            return Vec::new();
+        }
+        for (t, why) in self.unreadable {
+            if !self
+                .model
+                .entities
+                .iter()
+                .any(|e| e.name.eq_ignore_ascii_case(&t.name))
+            {
+                self.manual.push(format!(
+                    "table {t} was not read ({why}), so it is not dropped"
+                ));
+            }
+        }
+        let position: HashMap<&str, usize> = order
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.id.as_str(), i))
+            .collect();
+        let mut needed: HashSet<&str> = HashSet::new();
+        for r in fk_relationships(live).filter(|r| extra(&r.parent) && r.parent != r.child) {
+            if !self.alterable_keys() {
+                if !extra(&r.child) {
+                    needed.insert(&r.parent);
+                }
+            } else if extra(&r.child)
+                && position.get(r.parent.as_str()) > position.get(r.child.as_str())
+                && let Some(child) = live.entity(&r.child)
+            {
+                // A circle: no order is right.
+                self.fk_drops.push(drop_key(d, child, r));
+            }
+        }
+        let mut drops = Vec::new();
+        for l in order.into_iter().rev().filter(|l| extra(&l.id)) {
+            if needed.contains(l.id.as_str()) {
+                self.manual.push(format!(
+                    "table {} is not in the model, but a table that is refers to it, so it is not dropped",
+                    l.name
+                ));
+                continue;
+            }
+            drops.push(MigrationStep {
                 sql: format!("DROP TABLE {};", table_name(d, l)),
                 summary: format!("Drop table {} (not in the model)", l.name),
                 destructive: true,
             });
         }
-    } else {
-        for l in extra {
-            plan.manual.push(format!(
-                "table {} is not in the model and is left as it is",
-                l.name
-            ));
-        }
-    }
-    // Order: old keys go first so columns can change, new tables come after
-    // the columns they may refer to, and new keys after their tables.
-    let alters = std::mem::take(&mut plan.steps);
-    plan.steps = fk_drops
-        .into_iter()
-        .chain(alters)
-        .chain(creates)
-        .chain(fk_adds)
-        .chain(table_drops)
-        .collect();
-    Ok(plan)
-}
-
-fn alter_column(
-    plan: &mut MigrationPlan,
-    model: &DataModel,
-    e: &Entity,
-    t: &str,
-    c: &Column,
-    lc: &Column,
-) {
-    let d = model.dialect;
-    let col = quote(d, &c.name);
-    let type_changed = canonical_type(&c.data_type, d) != canonical_type(&lc.data_type, d);
-    let null_changed = c.nullable != lc.nullable && !c.primary_key;
-    let default_changed = defaults_differ(&c.default_value, &lc.default_value);
-    if !(type_changed || null_changed || default_changed) {
-        return;
-    }
-    let what = |s: &str| format!("{s} of {}.{}", e.name, c.name);
-    match d {
-        Dialect::Sqlite => {
-            let mut parts = Vec::new();
-            if type_changed {
-                parts.push(format!("type ({} → {})", lc.data_type, c.data_type));
-            }
-            if null_changed {
-                parts.push("nullability".to_string());
-            }
-            if default_changed {
-                parts.push("default".to_string());
-            }
-            plan.manual.push(format!(
-                "{}.{}: {} differ; SQLite cannot alter a column without rebuilding the table",
-                e.name,
-                c.name,
-                parts.join(", ")
-            ));
-        }
-        Dialect::Mysql => {
-            // MODIFY restates the whole column and drops what it leaves out:
-            // the comment, AUTO_INCREMENT, ON UPDATE, the character set, a
-            // generated value. The model does not hold those, so the change
-            // is left to the person (HDS-156).
-            let mut parts = Vec::new();
-            if type_changed {
-                let loses = narrows(&lc.data_type, &c.data_type, d);
-                parts.push(format!(
-                    "type ({} → {}{})",
-                    lc.data_type,
-                    c.data_type,
-                    if loses { ", may lose data" } else { "" }
-                ));
-            }
-            if null_changed {
-                parts.push("nullability".to_string());
-            }
-            if default_changed {
-                parts.push("default".to_string());
-            }
-            plan.manual.push(format!(
-                "{}.{}: {} differ; MySQL and MariaDB restate the whole column to change it, which would drop its comment, AUTO_INCREMENT, ON UPDATE and character set, so change it by hand",
-                e.name,
-                c.name,
-                parts.join(", ")
-            ));
-        }
-        Dialect::Postgres | Dialect::Duckdb => {
-            if type_changed {
-                let ty = types::render(&c.data_type, d);
-                let using = if d == Dialect::Postgres {
-                    format!(" USING {col}::{ty}")
-                } else {
-                    String::new()
-                };
-                plan.steps.push(MigrationStep {
-                    sql: format!("ALTER TABLE {t} ALTER COLUMN {col} TYPE {ty}{using};"),
-                    summary: format!(
-                        "Change {} ({} → {})",
-                        what("the type"),
-                        lc.data_type,
-                        c.data_type
-                    ),
-                    destructive: narrows(&lc.data_type, &c.data_type, d),
-                });
-            }
-            if default_changed {
-                plan.steps.push(MigrationStep {
-                    sql: match &c.default_value {
-                        Some(v) => format!("ALTER TABLE {t} ALTER COLUMN {col} SET DEFAULT {v};"),
-                        None => format!("ALTER TABLE {t} ALTER COLUMN {col} DROP DEFAULT;"),
-                    },
-                    summary: format!("Change {}", what("the default")),
-                    destructive: false,
-                });
-            }
-            if null_changed {
-                plan.steps.push(MigrationStep {
-                    sql: format!(
-                        "ALTER TABLE {t} ALTER COLUMN {col} {} NOT NULL;",
-                        if c.nullable { "DROP" } else { "SET" }
-                    ),
-                    summary: if c.nullable {
-                        format!("Allow NULL in {}.{}", e.name, c.name)
-                    } else {
-                        format!(
-                            "Require values in {}.{} (fails if rows hold NULL)",
-                            e.name, c.name
-                        )
-                    },
-                    destructive: false,
-                });
-            }
-        }
+        drops
     }
 }
 
-/// Column-name signature of a foreign key: (child table, parent table, [(child col, parent col)]).
-type FkSignature = (String, String, Vec<(String, String)>);
-
-fn fk_signature(m: &DataModel, r: &Relationship) -> Option<FkSignature> {
-    let child = m.entity(&r.child)?;
-    let parent = m.entity(&r.parent)?;
-    let mut cols: Vec<(String, String)> = r
-        .columns
-        .iter()
-        .map(|p| {
-            Some((
-                child.column(&p.child)?.name.to_ascii_lowercase(),
-                parent.column(&p.parent)?.name.to_ascii_lowercase(),
-            ))
-        })
-        .collect::<Option<_>>()?;
-    cols.sort();
-    Some((
-        child.name.to_ascii_lowercase(),
-        parent.name.to_ascii_lowercase(),
-        cols,
-    ))
+/// `e` under the name and schema of the live table.
+fn named(live: &Entity, e: &Entity) -> Entity {
+    Entity {
+        name: live.name.clone(),
+        schema: live.schema.clone(),
+        description: e.description.clone(),
+        ..Entity::new("", "")
+    }
 }
 
-fn live_has_fk(model: &DataModel, live: &DataModel, r: &Relationship) -> bool {
-    let Some(sig) = fk_signature(model, r) else {
-        return true;
+fn add_key(d: Dialect, child: &Entity, clause: &str) -> MigrationStep {
+    MigrationStep::new(
+        format!("ALTER TABLE {} ADD {clause};", table_name(d, child)),
+        format!("Add foreign key from {}", child.name),
+    )
+}
+
+fn drop_key(d: Dialect, child: &Entity, r: &Relationship) -> MigrationStep {
+    let word = match d {
+        Dialect::Mysql => "FOREIGN KEY",
+        Dialect::Postgres | Dialect::Duckdb | Dialect::Sqlite => "CONSTRAINT",
     };
-    fk_relationships(live).any(|l| fk_signature(live, l).as_ref() == Some(&sig))
+    let name = r.name.trim();
+    MigrationStep::new(
+        format!(
+            "ALTER TABLE {} DROP {word} {};",
+            table_name(d, child),
+            quote(d, name)
+        ),
+        format!("Drop foreign key {name} from {}", child.name),
+    )
 }
 
-fn model_has_fk(live: &DataModel, model: &DataModel, r: &Relationship) -> bool {
-    let Some(sig) = fk_signature(live, r) else {
-        return true;
-    };
-    fk_relationships(model).any(|m| fk_signature(model, m).as_ref() == Some(&sig))
+/// Whether an expression uses the column `name` (in lower case). A text that
+/// holds the name counts too: the answer only makes the plan more careful.
+fn mentions(expression: &str, name: &str) -> bool {
+    let lower = expression.to_lowercase();
+    lower.match_indices(name).any(|(i, _)| {
+        let part = |c: char| c.is_alphanumeric() || c == '_';
+        !lower[..i].ends_with(part) && !lower[i + name.len()..].starts_with(part)
+    })
 }
 
 #[cfg(test)]
@@ -771,11 +1637,11 @@ mod tests {
         m.entities[1].columns[2].default_value = Some("0".into());
         let plan = diff(&m, &live, DiffOptions::default()).expect("valid");
         assert!(plan.steps.is_empty(), "{plan:?}");
-        assert_eq!(
-            canonical_type("character varying(50)", Dialect::Postgres),
-            canonical_type("varchar(50)", Dialect::Postgres)
-        );
-        assert_eq!(canonical_default("('abc'::character varying)"), "abc");
+        let default = |sql| canonical_default(sql, Dialect::Postgres);
+        assert_eq!(default("('abc'::character varying)"), "abc");
+        assert_eq!(default("'a'::\"Mood x\""), "a");
+        assert_eq!(default("now()"), default("CURRENT_TIMESTAMP"));
+        assert_ne!(default("'Abc'"), default("'abc'"), "HDS-159");
     }
 
     #[test]
@@ -789,11 +1655,6 @@ mod tests {
             .columns
             .push(Column::new("c9", "email", "varchar(200)"));
         m.entities.push(Entity {
-            id: "e3".into(),
-            name: "payments".into(),
-            schema: None,
-            role: EntityRole::Table,
-            description: String::new(),
             columns: vec![
                 Column {
                     primary_key: true,
@@ -802,19 +1663,15 @@ mod tests {
                 },
                 Column::new("p2", "order_id", "integer"),
             ],
-            position: Point::default(),
+            ..Entity::new("e3", "payments")
         });
         m.relationships.push(Relationship {
-            id: "r9".into(),
-            name: String::new(),
-            parent: "e2".into(),
-            child: "e3".into(),
-            cardinality: Cardinality::OneToMany,
             columns: vec![ColumnPair {
                 parent: "c3".into(),
                 child: "p2".into(),
             }],
             on_delete: RefAction::Cascade,
+            ..Relationship::new("r9", "e2", "e3")
         });
         let plan = diff(&m, &live, DiffOptions::default()).expect("valid");
         let s = sqls(&plan);
@@ -854,15 +1711,15 @@ mod tests {
                     assert!(plan.steps.is_empty(), "{plan:?}");
                     assert!(plan.manual[0].contains("rebuilding the table"), "{plan:?}");
                 }
-                // HDS-156: MODIFY would drop what the model does not hold.
                 Dialect::Mysql => {
-                    assert!(plan.steps.is_empty(), "{plan:?}");
-                    assert_eq!(plan.manual.len(), 1, "{plan:?}");
-                    let m = &plan.manual[0];
-                    assert!(m.starts_with("orders.total: type ("), "{m}");
-                    assert!(m.contains("may lose data"), "precision shrinks: {m}");
-                    assert!(m.contains("nullability, default differ"), "{m}");
-                    assert!(m.contains("AUTO_INCREMENT"), "{m}");
+                    assert_eq!(
+                        sqls(&plan),
+                        [
+                            "ALTER TABLE `orders` MODIFY COLUMN `total` DECIMAL(8,2) NOT NULL DEFAULT 0;"
+                        ]
+                    );
+                    assert!(plan.steps[0].destructive, "precision shrinks");
+                    assert!(plan.steps[0].summary.contains("type"), "{plan:?}");
                 }
                 _ => {
                     let s = sqls(&plan);
@@ -886,12 +1743,6 @@ mod tests {
         let mut m = live.clone();
         m.entities[1].columns[2].data_type = to.into();
         diff(&m, &live, DiffOptions::default())
-    }
-
-    /// Whether the plan warns that a type change can lose values: a step
-    /// marked so, or on MySQL the text of the manual change.
-    fn warns_of_loss(p: &MigrationPlan) -> bool {
-        p.has_destructive() || p.manual.iter().any(|m| m.contains("may lose data"))
     }
 
     /// Security scan C88: changes within one family that can lose values
@@ -919,7 +1770,7 @@ mod tests {
                     continue;
                 }
                 let plan = retype(d, from, to).expect("valid");
-                assert!(warns_of_loss(&plan), "{d:?} {from} -> {to}: {plan:?}");
+                assert!(plan.has_destructive(), "{d:?} {from} -> {to}: {plan:?}");
             }
             for (from, to) in [
                 ("integer", "bigint"),
@@ -935,14 +1786,14 @@ mod tests {
                     !plan.is_empty() || d == Dialect::Duckdb,
                     "{d:?} {from} -> {to}: {plan:?}"
                 );
-                assert!(!warns_of_loss(&plan), "{d:?} {from} -> {to}: {plan:?}");
+                assert!(!plan.has_destructive(), "{d:?} {from} -> {to}: {plan:?}");
             }
         }
         // Dropping the precision: unlimited on PostgreSQL, DECIMAL(10,0) on
         // MySQL and DECIMAL(18,3) on DuckDB.
         let p = |d, from| retype(d, from, "decimal").expect("valid");
         assert!(!p(Dialect::Postgres, "decimal(10,2)").has_destructive());
-        assert!(warns_of_loss(&p(Dialect::Mysql, "decimal(10,2)")));
+        assert!(p(Dialect::Mysql, "decimal(10,2)").has_destructive());
         assert!(!p(Dialect::Duckdb, "decimal(10,2)").has_destructive());
         assert!(p(Dialect::Duckdb, "decimal(20,2)").has_destructive());
         // A length dropped: unlimited, except MySQL's VARCHAR(255).
@@ -951,9 +1802,11 @@ mod tests {
                 .expect("valid")
                 .has_destructive()
         );
-        assert!(warns_of_loss(
-            &retype(Dialect::Mysql, "varchar(1000)", "varchar").expect("valid")
-        ));
+        assert!(
+            retype(Dialect::Mysql, "varchar(1000)", "varchar")
+                .expect("valid")
+                .has_destructive()
+        );
         assert!(
             !retype(Dialect::Postgres, "varchar(20)", "text")
                 .expect("valid")
@@ -1014,7 +1867,6 @@ mod tests {
             &live,
             DiffOptions {
                 drop_missing_tables: true,
-                ..DiffOptions::default()
             },
         )
         .expect("valid");
@@ -1085,56 +1937,6 @@ mod tests {
         );
     }
 
-    /// HDS-157: when the live list was cut at the import limit, a table that
-    /// was not found may exist, so none is created, dropped or referred to.
-    #[test]
-    fn a_cut_list_of_live_tables_creates_and_drops_nothing() {
-        let mut model = DataModel {
-            dialect: Dialect::Postgres,
-            ..shop()
-        };
-        model.entities[1]
-            .columns
-            .push(Column::new("c9", "note", "text"));
-        // `customers` was not read; the model does not know `extra`.
-        let mut live = DataModel {
-            dialect: Dialect::Postgres,
-            ..shop()
-        };
-        live.relationships.clear();
-        live.entities[0].name = "extra".into();
-        let plan = |not_read| {
-            diff(
-                &model,
-                &live,
-                DiffOptions {
-                    drop_missing_tables: true,
-                    live_tables_not_read: not_read,
-                },
-            )
-            .expect("valid")
-        };
-        let whole = plan(0);
-        for start in ["CREATE TABLE \"customers\"", "DROP TABLE \"extra\""] {
-            assert!(
-                whole.steps.iter().any(|s| s.sql.starts_with(start)),
-                "{start}: {whole:?}"
-            );
-        }
-        let cut = plan(3);
-        assert_eq!(
-            sqls(&cut),
-            vec!["ALTER TABLE \"orders\" ADD COLUMN \"note\" TEXT;"],
-            "tables that were read are still compared"
-        );
-        let says = |text: &str| cut.manual.iter().any(|m| m.contains(text));
-        assert!(says("3 live tables were not read"), "{cut:?}");
-        assert!(says("table customers was not found"), "{cut:?}");
-        assert!(says("its parent table was not read"), "{cut:?}");
-        assert!(says("table extra is not in the model"), "{cut:?}");
-        assert!(cut.script().contains("-- Not changed: 3 live tables"));
-    }
-
     #[test]
     fn invalid_models_are_refused() {
         let live = shop();
@@ -1152,6 +1954,7 @@ mod tests {
                 destructive: true,
             }],
             manual: vec!["x".into()],
+            untested: false,
         };
         assert_eq!(
             plan.script(),
@@ -1182,5 +1985,233 @@ mod tests {
             plan.manual[0].contains("Add column customers.email (DuckDB cannot alter customers"),
             "{plan:?}"
         );
+    }
+
+    /// `shop` as both sides on `d`, the model changed by `edit`.
+    fn edited(d: Dialect, edit: impl FnOnce(&mut DataModel, &mut DataModel)) -> MigrationPlan {
+        let mut live = DataModel {
+            dialect: d,
+            ..shop()
+        };
+        live.relationships[0].name = "fk".into();
+        for c in live.entities.iter_mut().flat_map(|e| &mut e.columns) {
+            c.data_type = types::render(&c.data_type, d);
+            c.native = Some(d);
+        }
+        let mut model = live.clone();
+        edit(&mut model, &mut live);
+        diff(&model, &live, DiffOptions::default()).expect("valid")
+    }
+
+    /// HDS-156: `MODIFY` drops what it does not repeat.
+    #[test]
+    fn mysql_restates_what_the_live_column_has() {
+        let plan = edited(Dialect::Mysql, |m, live| {
+            let c = &mut live.entities[1].columns[2];
+            c.description = "It's the total".into();
+            c.on_update = Some("CURRENT_TIMESTAMP".into());
+            live.entities[1].columns[0].identity = Some(crate::Identity::default());
+            m.entities[1].columns[0].data_type = "BIGINT".into();
+            m.entities[1].columns[2].data_type = "DECIMAL(12,2)".into();
+        });
+        assert_eq!(
+            sqls(&plan),
+            [
+                "ALTER TABLE `orders` MODIFY COLUMN `id` BIGINT NOT NULL AUTO_INCREMENT;",
+                "ALTER TABLE `orders` MODIFY COLUMN `total` DECIMAL(12,2) ON UPDATE CURRENT_TIMESTAMP COMMENT 'It''s the total';",
+            ]
+        );
+        assert!(!plan.has_destructive());
+        let says = |t: &str| plan.manual.iter().any(|m| m.contains(t));
+        assert!(says(
+            "orders.id is numbered automatically only in the database"
+        ));
+        assert!(says(
+            "orders.total has ON UPDATE CURRENT_TIMESTAMP only in the database"
+        ));
+    }
+
+    #[test]
+    fn a_foreign_key_makes_way_for_a_change_of_both_types() {
+        let plan = edited(Dialect::Mysql, |m, _| {
+            m.entities[0].columns[0].data_type = "BIGINT".into();
+            m.entities[1].columns[1].data_type = "bigint".into();
+        });
+        let s = sqls(&plan);
+        assert_eq!(s.len(), 4, "{s:?}");
+        assert_eq!(s[0], "ALTER TABLE `orders` DROP FOREIGN KEY `fk`;");
+        assert!(s[3].starts_with("ALTER TABLE `orders` ADD CONSTRAINT `fk` FOREIGN KEY"));
+        assert!(plan.manual.is_empty(), "{plan:?}");
+        // Only one side: MySQL would refuse the key.
+        let plan = edited(Dialect::Mysql, |m, _| {
+            m.entities[0].columns[0].data_type = "BIGINT".into();
+        });
+        assert!(plan.steps.is_empty(), "{plan:?}");
+        assert!(plan.manual[0].contains("same type on both sides"));
+        // PostgreSQL widens under the key, but not to another kind of type.
+        let plan = edited(Dialect::Postgres, |m, _| {
+            m.entities[0].columns[0].data_type = "bigint".into();
+        });
+        assert_eq!(plan.steps.len(), 1, "{plan:?}");
+        let plan = edited(Dialect::Postgres, |m, live| {
+            for m in [m, live] {
+                m.entities[1].columns[1].default_value = Some("1".into());
+            }
+        });
+        assert!(plan.is_empty(), "{plan:?}");
+        let plan = edited(Dialect::Postgres, |m, live| {
+            live.entities[1].columns[1].default_value = Some("1".into());
+            m.entities[1].columns[1].default_value = Some("'1'".into());
+            m.entities[0].columns[0].data_type = "text".into();
+            m.entities[1].columns[1].data_type = "text".into();
+        });
+        let s = sqls(&plan);
+        assert_eq!(s.len(), 4, "{s:?}");
+        assert_eq!(
+            s[2],
+            "ALTER TABLE \"orders\" ALTER COLUMN \"customer_id\" DROP DEFAULT, ALTER COLUMN \"customer_id\" TYPE text USING \"customer_id\"::text, ALTER COLUMN \"customer_id\" SET DEFAULT '1';"
+        );
+    }
+
+    #[test]
+    fn changed_actions_replace_the_foreign_key() {
+        let plan = edited(Dialect::Postgres, |m, _| {
+            m.relationships[0].on_delete = RefAction::Cascade;
+        });
+        let s = sqls(&plan);
+        assert_eq!(s[0], "ALTER TABLE \"orders\" DROP CONSTRAINT \"fk\";");
+        assert!(s[1].ends_with("ON DELETE CASCADE;"), "{s:?}");
+        let plan = edited(Dialect::Sqlite, |m, _| {
+            m.relationships[0].on_delete = RefAction::Cascade;
+        });
+        assert!(plan.steps.is_empty() && plan.manual.len() == 1, "{plan:?}");
+        // What an older model did not read is no wish to change it.
+        let plan = edited(Dialect::Mysql, |_, live| {
+            live.relationships[0].on_update = RefAction::Cascade;
+            live.relationships[0].on_delete = RefAction::Cascade;
+        });
+        assert!(plan.steps.is_empty(), "{plan:?}");
+        assert_eq!(plan.manual.len(), 2, "{plan:?}");
+        // The same there.
+        let plan = edited(Dialect::Mysql, |_, live| {
+            live.relationships[0].on_delete = RefAction::Restrict;
+        });
+        assert!(plan.is_empty(), "{plan:?}");
+    }
+
+    /// Models from before version 2 hold what the database said, under the
+    /// names of portable types.
+    #[test]
+    fn older_imports_need_no_changes() {
+        for (d, native) in [
+            (Dialect::Postgres, "json"),
+            (Dialect::Mysql, "timestamp"),
+            (Dialect::Postgres, "double precision"),
+            (Dialect::Mysql, "int(11)"),
+        ] {
+            let plan = edited(d, |m, live| {
+                live.entities[1].columns[2].data_type = native.into();
+                live.entities[0].columns[0].identity = Some(crate::Identity::default());
+                live.entities[1].indexes.push(ModelIndex {
+                    name: "ix".into(),
+                    columns: vec!["c5".into()],
+                    unique: false,
+                });
+                m.entities[1].columns[2].data_type = native.into();
+                for c in m.entities.iter_mut().flat_map(|e| &mut e.columns) {
+                    c.native = None;
+                }
+            });
+            assert!(plan.is_empty(), "{d:?} {native}: {plan:?}");
+        }
+    }
+
+    #[test]
+    fn keys_indexes_and_checks_are_compared() {
+        let plan = edited(Dialect::Postgres, |m, live| {
+            m.entities[1].uniques.push(UniqueKey {
+                name: String::new(),
+                columns: vec!["c5".into(), "c4".into()],
+            });
+            m.entities[1].checks.push(ModelCheck {
+                name: String::new(),
+                expression: "total > 0".into(),
+            });
+            live.entities[1].checks.push(ModelCheck {
+                name: "ck".into(),
+                expression: "(total)  > 0".into(),
+            });
+            live.entities[1].indexes.push(ModelIndex {
+                name: "ix".into(),
+                columns: vec!["c5".into()],
+                unique: false,
+            });
+        });
+        assert!(plan.steps.is_empty());
+        assert_eq!(
+            plan.manual,
+            [
+                "the unique key (customer_id, total) of orders is not in the database; add it by hand",
+                "the index (total) of orders is not in the model and is left as it is",
+            ]
+        );
+    }
+
+    #[test]
+    fn duckdb_leaves_indexed_tables_and_key_columns() {
+        let index = ModelIndex {
+            name: "ix".into(),
+            columns: vec!["c5".into()],
+            unique: false,
+        };
+        let plan = edited(Dialect::Duckdb, |m, live| {
+            for m in [&mut *m, &mut *live] {
+                m.entities[1].indexes.push(index.clone());
+            }
+            m.entities[1].columns[2].data_type = "DECIMAL(12,2)".into();
+            m.entities[1].columns[2].default_value = Some("1".into());
+            m.entities[1]
+                .columns
+                .push(Column::new("c9", "note", "text"));
+        });
+        assert_eq!(
+            sqls(&plan),
+            ["ALTER TABLE \"orders\" ADD COLUMN \"note\" VARCHAR;"]
+        );
+        assert!(plan.manual[0].contains("while it has an index"), "{plan:?}");
+    }
+
+    /// Extra tables that refer to each other in a circle have no order.
+    #[test]
+    fn dropped_circles_lose_their_foreign_keys_first() {
+        let live = {
+            let mut m = DataModel {
+                dialect: Dialect::Postgres,
+                ..shop()
+            };
+            let mut back = m.relationships[0].clone();
+            back.id = "r2".into();
+            back.name = "back".into();
+            std::mem::swap(&mut back.parent, &mut back.child);
+            back.columns = vec![ColumnPair {
+                parent: "c3".into(),
+                child: "c1".into(),
+            }];
+            m.relationships[0].name = "fk".into();
+            m.relationships.push(back);
+            m
+        };
+        let mut model = DataModel::new("m", "m", Dialect::Postgres);
+        model.entities.push(Entity {
+            columns: vec![Column::new("x", "x", "integer")],
+            ..Entity::new("n", "new")
+        });
+        let opts = DiffOptions {
+            drop_missing_tables: true,
+        };
+        let plan = diff(&model, &live, opts).expect("valid");
+        let s = sqls(&plan);
+        assert!(s[0].contains("DROP CONSTRAINT"), "{s:?}");
+        assert_eq!(s.iter().filter(|s| s.starts_with("DROP TABLE")).count(), 2);
     }
 }
