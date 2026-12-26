@@ -21,7 +21,7 @@ use crate::copy::{Meter, Tree};
 use crate::error::{RelocateError, Result, at};
 use crate::files::{below, exists, write_json};
 use crate::map::PathMap;
-use crate::scan::{Kind, project_folders};
+use crate::scan::{Entry, Kind, PROJECTS, Source, project_folders};
 use crate::state::{PausedSchedule, StillPointing};
 
 const APP_DB: &str = "app.sqlite";
@@ -69,16 +69,48 @@ pub(crate) struct Update<'a> {
 }
 
 /// Refuse data that cannot be corrected safely, before anything is copied.
-pub(crate) fn check_source(data: &[crate::scan::Entry]) -> Result<()> {
-    for name in [APP_DB, RUNTIME_DB, "approval.key"].iter().chain(&KEYED) {
-        let is_link = data
+pub(crate) fn check_source(source: &Source) -> Result<()> {
+    let refused = |what: &Path| {
+        RelocateError::Refused(format!(
+            "{} in the old folder is a link; put the file itself there to move the data",
+            what.display()
+        ))
+    };
+    let is_link = |entries: &[Entry], rel: &Path| {
+        entries
             .iter()
-            .any(|e| e.rel == Path::new(name) && matches!(e.kind, Kind::Link(_)));
-        // The copy would be a link to the original, and be changed.
-        if is_link {
-            return Err(RelocateError::Refused(format!(
-                "{name} in the old folder is a link; put the file itself there to move the data"
-            )));
+            .any(|e| e.rel == rel && matches!(e.kind, Kind::Link(_)))
+    };
+    // The copy would be a link to the original, and be changed. The same
+    // holds for the files SQLite keeps beside a database.
+    let beside = |entries: &[Entry], db: &Path| {
+        ["-wal", "-shm", "-journal"].into_iter().find_map(|end| {
+            let mut file = db.as_os_str().to_owned();
+            file.push(end);
+            let file = PathBuf::from(file);
+            is_link(entries, &file).then_some(file)
+        })
+    };
+    for name in [APP_DB, RUNTIME_DB, "approval.key"].iter().chain(&KEYED) {
+        if is_link(&source.data, Path::new(name)) {
+            return Err(refused(Path::new(name)));
+        }
+    }
+    for db in [APP_DB, RUNTIME_DB] {
+        if let Some(file) = beside(&source.data, Path::new(db)) {
+            return Err(refused(&file));
+        }
+    }
+    let data = (PathBuf::new(), &source.data);
+    let items = source
+        .items
+        .iter()
+        .map(|(name, entries)| (Path::new(PROJECTS).join(name), entries));
+    for (root, entries) in std::iter::once(data).chain(items) {
+        for project in project_folders(entries) {
+            if let Some(file) = beside(entries, &project.join(PROJECT_DB)) {
+                return Err(refused(&root.join(file)));
+            }
         }
     }
     Ok(())
@@ -398,6 +430,14 @@ impl<'a> Update<'a> {
                     id,
                     name: name.clone(),
                 });
+            } else {
+                // Runs that wait start even when the schedule is off.
+                tx.execute(
+                    "UPDATE execution_requests SET state = 'cancelled'
+                     WHERE trigger_id = ?1 AND state = 'queued'",
+                    [&id],
+                )
+                .map_err(fail)?;
             }
             self.report
                 .points(format!("schedule {name}, its pipeline"), place);
@@ -609,6 +649,12 @@ impl<'a> Update<'a> {
                         "Warehouse {name} was copied but could not be looked into, so it is not \
                          known whether its external tables name the old folder"
                     ));
+                    // Until that is known the old folder must stay.
+                    let file = data.new.join("warehouses").join(name);
+                    self.report.points(
+                        format!("warehouse {name}, which could not be looked into"),
+                        file.display().to_string(),
+                    );
                 }
             }
         }

@@ -227,7 +227,7 @@ fn over_the_socket_and_systemd() {
     let now = std::fs::read_to_string(&unit).expect("unit");
     assert!(now.contains("/opt/new/hds-runtime"));
     assert!(now.contains(&to.data_dir.display().to_string()), "{now}");
-    assert!(!now.contains("handudatastudio"), "{now}");
+    assert!(!now.contains(&super::old_name()), "{now}");
     assert!(log().contains("restart hds-runtime.service"), "{}", log());
 
     // The entry cannot be written: the runtime on the old folder goes off.

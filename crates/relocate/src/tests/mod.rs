@@ -18,7 +18,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use hds_core::AppPaths;
-use hds_core::paths::{LegacyInstall, LegacyKind, Resolved, choose};
+use hds_core::paths::{LEGACY_DATA_FOLDER_NAME, LegacyInstall, LegacyKind, Resolved, choose};
 use hds_service::UnitState;
 use parking::Mutex;
 use sha2::{Digest, Sha256};
@@ -81,7 +81,7 @@ impl World {
     }
 
     fn old(&self) -> PathBuf {
-        self.home.join(".local/share/handudatastudio")
+        self.home.join(".local/share").join(old_name())
     }
 
     fn paths(&self) -> (AppPaths, AppPaths) {
@@ -200,17 +200,22 @@ fn limits() -> Limits {
     }
 }
 
+/// The old name of the folders, as Linux has it.
+fn old_name() -> String {
+    LEGACY_DATA_FOLDER_NAME.to_lowercase().replace(' ', "")
+}
+
 /// The folders of 0.1 and of now, as on Linux.
 fn paths(home: &Path) -> (AppPaths, AppPaths) {
     let data = home.join(".local/share");
     let state = home.join(".local/state/handuforge");
     let config_dir = home.join(".config/handuforge");
-    let old = data.join("handudatastudio");
+    let old = data.join(old_name());
     let old = AppPaths {
         config_dir: config_dir.clone(),
         state_dir: old.clone(),
         log_dir: old.join("logs"),
-        cache_dir: home.join(".cache/handudatastudio"),
+        cache_dir: home.join(".cache").join(old_name()),
         projects_dir: old.join("projects"),
         data_dir: old,
     };

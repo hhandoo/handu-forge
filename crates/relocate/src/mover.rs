@@ -280,6 +280,9 @@ fn already_copied(places: &Places) -> Result<(u64, u64)> {
 fn keeps_projects(places: &Places, fits: bool) -> Option<String> {
     if places.projects.starts_with(&places.old) {
         Some("the folder for new projects is inside the old folder".into())
+    } else if places.projects.starts_with(&places.data) {
+        // That one is put in place as a whole.
+        Some("the folder for new projects is inside the app's own data folder".into())
     } else if !fits {
         Some(format!(
             "there is not enough space at {}",
@@ -517,7 +520,7 @@ impl Mover<'_> {
         probe::nobody_hosts_runs(&places.old, false)?;
         self.quiet(&places.old)?;
         let mut source = scan::source(&places.old, self.meter.cancel)?;
-        check_source(&source.data)?;
+        check_source(&source)?;
         self.nobody(&places, &source)?;
 
         let space = space(&places, &source, already_copied(&places)?, self.limits)?;
@@ -615,6 +618,7 @@ impl Mover<'_> {
     /// What is no longer as in `source`, which then is as it is now.
     fn changed(&self, places: &Places, source: &mut Source) -> Result<Option<PathBuf>> {
         let now = scan::source(&places.old, self.meter.cancel)?;
+        check_source(&now)?;
         self.nobody(places, &now)?;
         let what = source.difference(&now);
         *source = now;
@@ -1001,6 +1005,7 @@ impl Mover<'_> {
                 rename(&tree.stage, &tree.real_new)?;
                 fail::point("placed")?;
             }
+            staging.close()?;
             fail::point("before-switch")?;
             rename(&staging.dir, &places.data)
         })();

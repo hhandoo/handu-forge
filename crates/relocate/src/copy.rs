@@ -72,7 +72,8 @@ pub(crate) struct Staging {
     files: HashMap<(String, String), (String, String)>,
     pub(crate) placed: BTreeMap<String, Placed>,
     pub(crate) set_aside: Vec<PathBuf>,
-    journal: File,
+    /// Opened when something is written.
+    journal: Option<File>,
     unsynced: (u32, u64),
 }
 
@@ -156,17 +157,13 @@ impl Staging {
         drop(write().map_err(at(&new))?);
         fs::rename(&new, &path).map_err(at(&path))?;
         sync_dir(&dir)?;
-        let journal = OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .map_err(at(&path))?;
         Ok(Self {
             id,
             dir,
             files,
             placed,
             set_aside,
-            journal,
+            journal: None,
             unsynced: (0, 0),
         })
     }
@@ -175,12 +172,32 @@ impl Staging {
         let path = self.dir.join(JOURNAL);
         let mut text = serde_json::to_vec(line).map_err(|e| RelocateError::about(&path, e))?;
         text.push(b'\n');
-        self.journal.write_all(&text).map_err(at(&path))
+        let journal = match &mut self.journal {
+            Some(file) => file,
+            none => none.insert(
+                OpenOptions::new()
+                    .append(true)
+                    .open(&path)
+                    .map_err(at(&path))?,
+            ),
+        };
+        journal.write_all(&text).map_err(at(&path))
     }
 
     pub(crate) fn sync(&mut self) -> Result<()> {
         self.unsynced = (0, 0);
-        self.journal.sync_all().map_err(at(&self.dir.join(JOURNAL)))
+        match &self.journal {
+            Some(file) => file.sync_all().map_err(at(&self.dir.join(JOURNAL))),
+            None => Ok(()),
+        }
+    }
+
+    /// Close the journal until something is written again. Windows renames
+    /// no folder while a file in it is open.
+    pub(crate) fn close(&mut self) -> Result<()> {
+        self.sync()?;
+        self.journal = None;
+        Ok(())
     }
 
     fn copied(&mut self, tree: &str, entry: &Entry, sha256: String) -> Result<()> {

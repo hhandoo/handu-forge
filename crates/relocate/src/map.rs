@@ -332,43 +332,43 @@ mod tests {
         let m = PathMap::new(
             Style::Windows,
             [(
-                r"C:\Users\Zoë\AppData\Roaming\Handu Corporation\handuFORGE\data",
+                r"C:\Users\Zoë\AppData\Roaming\Some Company\handuFORGE\data",
                 Some(r"\\?\C:\Users\Zoë\AppData\Local\handuFORGE\data"),
             )],
         );
         for (from, to) in [
             (
-                r"c:\users\zoË\appdata\roaming\HANDU corporation\handuforge\Data\w\X.db",
+                r"c:\users\zoË\appdata\roaming\SOME company\handuforge\Data\w\X.db",
                 r"C:\Users\Zoë\AppData\Local\handuFORGE\data\w\X.db",
             ),
             (
-                "C:/Users/Zoë/AppData/Roaming/Handu Corporation/handuFORGE/data/a/b",
+                "C:/Users/Zoë/AppData/Roaming/Some Company/handuFORGE/data/a/b",
                 r"C:\Users\Zoë\AppData\Local\handuFORGE\data/a/b",
             ),
             (
-                r"\\?\C:\Users\Zoë\AppData\Roaming\Handu Corporation\handuFORGE\data\n.ipynb",
+                r"\\?\C:\Users\Zoë\AppData\Roaming\Some Company\handuFORGE\data\n.ipynb",
                 r"\\?\C:\Users\Zoë\AppData\Local\handuFORGE\data\n.ipynb",
             ),
         ] {
             assert_eq!(m.map(from).as_deref(), Some(to), "{from}");
         }
         for stays in [
-            r"D:\Users\Zoë\AppData\Roaming\Handu Corporation\handuFORGE\data\x",
-            r"C:\Users\Zoë\AppData\Roaming\Handu Corporation\handuFORGE\data2",
+            r"D:\Users\Zoë\AppData\Roaming\Some Company\handuFORGE\data\x",
+            r"C:\Users\Zoë\AppData\Roaming\Some Company\handuFORGE\data2",
             r"\\server\C$\Users",
             "/Users/x",
             r"C:relative",
         ] {
             assert_eq!(m.map(stays), None, "{stays}");
         }
-        let url = "file:///C:/Users/Zo%C3%AB/AppData/Roaming/Handu%20Corporation/handuFORGE/data/r";
+        let url = "file:///C:/Users/Zo%C3%AB/AppData/Roaming/Some%20Company/handuFORGE/data/r";
         assert_eq!(
             m.map_url(url).as_deref(),
             Some("file:///C:/Users/Zo%C3%AB/AppData/Local/handuFORGE/data/r")
         );
         // As JSON and Python write it.
         assert!(m.mentions(
-            r#"open("C:\\Users\\Zoë\\AppData\\Roaming\\Handu Corporation\\handuFORGE\\data\\x")"#
+            r#"open("C:\\Users\\Zoë\\AppData\\Roaming\\Some Company\\handuFORGE\\data\\x")"#
         ));
         assert!(!m.mentions(r"C:\Users\Zoë\AppData\Local\handuFORGE\data"));
     }

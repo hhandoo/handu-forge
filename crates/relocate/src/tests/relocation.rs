@@ -17,7 +17,7 @@ use hds_warehouse::WarehouseStore;
 use serde_json::{Value, json};
 
 use super::fixture::{NOTEBOOK, clock, file, jobs};
-use super::{Host, World, limits, same, snapshot};
+use super::{Host, World, limits, old_name, same, snapshot};
 use crate::fail;
 use crate::state::{EnvironmentState, ProjectState, UnitResult};
 use crate::{Blocked, Phase, RelocateError};
@@ -140,7 +140,7 @@ fn a_whole_install_moves() {
         json!(format!("{sales}/data/a.csv"))
     );
     let sql = tabs["explorer"]["tabs"][1]["sql"].as_str().expect("sql");
-    assert!(sql.contains("handudatastudio"), "SQL is the user's: {sql}");
+    assert!(sql.contains(&old_name()), "SQL is the user's: {sql}");
     let audit = app.audit_verify().expect("audit");
     assert_eq!(audit.first_broken_id, None);
     let entries = app
@@ -559,7 +559,7 @@ fn folders_that_are_links() {
     assert!(
         recent
             .iter()
-            .all(|r| !r.path.contains("handudatastudio") && !r.path.contains("the data"))
+            .all(|r| !r.path.contains(&old_name()) && !r.path.contains("the data"))
     );
     let sales = to.projects_dir.join("Sales.hdw");
     let p = Project::open(&sales).expect("project");
@@ -619,6 +619,144 @@ fn a_database_that_is_a_link_is_refused() {
     assert!(matches!(w.run(), Err(RelocateError::Refused(_))));
     same(&before, &snapshot(&w.home.join("r.sqlite")));
     assert!(w.staging().is_empty());
+}
+
+/// SQLite follows the files beside a database too, and would write into the
+/// user's own file through them.
+#[test]
+fn a_log_that_is_a_link_is_refused() {
+    for (db, end) in [
+        ("app.sqlite", "-wal"),
+        ("runtime.sqlite", "-journal"),
+        ("projects/Sales.hdw/metadata.sqlite", "-wal"),
+        ("projects/Sales.hdw/metadata.sqlite", "-shm"),
+    ] {
+        let w = World::new();
+        let log = w.old().join(format!("{db}{end}"));
+        let mine = w.home.join("mine");
+        std::fs::write(&mine, "the user's own file").expect("mine");
+        if log.exists() {
+            std::fs::remove_file(&log).expect("away");
+        }
+        symlink(&mine, &log).expect("link");
+        let result = w.run();
+        assert_eq!(
+            std::fs::read_to_string(&mine).expect("mine"),
+            "the user's own file",
+            "{db}{end}"
+        );
+        assert!(
+            matches!(&result, Err(RelocateError::Refused(why)) if why.contains(end)),
+            "{db}{end}: {result:?}"
+        );
+        assert!(w.staging().is_empty(), "{db}{end}");
+    }
+}
+
+/// What a warehouse needs is not known when it cannot be looked into: the
+/// old folder must not be called unneeded then.
+#[test]
+fn a_warehouse_that_cannot_be_looked_into() {
+    let w = World::new();
+    std::fs::write(
+        w.old().join("warehouses/w/warehouse.duckdb"),
+        "no database at all",
+    )
+    .expect("damage");
+    let receipt = w.run().expect("move");
+    assert!(
+        receipt
+            .still_pointing
+            .iter()
+            .any(|s| s.what.starts_with("warehouse w, ")),
+        "{:?}",
+        receipt.still_pointing
+    );
+}
+
+/// A run that waits in the queue starts even when its schedule is off, and
+/// would work on the old folder.
+#[test]
+fn a_waiting_run_of_a_schedule_that_is_off() {
+    let w = World::new();
+    let db = rusqlite::Connection::open(w.old().join("runtime.sqlite")).expect("open");
+    for (n, id) in [(9001, "pinned-off"), (9002, "off")] {
+        db.execute(
+            "INSERT INTO occurrences (id, trigger_id, occurrence_key, scheduled_for, detected_at, decision, reason)
+             VALUES (?1, ?2, 'by hand', '2026-03-02', '2026-03-02', 'run', 'by hand')",
+            rusqlite::params![n, id],
+        )
+        .expect("occurrence");
+        db.execute(
+            "INSERT INTO execution_requests (occurrence_id, trigger_id, created_at) VALUES (?1, ?2, '2026-03-02')",
+            rusqlite::params![n, id],
+        )
+        .expect("request");
+    }
+    drop(db);
+    let receipt = w.run().expect("move");
+    assert_eq!(receipt.paused_schedules.len(), 1);
+    let db = rusqlite::Connection::open(w.to().runtime_database()).expect("open");
+    let state = |id: &str| -> String {
+        db.query_row(
+            "SELECT state FROM execution_requests WHERE trigger_id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .expect("request")
+    };
+    assert_eq!(state("pinned-off"), "cancelled");
+    assert_eq!(state("off"), "queued", "it does not name the old folder");
+}
+
+/// The folder for new projects was chosen inside the new data folder, which
+/// is put in place as a whole.
+#[test]
+fn a_projects_folder_inside_the_new_one() {
+    let w = World::new();
+    let r = w.resolved();
+    let mut to = r.target;
+    to.projects_dir = to.data_dir.join("mine");
+    std::fs::create_dir_all(&to.projects_dir).expect("chosen");
+    let host = Host::none();
+    let none = AtomicBool::new(false);
+    let plan = crate::mover::plan(r.pending.expect("data"), to, &host, &none, &limits());
+    let receipt =
+        crate::mover::run(plan.expect("plan"), &host, &none, &mut |_| {}, &limits()).expect("move");
+    assert!(
+        receipt
+            .projects
+            .iter()
+            .all(|p| p.state == ProjectState::Kept)
+    );
+    assert!(receipt.old_folder_needed());
+}
+
+/// Windows renames no folder while a file in it is open, not even one that
+/// this process has open.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_file_is_open_when_folders_are_renamed() {
+    let w = World::new();
+    let home = w.home.clone();
+    let seen = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let count = Arc::clone(&seen);
+    let _hook = fail::on(move |place| {
+        if place == "before-switch" {
+            count.fetch_add(1, Ordering::Relaxed);
+            let open: Vec<_> = std::fs::read_dir("/proc/self/fd")
+                .expect("files")
+                .flatten()
+                .filter_map(|e| std::fs::read_link(e.path()).ok())
+                .filter(|p| p.starts_with(&home))
+                .filter(|p| p.display().to_string().contains(crate::copy::STAGING))
+                .collect();
+            assert!(open.is_empty(), "{open:?}");
+        }
+        Ok(())
+    });
+    w.run().expect("move");
+    assert_eq!(seen.load(Ordering::Relaxed), 1);
 }
 
 /// The first alphas had no approval key; later data without its key would
