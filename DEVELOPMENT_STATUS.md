@@ -1,6 +1,6 @@
 # Development status
 
-_Last updated: 2026-12-26 · version 0.2.1 (released), rounds A and B of the next version on `dev`_
+_Last updated: 2026-12-27 · version 0.3.0 (rounds A and B), ready on `dev`; the last published release is 0.2.1_
 
 Legend: ✅ built and tested · 🟡 partial · ⏳ planned · ❌ not started
 
@@ -8,15 +8,15 @@ Legend: ✅ built and tested · 🟡 partial · ⏳ planned · ❌ not started
 
 A new Claude session knows only what is in this repository. MASTER_PROMPT.md is the full handover; start the session with the message in its section 1.
 
-Where things stand (2026-12-26):
+Where things stand (2026-12-27):
 - 0.2.0, the first stable release (Linux only), was published on 2026-12-24 from pull request #25; the published files were checked (TEST_REPORT.md, "Release 0.2.0").
 - 0.2.1 (Linux, Windows x64 and macOS Apple Silicon, ADR-0060) was published on 2026-12-25 from pull request #26, after its third CI run passed all four jobs; the published files were checked (TEST_REPORT.md, "Release 0.2.1"). Nobody has yet used the Windows or macOS app by hand.
-- After 0.2.1, `dev` holds round A (one title bar, the new design, edits that are kept) and round B (own folders and the move of old data, the Python page, the code editor, the Data Modeler rework). Neither is pushed or released.
+- 0.3.0 is round A (one title bar, the new design, edits that are kept) and round B (own folders and the move of old data, the Python page, the code editor, the Data Modeler rework). Its version number is set on `dev`. When this was written it was not pushed; the pull request, its CI run and the merge make the release.
 - WSL builds the Linux version. `scripts/dev/windows-tests.sh` also runs the Rust tests on the PC's Windows. A Windows build needs native Windows, and a macOS build needs a Mac or GitHub's macOS runners.
 
-## Unreleased: round B (2026-12-26, ADR-0062, 0067, 0070, 0072)
+## 0.3.0: round B (2026-12-26, ADR-0062, 0067, 0070, 0072)
 
-Built and tested on Linux; compiled, but not run, for Windows and macOS. The runs are in TEST_REPORT.md, "Round B". Nothing is pushed.
+Built and tested on Linux; compiled, but not run, for Windows and macOS. The runs are in TEST_REPORT.md, "Round B" and "Release checks of 0.3.0".
 
 | Item | Status |
 | --- | --- |
@@ -28,13 +28,13 @@ Built and tested on Linux; compiled, but not run, for Windows and macOS. The run
 | Data Preparation: exact decimals, no value changed without a word | ✅ |
 | Connection files of format 3 are written only for connections that format 2 cannot describe | ✅ |
 
-**Open before a release:** HDS-243, one failing test of the code's own rules, stops CI.
+**Release review (2026-12-27):** open recipes, pipelines and models are safe when Git changes their files, backups hold the latest edits, planning an installation follows no address in a wheel, and upgrades name or end an older background runtime (HDS-243, HDS-245 to HDS-250). Open: HDS-251 and HDS-252.
 
-Later (round C): more databases, code help and icons.
+⏳ Planned for later (round C), not in 0.3.0: more databases, code help and icons.
 
-## Unreleased: round A (2026-12-25 and 26, ADR-0061, 0063 to 0065)
+## 0.3.0: round A (2026-12-25 and 26, ADR-0061, 0063 to 0065)
 
-Built and tested on Linux; not run on Windows or macOS. The runs are in TEST_REPORT.md, "Round A". Nothing is pushed.
+Built and tested on Linux; not run on Windows or macOS. The runs are in TEST_REPORT.md, "Round A".
 
 | Item | Status |
 | --- | --- |

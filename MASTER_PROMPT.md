@@ -1,6 +1,6 @@
 # Master prompt: handover to a new Claude session
 
-_Updated 2026-12-26. **After 0.2.1, `dev` holds rounds A and B of the next version, which are not pushed or released: read "Unreleased: round B" and "Unreleased: round A" in [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) for what they are and what comes next.** This file is for a new Claude Code session, also on a new machine. It records what was done, what is left, how the owner wants work done, and how to test locally. Everything that was pushed is in the repository on GitHub. Commits on `dev` that were not pushed are only on the computer where they were made: compare `git log origin/dev..dev` there before you change machines. Check the live state before acting on anything that may have moved._
+_Updated 2026-12-27. **Version 0.3.0 (rounds A and B) is ready on `dev`: read "0.3.0: round B" and "0.3.0: round A" in [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) for what is in it. When this was written it was not pushed; look whether its pull request and release exist.** This file is for a new Claude Code session, also on a new machine. It records what was done, what is left, how the owner wants work done, and how to test locally. Everything that was pushed is in the repository on GitHub. Commits on `dev` that were not pushed are only on the computer where they were made: compare `git log origin/dev..dev` there before you change machines. Check the live state before acting on anything that may have moved._
 
 ---
 
@@ -14,7 +14,7 @@ git clone -b dev https://github.com/hhandoo/handu-forge.git
 
 Then start Claude Code in that folder and paste:
 
-> You are continuing development of handuFORGE in this repository, on a new machine. Read, in order: CLAUDE.md, MASTER_PROMPT.md (all of it), and the "Starting a new session", "Unreleased: round B", "Unreleased: round A" and "Next steps" sections at the top of DEVELOPMENT_STATUS.md. Then check the live state: `git log --oneline -15`, the latest release (0.2.1 when this was written), and whether a dev → main pull request is open. Check which tools from MASTER_PROMPT.md section 8 are missing here and ask me before installing any. Report what you find in a few lines, then continue with the first unfinished item in section 5 of MASTER_PROMPT.md. Work and test locally first. Do not push, open or merge pull requests, or publish anything without asking me. Follow CLAUDE.md's rules exactly: never fabricate, never claim a test passed that you did not see pass.
+> You are continuing development of handuFORGE in this repository, on a new machine. Read, in order: CLAUDE.md, MASTER_PROMPT.md (all of it), and the "Starting a new session", "0.3.0: round B", "0.3.0: round A" and "Next steps" sections at the top of DEVELOPMENT_STATUS.md. Then check the live state: `git log --oneline -15`, the latest release (0.2.1 when this was written, with 0.3.0 ready), and whether a dev → main pull request is open. Check which tools from MASTER_PROMPT.md section 8 are missing here and ask me before installing any. Report what you find in a few lines, then continue with the first unfinished item in section 5 of MASTER_PROMPT.md. Work and test locally first. Do not push, open or merge pull requests, or publish anything without asking me. Follow CLAUDE.md's rules exactly: never fabricate, never claim a test passed that you did not see pass.
 
 ---
 
@@ -46,19 +46,23 @@ Then start Claude Code in that folder and paste:
 
 **0.2.1 is published** (https://github.com/hhandoo/handu-forge/releases/tag/v0.2.1) and its files were checked (TEST_REPORT.md, "Release 0.2.1"). It took three CI runs. Nobody has yet used the Windows or macOS app by hand.
 
-**The next version** is in work on `dev` and has no number yet. Round A (one title bar on Linux, the new design, edits that are kept, the driver registry, the sealed Python) was built and tested on Linux on 2026-12-25 and 26; round B (own folders and the move of old data, the Python page, the code editor, the Data Modeler rework) on 2026-12-26. Nothing of them is pushed, and no GitHub workflow has run on them.
+**0.3.0** is ready on `dev`. Round A (one title bar on Linux, the new design, edits that are kept, the driver registry, the sealed Python) was built and tested on Linux on 2026-12-25 and 26; round B (own folders and the move of old data, the Python page, the code editor, the Data Modeler rework) on 2026-12-26; the release review and its fixes on 2026-12-27. No GitHub workflow had run on them when this was written.
 
 ## 4. Done recently, in short
 
-**2026-12-26: round B of the next version** (CHANGELOG "Unreleased", ADR-0062, 0067, 0070 and 0072, HDS-204 to 244)
+**2026-12-27: release review of 0.3.0** (HDS-243, HDS-245 to 252; TEST_REPORT.md, "Release checks of 0.3.0")
 
-- What was built, and what was not tried: DEVELOPMENT_STATUS.md, "Unreleased: round B". The runs: TEST_REPORT.md, "Round B of the next version".
+- Rule that new code must keep: whatever writes files of the open project from the app goes through `AppController.changeFiles`, and a page that edits a project file registers an `OpenDocument`.
+
+**2026-12-26: round B of 0.3.0** (CHANGELOG 0.3.0, ADR-0062, 0067, 0070 and 0072, HDS-204 to 244)
+
+- What was built, and what was not tried: DEVELOPMENT_STATUS.md, "0.3.0: round B". The runs: TEST_REPORT.md, "Round B of the next version".
 - Rules that new code must keep: ask `AppPaths` for every folder; never offer to delete an old data folder while `old_folder_needed()` is true, and show the notes of the receipt; take the lock of an environment before changing it; a type in a model belongs to a dialect or is portable.
 - The owner's real data has not been moved. A private copy was, as a test; the app will offer the move at the first start of the new version.
 
-**2026-12-25 and 26: round A of the next version** (CHANGELOG "Unreleased", ADR-0061 and 0063 to 0065, HDS-148 to 203)
+**2026-12-25 and 26: round A of 0.3.0** (CHANGELOG 0.3.0, ADR-0061 and 0063 to 0065, HDS-148 to 203)
 
-- What was built, and what was not tried: DEVELOPMENT_STATUS.md, "Unreleased: round A". The runs: TEST_REPORT.md, "Round A of the next version".
+- What was built, and what was not tried: DEVELOPMENT_STATUS.md, "0.3.0: round A". The runs: TEST_REPORT.md, "Round A of the next version".
 - Rules that new code must keep: `docs/DESIGN.md` for everything that is drawn, with a test that finds literal colors, sizes and fonts; `DocumentSaver` for every document that saves itself; and nothing that was asked for in one project may happen in the next (`_checkProject` in the modeler, recipe and pipeline controllers).
 - New tools: `scripts/dev/window-harness.sh` for the Linux window, and `scripts/dev/verify-local.sh` now also checks former names and icons.
 
@@ -96,8 +100,8 @@ Full details are in CHANGELOG.md, TEST_REPORT.md and ISSUE_REGISTER.md.
 
 ## 5. What is left, in order
 
-1. **Release rounds A and B**, after HDS-243 is fixed. Round C (more databases, code help, icons) comes later. DEVELOPMENT_STATUS.md, "Unreleased: round B" and "round A", has the list and the open remainders. The version number, the push and the pull request need the owner's yes.
-2. **Try 0.2.1 by hand on Windows and macOS.** CI only installs or opens the app and checks that it runs for 15 seconds. Look at the first start with the system's warning, a connection, a query, an export and a notebook with your own Python.
+1. **Release 0.3.0** (rounds A and B), if it is not out yet: push `dev`, open the pull request into `main`, merge when all four CI jobs pass, then check the published files. The push and the pull request need the owner's yes. Round C (more databases, code help, icons) was postponed by the owner on 2026-12-26; start it only when they ask.
+2. **Try 0.3.0 by hand on Windows and macOS**, with the move of the data of 0.2.1 first. CI only installs or opens the app and checks that it runs for 15 seconds. Look at the first start with the system's warning, a connection, a query, an export and a notebook with your own Python.
 3. **Keep the owner's decisions for 0.2.1**; they are final:
    - No bundled Python, Java or Spark, and no background runtime, on Windows and macOS; they show as "planned".
    - Unsigned Windows installer, ad-hoc signed macOS app.
@@ -105,7 +109,7 @@ Full details are in CHANGELOG.md, TEST_REPORT.md and ISSUE_REGISTER.md.
 
    For the next release: a full CI run took 4 hours 25 minutes. `main` has no rule that enforces green checks, so do not merge before all four jobs pass.
 4. **Android** has never been built. It is a porting project, not a release step: notebooks, Spark, the background runtime and the OS credential vault are desktop-only. Plan it separately with the owner.
-5. **Open issues** (ISSUE_REGISTER.md; none Critical; those of rounds A and B are HDS-191 to 195, 210, 221, 227 to 229 and 232 to 235):
+5. **Open issues** (ISSUE_REGISTER.md; none Critical; those of 0.3.0 are HDS-191 to 195, 210, 221, 227 to 229, 232 to 235, 251 and 252):
    - **HDS-113 / HDS-114** (window frame and desktop integration): fixed, but not yet seen on a real KDE desktop. The owner can check on their machine.
    - **HDS-117** (release supply chain): partly fixed. Whether to stop using cached builds in release CI is the owner's decision.
    - **Windows-only:** HDS-041 (no cell interrupt) and HDS-125 (unencrypted loopback kernel channel). Not decided yet.

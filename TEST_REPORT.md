@@ -2684,7 +2684,7 @@ Trials with the app's own engine (`hds-relocate`), each in a sandbox without a n
 | The same, going back | The released 0.2.1 app opened the moved data and ran for 12 s |
 | The old folder afterwards | Same: 1,037 files, also after 0.2.1 had used the moved data |
 | A second made folder with the released 0.2.1 `hds-runtime` running | The move waited for the runtime to end, copied, wrote the start-up entry again and started it. 57 files same, 4 changed as intended |
-| A private copy of the owner's folder, made with their consent from a read-only view (1,019 files, 13.3 MB) | 38 files, 1.4 MB and two projects copied in 0.8 s. No failure and no note; the other 967 files are kinds that are not moved (caches, logs and the like). Databases sound, same rows apart from one audit record. The original and the old folder of the copy: same. The copy was deleted. It was not opened in the app |
+| A private copy of the owner's folder, made with their consent from a read-only view (1,019 files, 13.3 MB) | 38 files, 1.4 MB and two projects copied in 0.8 s. No failure and no note. Of the files that stayed behind, 964 belong to one Python environment that the owner had already deleted in the app (`python-envs/.deleted`); the rest are logs, runtime files and locks. Databases sound, same rows apart from one audit record. The original and the old folder of the copy: same. The copy was deleted. It was not opened in the app |
 
 These ran at `319427a`. After the later work on the move for Windows, at `50d4c68`, a newly made folder was moved again: 61 files, old folder same, databases sound, and the released 0.2.1 `hds-runtime` ran on the moved data for 12 s.
 
@@ -2721,7 +2721,7 @@ Each part had its own tests, a review by a second person or session, and new tes
 ### Not run
 
 - Windows and macOS: nothing of round B ran there. The tests of a whole move are written for both and first run in CI.
-- GitHub's workflows. With HDS-243 open, their Rust test steps fail.
+- GitHub's workflows.
 - A real desktop (GNOME, Sway, Hyprland, XFCE), real input methods, screen readers and trackpads.
 - An AppImage (`appimagetool` is not installed), and with it the private copy of Python; packages with the bundled Python, Java and Spark; installing the `.deb`.
 - The move across two disks, and the owner's data in the app.

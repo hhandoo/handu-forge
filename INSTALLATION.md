@@ -19,7 +19,7 @@ Releases with a suffix (`-alpha.N`, `-beta.N`, `-rc.N`) are pre-releases. The ap
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
-The in-app updater checks the signature itself, and refuses an update without a valid one. Releases up to 0.2.1 have no `SHA256SUMS.sig`, so install new versions by hand for now.
+The in-app updater checks the signature itself, and refuses an update without a valid one. Releases so far have no `SHA256SUMS.sig`, so the updater does not offer them: install new versions by hand for now.
 
 ## Linux
 
@@ -54,9 +54,11 @@ Open the `.dmg` and drag the app to Applications. Until releases are signed and 
 
 ## Upgrading
 
-Install the new version over the old one, or use Settings → Updates. Your projects, settings, connections and history are kept. If your install is older than the rename to handuFORGE, or any earlier version on Windows or macOS, the app offers at the first start to move its data to the new folder (below). The app's database is migrated on first start, after a backup is taken. On Linux, close the running app before you start the new version: a new start only shows the window of the copy that still runs.
+Close the app, then install the new version over the old one. (Settings → Updates will do this once releases are signed.) Your projects, settings, connections and history are kept. If your install is older than the rename to handuFORGE, or any earlier version on Windows or macOS, the app offers at the first start to move its data to the new folder (below). The app's database is migrated on first start, after a backup is taken. If 0.2.1 is still open when you start the new version, both use the same data. From 0.3.0 on, a new start on Linux shows the window that is already open; on Windows, close the other copy yourself.
 
-On Linux, the `.deb` asks running background runtimes to stop first. They let runs in progress finish, for up to 60 seconds. systemd starts the service again 10 seconds later, on the new version. This works for a service registered by this version or a later one. For one registered earlier, click **Remove** and then **Start with the system** under Settings → Background runtime once, or it stays stopped until you next log in.
+On Linux, the `.deb` asks running background runtimes to stop first. They let runs in progress finish, for up to 60 seconds. systemd starts the service again, on the new version. This works for a service registered by 0.2.0 or later. For one registered earlier, click **Remove** and then **Start with the system** under Settings → Background runtime once, or it stays stopped until you next log in.
+
+With the AppImage, the background runtime is a copy of the program in the data folder. After you replace the AppImage, click **Remove** and then **Start with the system** under Settings → Background runtime. Until then the older version runs the schedules, and that page says so.
 
 ## Folders
 

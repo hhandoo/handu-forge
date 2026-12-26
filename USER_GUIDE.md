@@ -7,7 +7,7 @@ handuFORGE is a desktop workbench for data that runs on your computer. It needs 
 
 Everything else stays on your computer. [INSTALLATION.md](INSTALLATION.md) covers installing it. [KNOWN_ISSUES.md](KNOWN_ISSUES.md) lists what does not work yet.
 
-This guide covers the development version after 0.2.1; the changes since then are listed under "Unreleased" in [CHANGELOG.md](CHANGELOG.md). Features marked "Linux" work only there.
+This guide covers version 0.3.0. [CHANGELOG.md](CHANGELOG.md) lists what is new in it. Features marked "Linux" work only there.
 
 ## The window
 
@@ -57,7 +57,7 @@ A project is a `.hdw` folder. It holds:
 Create one with **New project**, and open it with **Open project**. Home shows what the project holds and has:
 - **Rename**;
 - **Check integrity**;
-- **Back up**: a copy beside it;
+- **Back up**: a copy beside it, with what is open; if something cannot be saved, the message names it;
 - **Save as**: a copy elsewhere.
 
 Projects never contain passwords. Removed items go to the project's history folder rather than being deleted.
@@ -206,6 +206,8 @@ Git for the project:
 - a diff that understands notebook cells.
 
 **Start version control** makes the project a repository, and **Clone repository** copies one from a remote.
+
+**Open documents:** before Git changes files (another branch, merge, pull, stash, discard), the open recipe, pipeline and data model are saved. They cannot be edited while Git works, and then show what is in the files. If one cannot be saved, Git does nothing and a message names it.
 
 **Remotes:** folders, or HTTPS remotes with a token kept in the vault. Push and pull happen only when you click them, after a review of what is sent.
 

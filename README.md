@@ -76,7 +76,7 @@ Working with data often means a database client, a notebook server, a modelling 
   </tr>
 </table>
 
-<sub>Screenshots of the real app on Linux (the development version after 0.2.1). The sample data comes from its <a href="apps/desktop/integration_test/ui_tour_test.dart">automated UI tour</a>.</sub>
+<sub>Screenshots of the real app on Linux (version 0.3.0). The sample data comes from its <a href="apps/desktop/integration_test/ui_tour_test.dart">automated UI tour</a>.</sub>
 
 ## Download
 
@@ -106,7 +106,7 @@ gh attestation verify <file> --repo hhandoo/handu-forge
 
 | | Linux | Windows | macOS |
 | --- | :---: | :---: | :---: |
-| All eleven workspaces | ✅ | ✅ | ✅ |
+| All twelve workspaces | ✅ | ✅ | ✅ |
 | Python for notebooks | Bundled | Use your own | Use your own |
 | Apache Spark (local mode) | Bundled | Planned | Planned |
 | Schedules while the app is closed | ✅ | Planned | Planned |
@@ -180,8 +180,8 @@ flowchart TB
 | Folder | Contents |
 | --- | --- |
 | [`apps/desktop`](apps/desktop) | The Flutter application |
-| [`packages`](packages) | Dart packages: design system, data grid, SQL editor |
-| [`crates`](crates) | The engine: 17 Rust crates, each tested on its own |
+| [`packages`](packages) | Dart packages: design system, data grid, code editor, SQL editor |
+| [`crates`](crates) | The engine: 18 Rust crates, each tested on its own |
 | [`docs`](docs) | Architecture, decisions, development and release guides |
 | [`scripts`](scripts) | Packaging, CI and development scripts |
 
@@ -203,7 +203,7 @@ Use `-d windows` or `-d macos` on those systems. The first build compiles DuckDB
 
 ## Project status
 
-handuFORGE is young and under active development. Version 0.2.0 was the first stable release, and it was for Linux only. Version 0.2.1 brought Windows and macOS back.
+handuFORGE is young and under active development. Version 0.2.0 was the first stable release, and it was for Linux only. Version 0.2.1 brought Windows and macOS back. Version 0.3.0 adds the Python page, a code editor in notebooks and a new look.
 
 - **Linux** is the main development platform and the most tested one.
 - **Windows and macOS** builds pass their automated tests in CI, but have had little use by hand.

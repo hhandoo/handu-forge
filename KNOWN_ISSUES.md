@@ -1,19 +1,19 @@
 # Known issues
 
-What does not work yet, or works with limits, in the current version (0.2.1 and the unreleased changes after it). The details are in:
+What does not work yet, or works with limits, in the current version (0.3.0). The details are in:
 - [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md): what is built;
 - [ISSUE_REGISTER.md](ISSUE_REGISTER.md): defects and their fixes;
 - [TEST_REPORT.md](TEST_REPORT.md): what was verified, and how.
 
 ## Platforms
 
-- **Windows and macOS have had little use by hand.** CI runs the engine's tests there, installs or opens the app and checks that it keeps running (0.2.1). The end-to-end tests of the interface run on Linux only.
+- **Windows and macOS have had little use by hand.** CI runs the engine's tests there, installs or opens the app and checks that it keeps running. The end-to-end tests of the interface run on Linux only.
 - **macOS: Apple Silicon only.** There is no Intel version.
 - **Windows: one opener per DuckDB file.** A DuckDB file that is open in a connection cannot be opened by a scheduled pipeline at the same time (HDS-145).
 - **Background runtime: Linux only.** On Windows and macOS schedules run only while the app is open (no service, named-pipe or launchd adapter yet), and the packages do not include `hds-runtime`.
 - **Title bar on Linux:** the app draws it (ADR-0061). That was checked with KDE's KWin on Wayland and X11 in a virtual display, not yet on GNOME, Sway, Hyprland, XFCE or a real graphics card. If yours looks wrong, start with `HDS_SYSTEM_FRAME=1` or choose Settings > Appearance > Title bar > System. The app-drawn frame on Windows and macOS has not been checked by hand there.
 - **At 800 x 560** a dialog of full height can reach under the window buttons.
-- **Two running copies after an update:** a new start shows the window of the copy that still runs. Close it first.
+- **Close the app before an update.** If 0.2.1 is still open when you start 0.3.0, both use the same data on Linux, and the one that is closed last decides which tabs are remembered. From 0.3.0 on, a new start on Linux shows the window that is already open. On Windows a second start always opens a second copy.
 - **AppImage icon:** an AppImage started straight from a download has no installed desktop entry, so some desktops show a generic window icon. Integrate it with the desktop (for example with AppImageLauncher or Gear Lever), or use the `.deb`.
 - **Login triggers** read systemd-logind, so they work only on Linux with systemd.
 - **Kernel memory and processor limits** apply on Linux only.
@@ -42,7 +42,9 @@ What does not work yet, or works with limits, in the current version (0.2.1 and 
 ## Limits and behaviour to know
 
 - **Run history is never pruned.** Each pipeline run adds about 5.5 KB to `runtime.sqlite` in the data folder (PERFORMANCE_REPORT.md). That is about 190 MB a year for a trigger every 15 minutes. No retention setting exists yet.
-- **Restart after an upgrade (Linux):** a background runtime service registered before this version is not started again after a `.deb` upgrade until you next log in. Clicking **Remove** and then **Start with the system** under Settings → Background runtime once registers it in the form that restarts.
+- **Restart after an upgrade (Linux):** a background runtime service registered before 0.2.0 is not started again after a `.deb` upgrade until you next log in. Clicking **Remove** and then **Start with the system** under Settings → Background runtime once registers it in the form that restarts.
+- **Background runtime after replacing an AppImage:** the older version goes on running the schedules, and Settings → Background runtime says so. Click **Remove** and then **Start with the system** (HDS-248).
+- **A recipe, pipeline or data model that is changed elsewhere** while it is open, by another program or a second window of the app, is written over by your next edit. Close it first. Git inside the app and notebooks are safe (HDS-251).
 - **Large CSV files:** CSV is read again for each page, sort or search, so a search across 10 million rows takes about 1.6 s. Parquet is much faster (PERFORMANCE_REPORT.md).
 - **SQL-condition triggers** check at most once a minute, and only keep a hash of the value they saw.
 - **File-arrival triggers** scan the folder every 5 seconds; they do not use OS file notifications.

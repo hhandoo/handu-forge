@@ -43,7 +43,7 @@ It runs at most 40 programs, 4 at a time and 10 seconds each.
 
 ## Changing packages
 
-1. **Plan:** pip works out what it would install (`--dry-run --report`), only from the wheel files and folders the person picked. The page shows what is added, changed and removed, and which packages would lose something they need.
+1. **Plan:** pip works out what it would install (`--dry-run --report`), only from the wheel files and folders the person picked. The page shows what is added, changed and removed, and which packages would lose something they need. Before that, the app reads what the wheels need: one that names an address is refused, or left out when it only lies in a chosen folder.
 2. **Fetch:** the files are copied and compared with the plan's SHA-256.
 3. **Install:** pip installs exactly these files, without an index. This step cannot be stopped.
 4. **Check:** the environment has what the plan said.

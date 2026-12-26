@@ -49,6 +49,10 @@ Credentials are never in the project (connections are named by profile id), so c
 | Push | The current branch, after the review dialog | Non-fast-forward refused ("pull first"); scanner on every file the commits change |
 | Clone | Into a new folder, then opened as a project if it is one | — |
 
+### Open documents
+
+Operations that write project files (switch, merge, pull, resolve, abort, stash, apply, discard) run through `AppController.changeFiles`: the open recipe, pipeline and model are saved first, cannot be edited meanwhile, and are read again afterwards. If one cannot be saved, nothing is done (HDS-245). Notebooks find out by themselves that their file changed (HDS-153).
+
 ## Diffs
 
 - Text: Patience line diff with three lines of context, shown as hunks with old and new line numbers.
