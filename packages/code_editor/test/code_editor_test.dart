@@ -212,6 +212,15 @@ void main() {
       expect(last(), end);
     });
 
+    testWidgets('say where the text beside them starts', (WidgetTester tester) async {
+      for (final on in <bool>[true, false]) {
+        await tester.pumpWidget(app(CodeEditor(controller: code('a\nb'), lineNumbers: on)));
+        final editor = tester.element(find.byType(CodeEditor));
+        final text = tester.getTopLeft(find.byType(EditableText)).dx - tester.getTopLeft(find.byType(CodeEditor)).dx;
+        expect(text, CodeEditor.textInset(editor, on ? 2 : null));
+      }
+    });
+
     testWidgets('leave room for more digits and larger text', (WidgetTester tester) async {
       final controller = code('a');
       await tester.pumpWidget(app(CodeEditor(controller: controller)));

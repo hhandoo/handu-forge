@@ -6,11 +6,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../explorer/workspace_parts.dart' show countLabel;
 import '../platform/safe_image.dart';
+import 'notebook_markdown.dart';
+import 'notebook_text.dart';
 
-/// ANSI colour codes, as in tracebacks.
-final RegExp _ansi = RegExp(r'\x1B\[[0-9;]*[A-Za-z]');
-
-String stripAnsi(String s) => s.replaceAll(_ansi, '');
+export 'notebook_markdown.dart';
+export 'notebook_text.dart' show stripAnsi;
 
 String _text(Object? v) => switch (v) {
   final String s => s,
@@ -21,19 +21,130 @@ String _text(Object? v) => switch (v) {
 /// Rows of a table output shown at once.
 const int _maxTableRows = 200;
 
-/// Where the text of an output starts: under the text of the cell's editor.
-const double outputInset = 14;
+final RegExp _lastBreak = RegExp(r'\n$');
+
+/// What a program wrote, as it is shown.
+String _written(Object? v) => shownText(_text(v)).replaceFirst(_lastBreak, '');
+
+/// The outputs as text, to copy them: tables with tabs between the values.
+String outputsAsText(List<Map<String, Object?>> outputs) {
+  final parts = <String>[];
+  for (final o in outputs) {
+    switch (o['output_type']) {
+      case 'stream':
+        parts.add(stripAnsi(_written(o['text'])));
+      case 'error':
+        parts.add(CellError(o).copied);
+      case 'display_data' || 'execute_result':
+        final data = o['data'];
+        if (data is! Map) {
+          continue;
+        }
+        final table = data['application/vnd.dataresource+json'];
+        if (table is Map) {
+          final t = _Resource(table.cast<String, Object?>());
+          String value(Object? v) => v == null ? '' : (v is String ? v : jsonEncode(v)).replaceAll(RegExp(r'[\t\r\n]+'), ' ');
+          parts.add(
+            <String>[t.fields.join('\t'), for (final row in t.rows) t.fields.map((String f) => value(row[f])).join('\t')].join('\n'),
+          );
+        } else if (data['text/markdown'] ?? data['text/plain'] case final Object text) {
+          parts.add(stripAnsi(_written(text)));
+        }
+    }
+  }
+  return parts.join('\n');
+}
+
+/// One line that says what the outputs are, for when they are collapsed.
+String outputsInShort(List<Map<String, Object?>> outputs) {
+  for (final o in outputs) {
+    if (o['output_type'] == 'error') {
+      return CellError(o).title.split('\n').first;
+    }
+  }
+  final text = outputsAsText(outputs).trim();
+  return text.isEmpty ? countLabel(outputs.length, 'output') : text.split('\n').first;
+}
+
+/// An error output: what it says and where it came from.
+class CellError {
+  CellError(Map<String, Object?> output)
+    : name = '${output['ename'] ?? ''}',
+      value = stripAnsi('${output['evalue'] ?? ''}'),
+      trace = switch (output['traceback']) {
+        final List<Object?> l => l.whereType<String>().join('\n').trimRight(),
+        _ => '',
+      };
+
+  final String name;
+  final String value;
+
+  /// The traceback with its color codes.
+  final String trace;
+
+  /// Names a file that never existed; the place is in the traceback.
+  static final RegExp _nowhere = RegExp(r' \(<ipython-input-[^>]*>, line \d+\)$');
+  static final RegExp _place = RegExp(r'Cell In\[(\d+)\], line (\d+)');
+  static final RegExp _ruler = RegExp(r'^-+$');
+
+  /// "NameError: name 'x' is not defined", in the error's own words.
+  String get title {
+    final v = value.replaceFirst(_nowhere, '');
+    final t = name.isEmpty || v.isEmpty ? '$name$v' : '$name: $v';
+    return t.length > 2000 ? '${t.substring(0, 2000)}…' : t;
+  }
+
+  /// The traceback without what the title says already.
+  late final List<String> lines = () {
+    final all = trace.isEmpty ? <String>[] : trace.split('\n');
+    if (all.isNotEmpty && _ruler.hasMatch(stripAnsi(all.first))) {
+      all.removeAt(0);
+    }
+    final said = title.split('\n');
+    final from = all.length - said.length;
+    if (from >= 0 && List<int>.generate(said.length, (int i) => i).every((int i) => stripAnsi(all[from + i]).trim() == said[i].trim())) {
+      all.length = from;
+    }
+    while (all.isNotEmpty && stripAnsi(all.last).trim().isEmpty) {
+      all.removeLast();
+    }
+    return all;
+  }();
+
+  String get copied => trace.isEmpty ? title : stripAnsi(trace);
+
+  /// The line of the cell with number [count] that failed, counted from 1.
+  int? line(int? count) {
+    int? found;
+    for (final m in _place.allMatches(stripAnsi(trace))) {
+      if (int.tryParse(m.group(1)!) == count) {
+        found = int.tryParse(m.group(2)!);
+      }
+    }
+    return found;
+  }
+}
 
 /// The outputs of one cell. Following D9, HTML and JavaScript outputs are
 /// never run or shown; tables, images, text, Markdown and errors are.
 class CellOutputs extends StatelessWidget {
-  const CellOutputs({super.key, required this.outputs, this.stale = false});
+  const CellOutputs({super.key, required this.outputs, this.stale = false, this.inset = HdsSpace.md, this.count, this.onLine});
 
   final List<Map<String, Object?>> outputs;
 
   /// They come from an earlier version of the cell: a dashed line above them,
   /// quieter tables and paler images say so.
   final bool stale;
+
+  /// Where the text starts: under the text of the cell's editor.
+  final double inset;
+
+  /// The number of the run they come from.
+  final int? count;
+
+  /// Goes to a line of the cell, counted from 1; null when its lines are not
+  /// those that ran.
+  final ValueChanged<int>? onLine;
 
   @override
   Widget build(BuildContext context) {
@@ -44,7 +155,7 @@ class CellOutputs extends StatelessWidget {
         for (final o in outputs)
           Padding(
             // An error has its own box, which starts at the edge.
-            padding: EdgeInsets.fromLTRB(o['output_type'] == 'error' ? 0 : outputInset, HdsSpace.xs, 0, 0),
+            padding: EdgeInsets.fromLTRB(o['output_type'] == 'error' ? 0 : inset, HdsSpace.xs, 0, 0),
             child: _output(context, o),
           ),
       ],
@@ -53,19 +164,11 @@ class CellOutputs extends StatelessWidget {
 
   Widget _output(BuildContext context, Map<String, Object?> o) {
     final c = context.hds;
-    final mono = context.mono;
     switch (o['output_type']) {
       case 'stream':
-        final err = o['name'] == 'stderr';
-        return SelectableText(_text(o['text']).replaceAll(RegExp(r'\n$'), ''), style: mono.copyWith(color: err ? c.warning : null));
+        return OutputText(_written(o['text']), color: o['name'] == 'stderr' ? c.warning : null);
       case 'error':
-        final tb = o['traceback'];
-        final lines = tb is List ? tb.whereType<String>().map(stripAnsi).join('\n') : '';
-        return Container(
-          padding: const EdgeInsets.symmetric(horizontal: outputInset, vertical: HdsSpace.sm),
-          decoration: BoxDecoration(color: c.danger.withValues(alpha: 0.08), borderRadius: BorderRadius.circular(HdsRadius.sm)),
-          child: SelectableText(lines.isNotEmpty ? lines : '${o['ename']}: ${o['evalue']}', style: mono.copyWith(color: c.danger)),
-        );
+        return _ErrorOutput(output: o, inset: inset, count: count, onLine: onLine);
       case 'display_data':
       case 'execute_result':
         final data = o['data'];
@@ -106,7 +209,7 @@ class CellOutputs extends StatelessWidget {
     }
     final plain = data['text/plain'];
     if (plain != null) {
-      return SelectableText(_text(plain), style: context.mono);
+      return OutputText(_written(plain));
     }
     final what = data.containsKey('text/html')
         ? 'HTML output is not shown: notebook outputs never run web content.'
@@ -116,6 +219,90 @@ class CellOutputs extends StatelessWidget {
     return Text(
       what,
       style: TextStyle(color: c.textMuted, fontStyle: FontStyle.italic),
+    );
+  }
+}
+
+/// What went wrong in bold, where in this cell, then the traceback.
+class _ErrorOutput extends StatefulWidget {
+  const _ErrorOutput({required this.output, required this.inset, required this.count, required this.onLine});
+
+  final Map<String, Object?> output;
+  final double inset;
+  final int? count;
+  final ValueChanged<int>? onLine;
+
+  @override
+  State<_ErrorOutput> createState() => _ErrorOutputState();
+}
+
+class _ErrorOutputState extends State<_ErrorOutput> {
+  /// A longer traceback is collapsed.
+  static const int _maxLines = 12;
+
+  late CellError _error = CellError(widget.output);
+  bool _open = false;
+
+  @override
+  void didUpdateWidget(_ErrorOutput old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.output, widget.output)) {
+      _error = CellError(widget.output);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.hds;
+    final trace = _error.lines;
+    final long = trace.length > _maxLines;
+    final go = widget.onLine;
+    final line = go == null ? null : _error.line(widget.count);
+    return Container(
+      padding: EdgeInsets.fromLTRB(widget.inset, HdsSpace.sm, HdsSpace.sm, HdsSpace.sm),
+      decoration: BoxDecoration(color: c.danger.withValues(alpha: 0.08), borderRadius: BorderRadius.circular(HdsRadius.sm)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Expanded(
+                child: SelectableText(
+                  _error.title,
+                  key: const ValueKey<String>('nb-error-title'),
+                  style: context.mono.copyWith(color: c.danger, fontWeight: FontWeight.w600),
+                ),
+              ),
+              const SizedBox(width: HdsSpace.sm),
+              CopyButton(key: const ValueKey<String>('nb-error-copy'), text: () => _error.copied, tooltip: 'Copy the error'),
+            ],
+          ),
+          if (line != null || long)
+            Wrap(
+              spacing: HdsSpace.md,
+              children: <Widget>[
+                if (line != null)
+                  TextButton(
+                    key: const ValueKey<String>('nb-error-line'),
+                    onPressed: () => go!(line),
+                    child: Text('Line $line of this cell'),
+                  ),
+                if (long)
+                  TextButton(
+                    key: const ValueKey<String>('nb-error-trace'),
+                    onPressed: () => setState(() => _open = !_open),
+                    child: Text(_open ? 'Hide the traceback' : 'Show the traceback (${trace.length} lines)'),
+                  ),
+              ],
+            ),
+          if (trace.isNotEmpty && (!long || _open))
+            Padding(
+              padding: const EdgeInsets.only(top: HdsSpace.xs),
+              child: OutputText(trace.join('\n')),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -139,6 +326,23 @@ class _DashedLine extends CustomPainter {
   bool shouldRepaint(_DashedLine old) => old.color != color;
 }
 
+/// The columns and rows of a table output.
+class _Resource {
+  _Resource(Map<String, Object?> resource)
+    : fields = <String>[
+        if (resource['schema'] case {'fields': final List<Object?> l})
+          for (final f in l)
+            if (f is Map) '${f['name']}',
+      ],
+      rows = switch (resource['data']) {
+        final List<Object?> l => l.whereType<Map<Object?, Object?>>().toList(),
+        _ => const <Map<Object?, Object?>>[],
+      };
+
+  final List<String> fields;
+  final List<Map<Object?, Object?>> rows;
+}
+
 /// A Table Schema data resource (from SQL cells, or pandas with
 /// `display.html.table_schema`), first rows only.
 class ResourceTable extends StatelessWidget {
@@ -153,15 +357,9 @@ class ResourceTable extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.hds;
     final mono = context.mono;
-    final schema = resource['schema'];
-    final fieldsRaw = schema is Map ? schema['fields'] : null;
-    final fields = <String>[
-      if (fieldsRaw is List)
-        for (final f in fieldsRaw)
-          if (f is Map) '${f['name']}',
-    ];
-    final dataRaw = resource['data'];
-    final rows = dataRaw is List ? dataRaw.whereType<Map<Object?, Object?>>().toList() : <Map<Object?, Object?>>[];
+    final table = _Resource(resource);
+    final fields = table.fields;
+    final rows = table.rows;
     final shown = rows.take(_maxTableRows).toList();
     Widget cell(String text, {bool header = false, bool isNull = false}) => Padding(
       padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm, vertical: 3),
@@ -216,160 +414,6 @@ class ResourceTable extends StatelessWidget {
             style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
           ),
         ),
-      ],
-    );
-  }
-}
-
-final RegExp _inline = RegExp(r'\*\*(.+?)\*\*|\*([^*\s](?:[^*]*[^*\s])?)\*|`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)');
-
-/// Inline Markdown: `**bold**`, `*italic*`, `` `code` `` and links. A link
-/// shows its text and then its address; it is never opened. Underscores are
-/// left as written, so names like `snake_case` stay intact.
-TextSpan markdownInline(String text, TextStyle? base, TextStyle mono, Color muted) {
-  final spans = <InlineSpan>[];
-  var at = 0;
-  for (final m in _inline.allMatches(text)) {
-    if (m.start > at) {
-      spans.add(TextSpan(text: text.substring(at, m.start)));
-    }
-    if (m.group(1) != null) {
-      spans.add(
-        TextSpan(
-          text: m.group(1),
-          style: const TextStyle(fontWeight: FontWeight.w600),
-        ),
-      );
-    } else if (m.group(2) != null) {
-      spans.add(
-        TextSpan(
-          text: m.group(2),
-          style: const TextStyle(fontStyle: FontStyle.italic),
-        ),
-      );
-    } else if (m.group(3) != null) {
-      spans.add(
-        TextSpan(
-          text: m.group(3),
-          style: mono.copyWith(fontSize: (base?.fontSize ?? 14) * 0.92),
-        ),
-      );
-    } else {
-      spans
-        ..add(
-          TextSpan(
-            text: m.group(4),
-            style: const TextStyle(decoration: TextDecoration.underline),
-          ),
-        )
-        ..add(
-          TextSpan(
-            text: ' (${m.group(5)})',
-            style: TextStyle(color: muted),
-          ),
-        );
-    }
-    at = m.end;
-  }
-  if (at < text.length) {
-    spans.add(TextSpan(text: text.substring(at)));
-  }
-  return TextSpan(style: base, children: spans);
-}
-
-/// Markdown cells and outputs: headings, lists, code blocks, paragraphs and
-/// inline emphasis, code and links ([markdownInline]). Images and HTML are
-/// shown as written.
-class SimpleMarkdown extends StatelessWidget {
-  const SimpleMarkdown({super.key, required this.text});
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.hds;
-    final t = context.text;
-    final blocks = <Widget>[];
-    final para = <String>[];
-    final code = <String>[];
-    var inCode = false;
-    TextSpan inline(String s, TextStyle? style) => markdownInline(s, style, context.mono, c.textMuted);
-    void flushPara() {
-      if (para.isNotEmpty) {
-        blocks.add(SelectableText.rich(inline(para.join(' '), t.bodyMedium)));
-        para.clear();
-      }
-    }
-
-    for (final line in text.split('\n')) {
-      if (line.trimLeft().startsWith('```')) {
-        if (inCode) {
-          blocks.add(
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(HdsSpace.sm),
-              color: c.panelAlt,
-              child: SelectableText(code.join('\n'), style: context.mono),
-            ),
-          );
-          code.clear();
-        } else {
-          flushPara();
-        }
-        inCode = !inCode;
-        continue;
-      }
-      if (inCode) {
-        code.add(line);
-        continue;
-      }
-      final h = RegExp(r'^(#{1,6})\s+(.*)$').firstMatch(line);
-      final li = RegExp(r'^\s*([-*+]|\d+\.)\s+(.*)$').firstMatch(line);
-      if (h != null) {
-        flushPara();
-        final level = h.group(1)!.length;
-        blocks.add(
-          Text(
-            h.group(2)!,
-            style:
-                (level == 1
-                        ? t.headlineSmall
-                        : level == 2
-                        ? t.titleLarge
-                        : t.titleSmall)
-                    ?.copyWith(fontWeight: FontWeight.w600),
-          ),
-        );
-      } else if (li != null) {
-        flushPara();
-        final bullet = li.group(1)!.endsWith('.') ? li.group(1)! : '•';
-        blocks.add(
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              SizedBox(width: 24, child: Text(bullet, style: t.bodyMedium)),
-              Expanded(child: SelectableText.rich(inline(li.group(2)!, t.bodyMedium))),
-            ],
-          ),
-        );
-      } else if (line.trim().isEmpty) {
-        flushPara();
-      } else {
-        para.add(line.trim());
-      }
-    }
-    flushPara();
-    if (inCode && code.isNotEmpty) {
-      blocks.add(SelectableText(code.join('\n'), style: context.mono));
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        for (final b in blocks)
-          Padding(
-            padding: const EdgeInsets.only(bottom: HdsSpace.xs),
-            child: b,
-          ),
       ],
     );
   }

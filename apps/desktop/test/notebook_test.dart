@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:code_editor/code_editor.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart';
@@ -10,8 +11,9 @@ import 'package:handu_forge/src/app/app_controller.dart';
 import 'package:handu_forge/src/app/scope.dart';
 import 'package:handu_forge/src/engine/engine.dart';
 import 'package:handu_forge/src/notebooks/notebook_controller.dart';
-import 'package:handu_forge/src/notebooks/notebook_page.dart' show NotebookPage, networkLabel;
+import 'package:handu_forge/src/notebooks/notebook_page.dart' show NotebookPage;
 import 'package:handu_forge/src/notebooks/notebook_outputs.dart';
+import 'package:handu_forge/src/notebooks/notebook_text.dart' show AnsiColor, AnsiLook, parseAnsi;
 import 'package:handu_forge/src/shell/shell.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -239,8 +241,13 @@ Future<void> press(WidgetTester tester, LogicalKeyboardKey k, {LogicalKeyboardKe
   await settle(tester);
 }
 
-bool editing(WidgetTester tester, String id) =>
-    tester.widget<TextField>(find.byKey(key('nb-editor-$id'), skipOffstage: false)).focusNode!.hasPrimaryFocus;
+FocusNode editorNode(WidgetTester tester, String id) => tester
+    .widget<CodeEditor>(
+      find.descendant(of: find.byKey(key('nb-editor-$id'), skipOffstage: false), matching: find.byType(CodeEditor), skipOffstage: false),
+    )
+    .focusNode!;
+
+bool editing(WidgetTester tester, String id) => editorNode(tester, id).hasPrimaryFocus;
 
 String saveWord(WidgetTester tester) => tester.widget<Text>(find.byKey(key('nb-save-state'))).data!;
 
@@ -595,156 +602,22 @@ void main() {
     expect(countOf(tester, 'a'), '[ ]');
   });
 
-  testWidgets('the Python interpreter is chosen by file, and cleared', (WidgetTester tester) async {
-    final engine = FakeEngine();
-    final dialogs = NbDialogs()..opens.addAll(<String>['/home/me/notes.txt', '/opt/py311/bin/python3']);
-    final scope = await pumpNotebooks(tester, engine, dialogs: dialogs);
-
-    await tester.tap(find.byKey(key('nb-python-choose')));
-    await settle(tester);
-    await tester.tap(find.byKey(key('nb-python-pick')));
-    await settle(tester);
-    expect(noticed(scope, 'is not a Python interpreter'), isTrue);
-
-    await tester.tap(find.byKey(key('nb-python-choose')));
-    await settle(tester);
-    await tester.tap(find.byKey(key('nb-python-pick')));
-    await settle(tester);
-    expect(find.text('/opt/py311/bin/python3'), findsOneWidget);
-    expect(find.text('chosen in this app'), findsOneWidget);
-
-    await tester.tap(find.byKey(key('nb-python-choose')));
-    await settle(tester);
-    await tester.tap(find.text('Clear choice'));
-    await settle(tester);
-    expect(find.text('Not ready'), findsOneWidget);
-    expect(find.textContaining('No Python is set up'), findsOneWidget);
-    expect(enabled(tester, 'nb-env-new'), isFalse);
-    expect(engine.calls, contains('pythonSetInterpreter:null'));
-  });
-
-  testWidgets('network access for Python is blocked and allowed, and offline mode keeps it blocked', (WidgetTester tester) async {
-    final engine = FakeEngine();
-    await pumpNotebooks(tester, engine);
-    expect(find.text('Network: kernels may reach the network'), findsOneWidget);
-
-    await tester.tap(find.byKey(key('nb-python-network')));
-    await settle(tester);
-    expect(engine.calls, contains('pythonSetBlockNetwork:true'));
-    expect(find.text('Network: blocked for kernels and the programs they start'), findsOneWidget);
-
-    // Offline mode blocks it whatever the switch says.
-    engine.pythonOffline = true;
-    await tester.tap(find.byKey(key('nb-python-network')));
-    await settle(tester);
-    expect(engine.calls, contains('pythonSetBlockNetwork:false'));
-    expect(find.text('Network: blocked for kernels and the programs they start (offline mode)'), findsOneWidget);
-  });
-
-  test('the network label says when the block cannot be enforced', () {
-    const py = PythonStatusDto(
-      source: 'configured',
-      limitsEnforced: true,
-      networkBlocked: true,
-      networkBlockSetting: false,
-      networkBlockAvailable: false,
-    );
-    expect(
-      networkLabel(py),
-      'Network: must be blocked (offline mode), which this operating system cannot enforce yet, so kernels will not start',
-    );
-  });
-
-  testWidgets('kernel memory and processor time limits are set, checked and cleared', (WidgetTester tester) async {
-    final engine = FakeEngine();
+  testWidgets('a notebook runs in the environment chosen for it; the Python workspace manages them', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('a', '1')])..addPythonEnv('etl');
     final scope = await pumpNotebooks(tester, engine);
-    expect(find.text('Kernels have no memory or processor time limit'), findsOneWidget);
-
-    Future<void> setLimits(String memory, String cpu) async {
-      await tester.tap(find.byKey(key('nb-python-limits')));
-      await settle(tester);
-      await tester.enterText(find.byKey(key('nb-limit-memory')), memory);
-      await tester.enterText(find.byKey(key('nb-limit-cpu')), cpu);
-      await tester.tap(find.byKey(key('nb-limit-save')));
-      await settle(tester);
-    }
-
-    await setLimits('2048', '600');
-    expect(engine.calls, contains('pythonSetLimits:2048:600'));
-    expect(find.text('Kernel limits: memory 2048 MiB, processor time 600 s'), findsOneWidget);
-
-    await setLimits('lots', '');
-    expect(noticed(scope, 'Limits need whole numbers'), isTrue);
-    await setLimits('100', '');
-    expect(noticed(scope, 'between 512 MiB and 4 TiB'), isTrue);
-    expect(find.text('Kernel limits: memory 2048 MiB, processor time 600 s'), findsOneWidget);
-
-    await setLimits('', '');
-    expect(engine.calls, contains('pythonSetLimits:null:null'));
-    expect(find.text('Kernels have no memory or processor time limit'), findsOneWidget);
-  });
-
-  testWidgets('environments are created, get offline packages, export and are moved aside', (WidgetTester tester) async {
-    final engine = withNotebook(<NotebookCellDto>[code('a', '1')]);
-    final dialogs = NbDialogs();
-    final scope = await pumpNotebooks(tester, engine, dialogs: dialogs);
-
-    await tester.tap(find.byKey(key('nb-env-new')));
-    await settle(tester);
-    await tester.enterText(find.byKey(key('field-Name')), 'etl');
-    await tester.tap(find.byKey(key('fields-confirm')));
-    await settle(tester);
-    expect(find.byKey(key('nb-env-etl')), findsOneWidget);
-    expect(engine.calls, contains('pythonEnvCreate:etl:true'));
-
-    // Packages: a wheel, then a requirements file with a folder of wheels.
-    await tester.tap(find.byKey(key('nb-env-packages-etl')));
-    await settle(tester);
-    expect(find.text('7.4.0, from the base Python'), findsOneWidget);
-    expect(find.byKey(key('nb-pkg-remove-pip')), findsNothing);
-    dialogs.opens.add('/wheels/polars-1.20.0-py3-none-any.whl');
-    await tester.tap(find.byKey(key('nb-pkg-wheel')));
-    await settle(tester);
-    expect(find.byKey(key('nb-pkg-polars')), findsOneWidget);
-    dialogs.opens.add('/wheels/requirements.txt');
-    dialogs.folders.add('/wheels');
-    await tester.tap(find.byKey(key('nb-pkg-requirements')));
-    await settle(tester);
-    expect(engine.calls, contains('pythonPlan:install:etl::/wheels/requirements.txt'));
-    expect(find.byKey(key('nb-pkg-from-file')), findsOneWidget);
-    dialogs.saves.add('/exports/requirements.txt');
-    await tester.tap(find.byKey(key('nb-pkg-export')));
-    await settle(tester);
-    expect(engine.calls, contains('pythonEnvExport:etl:/exports/requirements.txt'));
-
-    await tester.tap(find.byKey(key('nb-pkg-remove-polars')));
-    await settle(tester);
-    await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
-    await settle(tester);
-    expect(find.byKey(key('nb-pkg-polars')), findsNothing);
-    await tester.tap(find.text('Close'));
-    await settle(tester);
-
-    // The notebook uses the environment; its kernel starts in it.
+    expect(
+      tester.widget<StatusBadge>(find.descendant(of: find.byKey(key('nb-python-status')), matching: find.byType(StatusBadge))).label,
+      'Python 3.12.3',
+    );
     await openAnalysis(tester);
     await tester.tap(find.byKey(key('nb-environment')));
     await settle(tester);
     await tester.tap(find.text('etl').last);
     await settle(tester);
-    await tester.tap(find.byKey(key('nb-run-a')));
-    await settle(tester);
+    await tapKey(tester, 'nb-run-a');
     expect(engine.calls, contains('kernelStart:notebooks/analysis.ipynb:etl'));
-
-    // Removing it confirms, stops the kernel and returns the notebook to the base Python.
-    await tester.tap(find.byKey(key('nb-env-remove-etl')));
-    await settle(tester);
-    expect(find.textContaining('Nothing is erased'), findsOneWidget);
-    await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
-    await settle(tester);
-    expect(engine.pythonEnvsByName, isEmpty);
-    expect(scope.notebooks.environment, isNull);
-    expect(engine.kernels, isEmpty);
-    expect(noticed(scope, 'python-envs/.deleted/etl'), isTrue);
+    await tapKey(tester, 'nb-python-manage');
+    expect(scope.app.workspace, Workspace.python);
   });
 
   testWidgets('parameters are a JSON object kept in the notebook metadata', (WidgetTester tester) async {
@@ -1230,7 +1103,10 @@ void main() {
     await tester.tap(find.byKey(key('nb-save-discard')));
     await tester.pump();
     expect(nb.locked, isTrue);
-    expect(tester.widget<TextField>(find.byKey(key('nb-editor-a'))).readOnly, isTrue);
+    expect(
+      tester.widget<EditableText>(find.descendant(of: find.byKey(key('nb-editor-a')), matching: find.byType(EditableText))).readOnly,
+      isTrue,
+    );
     engine.saveFailure = null;
     gate.complete();
     expect(await opening, isFalse);
@@ -1863,7 +1739,7 @@ void main() {
     expect(editing(tester, nb.cells.last.id), isTrue);
 
     // The focus arrives by keyboard: the cell looks selected.
-    tester.widget<TextField>(find.byKey(key('nb-editor-a'))).focusNode!.requestFocus();
+    editorNode(tester, 'a').requestFocus();
     await settle(tester);
     expect(nb.selectedId, 'a');
     // Ctrl+Enter runs and stays.
@@ -2178,66 +2054,382 @@ void main() {
     }
   });
 
-  testWidgets('a change of packages with warnings is shown before it is made', (WidgetTester tester) async {
-    final engine = FakeEngine()..addPythonEnv('etl');
-    engine.pythonEnvsByName['etl']!.addAll(<PythonPackageDto>[
-      FakeEngine.package('numpy', '2.0'),
-      FakeEngine.package('pandas', '3.0', requiredBy: const <String>[]),
-    ]);
-    engine.pythonPlanWarnings = const <String>['pandas needs numpy'];
+  // ---- the editor in the cells ----------------------------------------------------------
+
+  testWidgets('line numbers are in cells that run, and can be turned off', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('a', '1'), code('m', '', type: 'markdown'), code('s', 'SELECT 1', type: 'sql')]);
     final scope = await pumpNotebooks(tester, engine);
-    Future<void> remove() async {
-      await tester.tap(find.byKey(key('nb-pkg-remove-numpy')));
-      await settle(tester);
-      await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
-      await settle(tester);
-    }
-
-    await tester.tap(find.byKey(key('nb-env-packages-etl')));
-    await settle(tester);
-    await remove();
-    expect(find.text('Remove numpy 2.0\n\npandas needs numpy'), findsOneWidget);
-    await tester.tap(find.text('Cancel'));
-    await settle(tester);
-    expect(engine.calls.where((String c) => c.startsWith('pythonApply')), isEmpty);
-    expect(find.byKey(key('nb-pkg-numpy')), findsOneWidget);
-
-    await remove();
-    await tester.tap(find.text('Change packages'));
-    await settle(tester);
-    expect(find.byKey(key('nb-pkg-numpy')), findsNothing);
-
-    // A failed change says why, and the list stays.
-    engine
-      ..pythonPlanWarnings = const <String>[]
-      ..pythonOpEvents = Stream<PythonOpEventDto>.value(FakeEngine.pythonEvent('failed', text: 'the disk is full'));
-    await tester.tap(find.byKey(key('nb-pkg-remove-pandas')));
-    await settle(tester);
-    await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
-    await settle(tester);
-    expect(find.byKey(key('nb-pkg-pandas')), findsOneWidget);
-    expect(scope.app.notifications.records.first.notice.message, contains('the disk is full'));
+    await openAnalysis(tester);
+    expect(find.byType(CodeGutter), findsNWidgets(2));
+    expect(find.bySemanticsLabel(RegExp('SQL cell 3, 1 line')), findsOneWidget);
+    await tapKey(tester, 'nb-line-numbers');
+    expect(find.byType(CodeGutter), findsNothing);
+    expect(scope.app.layout.notebookLineNumbers, isFalse);
+    expect(scope.notebooks.dirty, isFalse);
+    await tapKey(tester, 'nb-line-numbers');
+    expect(find.byType(CodeGutter), findsNWidgets(2));
   });
 
-  testWidgets('a copy of the Python of the app is made only when the person agrees', (WidgetTester tester) async {
-    final engine = FakeEngine()..pythonCopyNeeded = 'An environment needs a copy of Python (90 MB).';
-    await pumpNotebooks(tester, engine);
-    Future<void> create() async {
-      await tester.tap(find.byKey(key('nb-env-new')));
-      await settle(tester);
-      await tester.enterText(find.byKey(key('field-Name')), 'etl');
-      await tester.tap(find.byKey(key('fields-confirm')));
-      await settle(tester);
-      expect(find.text('An environment needs a copy of Python (90 MB).'), findsOneWidget);
-    }
+  testWidgets('Shift+Enter belongs to an input method that composes', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('a', '')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    await tester.tap(find.byKey(key('nb-editor-a')));
+    await settle(tester);
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(text: 'ni', selection: TextSelection.collapsed(offset: 2), composing: TextRange(start: 0, end: 2)),
+    );
+    await tester.pump();
+    await press(tester, LogicalKeyboardKey.enter, hold: LogicalKeyboardKey.shift);
+    await press(tester, LogicalKeyboardKey.enter, hold: LogicalKeyboardKey.control);
+    expect(engine.calls.where((String c) => c.startsWith('kernelExecute')), isEmpty);
+    expect(scope.notebooks.cells, hasLength(1));
+    expect(scope.notebooks.cell('a')!.code.value.composing, const TextRange(start: 0, end: 2));
+    tester.testTextInput.updateEditingValue(const TextEditingValue(text: '\u4F60', selection: TextSelection.collapsed(offset: 1)));
+    await tester.pump();
+    await press(tester, LogicalKeyboardKey.enter, hold: LogicalKeyboardKey.shift);
+    expect(engine.calls.where((String c) => c.startsWith('kernelExecute')), hasLength(1));
+  });
 
-    await create();
-    await tester.tap(find.text('Cancel'));
+  testWidgets('undo survives another type, collapsing and a cell that is built anew', (WidgetTester tester) async {
+    final engine = FakeEngine();
+    engine.addNotebook('analysis', <NotebookCellDto>[for (var i = 0; i < 60; i++) code('c$i', 'line $i')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    await tester.tap(find.byKey(key('nb-editor-c0')));
+    await tester.enterText(find.byKey(key('nb-editor-c0')), 'changed');
+    nb.setCellType('c0', 'sql');
     await settle(tester);
-    expect(engine.pythonEnvsByName, isEmpty);
-    await create();
-    await tester.tap(find.text('Copy and create'));
+    await tapKey(tester, 'nb-collapse-c0');
+    nb.focusCell('c59');
     await settle(tester);
-    expect(find.byKey(key('nb-env-etl')), findsOneWidget);
+    expect(find.byKey(key('nb-cell-c0'), skipOffstage: false), findsNothing);
+    nb.focusCell('c0');
+    await settle(tester);
+    await press(tester, LogicalKeyboardKey.enter);
+    expect(editing(tester, 'c0'), isTrue, reason: 'Enter opens a collapsed cell');
+    await press(tester, LogicalKeyboardKey.keyZ, hold: LogicalKeyboardKey.control);
+    expect(nb.cell('c0')!.source, 'line 0');
+    await settle(tester);
+  });
+
+  testWidgets('collapsing is kept where Jupyter keeps it, and does not touch trust', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[
+      NotebookCellDto(
+        id: 'a',
+        cellType: 'code',
+        source: 'import x\n\nx.run()',
+        executionCount: 1,
+        outputsJson: jsonEncode(<Object?>[
+          <String, Object?>{'output_type': 'error', 'ename': 'NameError', 'evalue': "name 'x' is not defined", 'traceback': <String>[]},
+        ]),
+        metadataJson: '{"collapsed":true,"tags":["t"]}',
+      ),
+    ]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    Map<String, Object?> saved() =>
+        jsonDecode(engine.notebookFiles['notebooks/analysis.ipynb']!.cells.first.metadataJson) as Map<String, Object?>;
+    expect(find.byKey(key('nb-hidden-output-a')), findsOneWidget, reason: 'the older name is read too');
+    expect(find.text("NameError: name 'x' is not defined"), findsOneWidget, reason: 'the error can still be seen');
+
+    await tapKey(tester, 'nb-collapse-a');
+    expect(find.byKey(key('nb-editor-a')), findsNothing);
+    expect(find.text('import x'), findsOneWidget);
+    expect(find.text('2 more lines'), findsOneWidget);
+    await settle(tester);
+    expect(saved(), <String, Object?>{
+      'tags': <Object?>['t'],
+      'jupyter': <String, Object?>{'source_hidden': true, 'outputs_hidden': true},
+    });
+    expect(scope.notebooks.trusted, isTrue);
+
+    await tapKey(tester, 'nb-hidden-output-a');
+    expect(find.byKey(key('nb-error-title')), findsOneWidget);
+    await tapKey(tester, 'nb-hidden-code-a');
+    expect(editing(tester, 'a'), isTrue);
+    await settle(tester);
+    expect(saved(), <String, Object?>{
+      'tags': <Object?>['t'],
+    });
+  });
+
+  testWidgets('the menu of a cell collapses, copies and clears its output', (WidgetTester tester) async {
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (MethodCall call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map<Object?, Object?>)['text'] as String?;
+      }
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    final engine = withNotebook(<NotebookCellDto>[
+      NotebookCellDto(
+        id: 'a',
+        cellType: 'code',
+        source: 'x',
+        executionCount: 1,
+        outputsJson: jsonEncode(<Object?>[
+          <String, Object?>{'output_type': 'stream', 'name': 'stdout', 'text': '10%\r100%\n\u001b[31mred\u001b[0m\n'},
+          <String, Object?>{
+            'output_type': 'display_data',
+            'data': <String, Object?>{
+              'application/vnd.dataresource+json': <String, Object?>{
+                'schema': <String, Object?>{
+                  'fields': <Object?>[
+                    <String, Object?>{'name': 'id'},
+                    <String, Object?>{'name': 'note'},
+                  ],
+                },
+                'data': <Object?>[
+                  <String, Object?>{'id': 1, 'note': null},
+                ],
+              },
+            },
+          },
+        ]),
+        metadataJson: '{}',
+      ),
+    ]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    expect(find.text('100%\nred'), findsOneWidget, reason: 'a progress bar is its last state');
+    await tapKey(tester, 'nb-more-a');
+    await tapKey(tester, 'nb-copy-output-a');
+    expect(copied, '100%\nred\nid\tnote\n1\t');
+    await tapKey(tester, 'nb-more-a');
+    await tapKey(tester, 'nb-hide-output-a');
+    expect(find.byKey(key('nb-hidden-output-a')), findsOneWidget);
+    await tapKey(tester, 'nb-more-a');
+    await tapKey(tester, 'nb-clear-output-a');
+    expect(scope.notebooks.cell('a')!.outputs, isEmpty);
+    expect(countOf(tester, 'a'), '[ ]');
+  });
+
+  testWidgets('collapsing while a run is refused is not taken back with the run', (WidgetTester tester) async {
+    final engine = RefusingEngine()..addNotebook('analysis', <NotebookCellDto>[code('a', 'print("one")')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    await nb.runCell('a');
+    nb.setSource('a', 'print("two")');
+    engine
+      ..refuse = true
+      ..saveGate = Completer<void>();
+    final run = nb.runCell('a');
+    await tester.pump();
+    nb.hide('a', code: true);
+    engine.saveGate!.complete();
+    engine.saveGate = null;
+    await run;
+    await settle(tester);
+    final cell = nb.cell('a')!;
+    expect(cell.codeHidden, isTrue);
+    expect(cell.executionCount, 1);
+    expect(jsonDecode(cell.metadataJson), containsPair('hds', isA<Map<String, Object?>>()));
+  });
+
+  // ---- errors and long outputs ----------------------------------------------------------
+
+  /// As IPython 9 writes it.
+  const trace = <String>[
+    '\u001b[31m---------------------------------------------------------------------------\u001b[39m',
+    '\u001b[31mNameError\u001b[39m                                 Traceback (most recent call last)',
+    '\u001b[36mCell\u001b[39m\u001b[36m \u001b[39m\u001b[32mIn[2]\u001b[39m\u001b[32m, line 2\u001b[39m\n\u001b[32m      1\u001b[39m a=\u001b[32m1\u001b[39m\n'
+        '\u001b[32m----> \u001b[39m\u001b[32m2\u001b[39m \u001b[30;43mf\u001b[39;49m()\n',
+    '\u001b[36mCell\u001b[39m \u001b[32mIn[1]\u001b[39m\u001b[32m, line 3\u001b[39m, in f()\n\u001b[32m----> 3\u001b[39m     \u001b[38;5;28;01mreturn\u001b[39;00m nope\n',
+    "\u001b[31mNameError\u001b[39m: name 'nope' is not defined",
+  ];
+
+  NotebookCellDto failed({List<String> traceback = trace, String evalue = "name 'nope' is not defined"}) => NotebookCellDto(
+    id: 'a',
+    cellType: 'code',
+    source: 'a=1\nf()',
+    executionCount: 2,
+    editedSinceRun: false,
+    outputsJson: jsonEncode(<Object?>[
+      <String, Object?>{'output_type': 'error', 'ename': 'NameError', 'evalue': evalue, 'traceback': traceback},
+    ]),
+    metadataJson: '{"hds":{"run":{"status":"error","execution_count":2}}}',
+  );
+
+  testWidgets('an error says what and where first; its line is a way to the code', (WidgetTester tester) async {
+    final scope = await pumpNotebooks(tester, withNotebook(<NotebookCellDto>[failed()]));
+    await openAnalysis(tester);
+    final title = tester.widget<SelectableText>(find.byKey(key('nb-error-title')));
+    expect(title.data, "NameError: name 'nope' is not defined");
+    expect(title.style!.fontWeight, FontWeight.w600);
+    final shown = tester.widgetList<EditableText>(find.byType(EditableText)).map((EditableText t) => t.controller.text).join('\n');
+    expect(shown, contains('In[1], line 3, in f()'));
+    expect(shown, isNot(contains('\u001b')));
+    expect('name \'nope\' is not defined'.allMatches(shown), hasLength(1), reason: 'said once');
+
+    expect(find.text('Line 2 of this cell'), findsOneWidget, reason: 'not the line of the other cell');
+    await tapKey(tester, 'nb-error-line');
+    expect(editing(tester, 'a'), isTrue);
+    expect(scope.notebooks.cell('a')!.code.selection, const TextSelection.collapsed(offset: 4));
+    // In an edited cell the line may be another one.
+    scope.notebooks.setSource('a', 'a=1\n\nf()');
+    await settle(tester);
+    expect(find.byKey(key('nb-error-line')), findsNothing);
+  });
+
+  testWidgets('a long traceback is collapsed', (WidgetTester tester) async {
+    final long = <String>[...trace.take(3), for (var i = 0; i < 20; i++) 'File x.py:$i', trace.last];
+    await pumpNotebooks(tester, withNotebook(<NotebookCellDto>[failed(traceback: long)]));
+    await openAnalysis(tester);
+    expect(find.textContaining('File x.py:7'), findsNothing);
+    await tapKey(tester, 'nb-error-trace');
+    expect(find.textContaining('File x.py:7'), findsOneWidget);
+    await tapKey(tester, 'nb-error-trace');
+    expect(find.textContaining('File x.py:7'), findsNothing);
+  });
+
+  test('an error keeps its own words', () {
+    CellError error(String name, String value, [List<String> trace = const <String>[]]) =>
+        CellError(<String, Object?>{'ename': name, 'evalue': value, 'traceback': trace});
+    expect(error('SyntaxError', "expected ':' (<ipython-input-4-96cf>, line 1)").title, "SyntaxError: expected ':'");
+    expect(error('KeyboardInterrupt', '').title, 'KeyboardInterrupt');
+    final two = error('ValueError', 'bad\nsecond', <String>['Cell In[6], line 1', '\u001b[31mValueError\u001b[39m: bad\nsecond']);
+    expect(two.title, 'ValueError: bad\nsecond');
+    expect(two.lines, <String>['Cell In[6], line 1']);
+    expect(two.line(6), 1);
+    expect(two.line(5), isNull);
+    expect(two.line(null), isNull);
+    expect(two.copied, 'Cell In[6], line 1\nValueError: bad\nsecond');
+  });
+
+  test('escape codes become looks, and none is left', () {
+    List<(String, AnsiLook)> parse(String s) => parseAnsi(s).$1;
+    expect(parse('plain'), <(String, AnsiLook)>[('plain', AnsiLook.plain)]);
+    expect(parse('\u001b[1;31ma\u001b[22mb\u001b[0mc'), <(String, AnsiLook)>[
+      ('a', const AnsiLook(color: AnsiColor.red, bold: true)),
+      ('b', const AnsiLook(color: AnsiColor.red)),
+      ('c', AnsiLook.plain),
+    ]);
+    expect(parse('\u001b[38;5;28mx')[0].$2.color, AnsiColor.green);
+    expect(parse('\u001b[38;2;215;95;95mx')[0].$2.color, AnsiColor.red);
+    expect(parse('\u001b[38;5;250mx')[0].$2.color, isNull, reason: 'gray is no color');
+    expect(parse('\u001b[94mx\u001b[39my').map(((String, AnsiLook) p) => p.$2.color), <AnsiColor?>[AnsiColor.blue, null]);
+    expect(parse('\u001b[30;43mx\u001b[49my').map(((String, AnsiLook) p) => p.$2.marked), <bool>[true, false]);
+    expect(parse('\u001b[38;5mx\u001b[999mz'), hasLength(2), reason: 'broken codes do nothing');
+    const odd = 'a\u001b[2Kb\u001b]8;;http://x\u0007c\u001b]0;t\u001b\\d\u001b(e\u001b7f\u001b';
+    expect(stripAnsi(odd), isNot(contains('\u001b')));
+    expect(stripAnsi(odd), startsWith('abcd'));
+  });
+
+  testWidgets('a long output shows its end, and all of it on request', (WidgetTester tester) async {
+    Widget app(String text) => MaterialApp(
+      theme: buildHdsTheme(Brightness.dark),
+      home: Scaffold(
+        body: SingleChildScrollView(
+          child: CellOutputs(
+            outputs: <Map<String, Object?>>[
+              <String, Object?>{'output_type': 'stream', 'name': 'stdout', 'text': text},
+            ],
+          ),
+        ),
+      ),
+    );
+    String shown() => tester.widget<EditableText>(find.byType(EditableText)).controller.text;
+    await tester.pumpWidget(app(<String>['\u001b[31m', for (var i = 1; i <= 12345; i++) 'row $i'].join('\n')));
+    expect(find.text('The last 2,000 of 12,346 lines'), findsOneWidget);
+    expect(shown(), startsWith('row 10346\n'));
+    expect(shown(), endsWith('row 12345'));
+    await tapKey(tester, 'nb-text-all');
+    final list = find.byKey(key('nb-text-list'));
+    expect(
+      find.descendant(of: list, matching: find.byType(RichText)).evaluate().length,
+      lessThan(12),
+      reason: 'only what is in sight',
+    );
+    expect(find.textContaining('row 1\n', findRichText: true), findsOneWidget);
+    await tester.drag(list, const Offset(0, -5000));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('row 1\n', findRichText: true), findsNothing);
+    expect(find.textContaining('row 250\n', findRichText: true), findsOneWidget);
+    await tapKey(tester, 'nb-text-all');
+    expect(shown(), endsWith('row 12345'));
+
+    // One line without an end, and characters of two units.
+    await tester.pumpWidget(app('\u{1F600}' * 90001));
+    expect(find.text('The last 100,000 of 180,002 characters'), findsOneWidget);
+    expect(shown(), '\u{1F600}' * 50000);
+    await tapKey(tester, 'nb-text-all');
+    expect(tester.takeException(), isNull);
+    // What a running cell prints is followed.
+    await tester.pumpWidget(app('short'));
+    expect(shown(), 'short');
+    expect(find.byKey(key('nb-text-all')), findsNothing);
+  });
+
+  // ---- Markdown -------------------------------------------------------------------------
+
+  testWidgets('a note can be read while it is selected; Enter and a double click edit it', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('m', 'Some words', type: 'markdown'), code('b', '1')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    await tapKey(tester, 'nb-preview-m');
+    expect(scope.notebooks.selectedId, 'm');
+    expect(find.byKey(key('nb-editor-m')), findsNothing);
+    await press(tester, LogicalKeyboardKey.enter);
+    expect(editing(tester, 'm'), isTrue);
+    await tapKey(tester, 'nb-preview-m');
+    await tester.tap(find.text('Some words'));
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tap(find.text('Some words'));
+    await settle(tester);
+    expect(editing(tester, 'm'), isTrue);
+    await press(tester, LogicalKeyboardKey.enter, hold: LogicalKeyboardKey.shift);
+    expect(find.byKey(key('nb-editor-m')), findsNothing);
+    expect(editing(tester, 'b'), isTrue);
+  });
+
+  testWidgets('Markdown: tables, quotes, rules, nested and task lists, and a note for attached images', (WidgetTester tester) async {
+    const text =
+        'Title\n=====\n\n'
+        '- one\n  - inner **bold**\n    more of inner\n- [x] done\n- [ ] open\n\n'
+        '3. third\n\n'
+        '> quoted\n> > deeper\n\n'
+        '---\n\n'
+        '| Name | Rows |\n| :--- | ---: |\n| a\\|b | 12 |\n| short |\n\n'
+        '~~~\n| not | a table |\n|---|---|\n~~~\n\n'
+        '![chart](attachment:image.png)\n\n'
+        '<script>alert(1)</script>\n';
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildHdsTheme(Brightness.light),
+        home: const Scaffold(
+          body: SingleChildScrollView(child: SimpleMarkdown(text: text)),
+        ),
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    double left(String s) => tester.getTopLeft(find.text(s, findRichText: true).first).dx;
+    expect(find.text('Title'), findsOneWidget);
+    expect(left('inner bold more of inner'), greaterThan(left('one')));
+    expect(find.byIcon(Icons.check_box_outlined), findsOneWidget);
+    expect(find.byIcon(Icons.check_box_outline_blank), findsOneWidget);
+    expect(find.text('3.'), findsOneWidget);
+    expect(left('deeper'), greaterThan(left('quoted')));
+    expect(find.byType(Table), findsOneWidget);
+    expect(find.text('a|b'), findsOneWidget);
+    expect(find.text('| not | a table |\n|---|---|'), findsOneWidget);
+    expect(find.text('The attached image "chart" is not shown.'), findsOneWidget);
+    expect(find.text('<script>alert(1)</script>'), findsOneWidget);
+
+    // Whatever is written, something is shown.
+    for (final odd in <String>['> ' * 50, '${'  - ' * 30}x', '|\n|-|', '```\nopen', '- ', '\n\n', '| a |\n|---|']) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildHdsTheme(Brightness.light),
+          home: Scaffold(
+            body: SingleChildScrollView(child: SimpleMarkdown(text: odd)),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull, reason: odd);
+    }
   });
 }

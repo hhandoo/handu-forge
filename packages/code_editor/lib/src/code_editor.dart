@@ -52,6 +52,14 @@ class CodeEditor extends StatefulWidget {
   /// number of lines is added.
   final String? semanticLabel;
 
+  /// What an input decoration adds beside its content.
+  static const double _decorationGap = 4;
+
+  /// How far from its left edge the text of an editor in a cell starts, with
+  /// numbers for [lines] lines or, when null, without numbers.
+  static double textInset(BuildContext context, int? lines) =>
+      HdsSpace.md + _decorationGap + (lines == null ? 0 : CodeGutter.widthFor(context, lines));
+
   @override
   State<CodeEditor> createState() => CodeEditorState();
 }

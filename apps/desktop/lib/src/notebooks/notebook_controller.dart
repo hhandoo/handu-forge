@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:code_editor/code_editor.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
+import 'package:sql_editor/sql_editor.dart' show sqlCodeTokens;
 
 import '../app/app_controller.dart';
 import '../app/document_saver.dart';
@@ -27,7 +29,14 @@ enum SaveState {
 /// only this cell changed (typing, output of a run), so the rest of the
 /// workspace is not rebuilt for it.
 class NbCell extends ChangeNotifier {
-  NbCell({required this.id, required this.type, required this.source, required this.metadataJson, this.executionCount});
+  NbCell({required this.id, required String type, required String source, required this.metadataJson, this.executionCount})
+    // The language follows the type, see [type].
+    // ignore: prefer_initializing_formals
+    : _type = type,
+      code = CodeController(text: source, language: _language(type), tokenizer: _tokenizer(type)) {
+    _known = _first = source;
+    code.addListener(_onCode);
+  }
 
   factory NbCell.fromDto(NotebookCellDto d) {
     final c = NbCell(id: d.id, type: d.cellType, source: d.source, metadataJson: d.metadataJson, executionCount: d.executionCount)
@@ -40,9 +49,65 @@ class NbCell extends ChangeNotifier {
 
   final String id;
 
+  /// The text of the cell, with its caret, its colors and what can be undone.
+  /// It is here and not in the view, so that all of that outlives the view:
+  /// only the cells in sight have one.
+  final CodeController code;
+
+  /// The text the last change left.
+  late String _known;
+
+  /// The text the cell came with.
+  late final String _first;
+
+  /// Called when the text changed, whatever changed it.
+  VoidCallback? onEdited;
+
+  /// How many views show [code].
+  int _views = 0;
+
+  String _type;
+
   /// `code`, `sql`, `markdown` or `raw`.
-  String type;
-  String source;
+  String get type => _type;
+
+  set type(String v) {
+    _type = v;
+    code.setLanguage(_language(v), tokenizer: _tokenizer(v));
+  }
+
+  String get source => code.text;
+
+  set source(String v) {
+    if (v != code.text) {
+      code.value = TextEditingValue(
+        text: v,
+        selection: TextSelection.collapsed(offset: v.length),
+      );
+    }
+  }
+
+  static CodeLanguage _language(String type) => switch (type) {
+    'code' => CodeLanguage.python,
+    'sql' => CodeLanguage.sql,
+    _ => CodeLanguage.plain,
+  };
+
+  static CodeTokenizer? _tokenizer(String type) => type == 'sql' ? sqlCodeTokens : null;
+
+  void _onCode() {
+    if (code.text != _known) {
+      _known = code.text;
+      onEdited?.call();
+    }
+  }
+
+  /// A selected Markdown cell shows its text as it reads, not its editor.
+  bool previewed = false;
+
+  /// What was typed so far as the answer to `input()`.
+  String answer = '';
+
   List<Map<String, Object?>> _outputs = <Map<String, Object?>>[];
   String? _outputsJson;
   String metadataJson;
@@ -75,14 +140,69 @@ class NbCell extends ChangeNotifier {
   /// False when nothing tells, as after a run in Jupyter.
   bool get editedSinceRun => runs && !running && (_runSource == null ? _editedBefore : source != _runSource || type != _runType);
 
+  Map<String, Object?>? get _runRecord => switch (_decodeObject(metadataJson)) {
+    {'hds': {'run': final Map<String, Object?> r}} => r,
+    _ => null,
+  };
+
+  /// Whether the code or the outputs are collapsed. Kept where Jupyter keeps
+  /// it, so it shows the same; what may run does not depend on it.
+  bool get codeHidden => _hidden.$1;
+  bool get outputsHidden => _hidden.$2;
+
+  (bool, bool) get _hidden {
+    if (!identical(metadataJson, _hiddenIn)) {
+      final meta = _decodeObject(metadataJson);
+      final jupyter = switch (meta?['jupyter']) {
+        final Map<String, Object?> m => m,
+        _ => const <String, Object?>{},
+      };
+      _hiddenIn = metadataJson;
+      _hiddenParts = (jupyter['source_hidden'] == true, jupyter['outputs_hidden'] == true || meta?['collapsed'] == true);
+    }
+    return _hiddenParts;
+  }
+
+  String? _hiddenIn;
+  (bool, bool) _hiddenParts = (false, false);
+
+  /// Collapses or expands; false when nothing changed.
+  bool hide({bool? code, bool? outputs}) {
+    final (bool wasCode, bool wasOutputs) = _hidden;
+    final meta = _decodeObject(metadataJson);
+    if (meta == null || ((code ?? wasCode) == wasCode && (outputs ?? wasOutputs) == wasOutputs)) {
+      return false;
+    }
+    final old = meta['jupyter'];
+    final jupyter = <String, Object?>{if (old is Map<String, Object?>) ...old}
+      ..remove('source_hidden')
+      ..remove('outputs_hidden');
+    // The older name of the same thing.
+    meta.remove('collapsed');
+    if (code ?? wasCode) {
+      jupyter['source_hidden'] = true;
+    }
+    if (outputs ?? wasOutputs) {
+      jupyter['outputs_hidden'] = true;
+    }
+    if (jupyter.isEmpty) {
+      meta.remove('jupyter');
+    } else {
+      meta['jupyter'] = jupyter;
+    }
+    metadataJson = jsonEncode(meta);
+    return true;
+  }
+
+  /// Whether the lines are still those that ran, as far as can be known: of a
+  /// run in Jupyter only that the cell did not change since it was opened.
+  bool get linesAsRun => runs && !editedSinceRun && (_runSource != null || source == _first);
+
   /// Take over what the file says about the last run. A record that another
   /// program's run has overtaken says nothing: Jupyter keeps the record but
   /// gives the cell a new number.
   void _readRun(bool? edited) {
-    final run = switch (_decodeObject(metadataJson)) {
-      {'hds': {'run': final Map<String, Object?> r}} => r,
-      _ => null,
-    };
+    final run = _runRecord;
     final overtaken = run != null && run['execution_count'] != executionCount;
     if (!overtaken) {
       if (run?['status'] case final String v) {
@@ -115,12 +235,16 @@ class NbCell extends ChangeNotifier {
   /// a cell that was not run after all.
   VoidCallback keepRun() {
     final (outs, json, meta, count) = (_outputs, _outputsJson, metadataJson, executionCount);
+    final run = _runRecord;
     final (st, ms, kernel) = (status, elapsedMs, kernelRun);
     final (source, type, before) = (_runSource, _runType, _editedBefore);
     return () {
       _outputs = outs;
       _outputsJson = json;
-      metadataJson = meta;
+      if (metadataJson != meta) {
+        // Only the record of the run: the cell may have been collapsed since.
+        _writeRun(run);
+      }
       executionCount = count;
       status = st;
       elapsedMs = ms;
@@ -193,11 +317,27 @@ class NbCell extends ChangeNotifier {
     }
   }
 
-  /// The cell left the notebook; a run still ending may hold it.
+  /// A view shows [code] from now on.
+  void hold() => _views++;
+
+  /// A view does not show [code] any more.
+  void release() {
+    _views--;
+    if (_retired && _views == 0) {
+      code.dispose();
+    }
+  }
+
+  /// The cell left the notebook; a run still ending may hold it, and a view
+  /// until the next frame.
   @override
   void dispose() {
     if (!_retired) {
       _retired = true;
+      onEdited = null;
+      if (_views == 0) {
+        code.dispose();
+      }
       super.dispose();
     }
   }
@@ -306,6 +446,9 @@ class NotebookController extends ChangeNotifier {
   /// becomes trusted by saving it).
   String fingerprint = '';
   String? selectedId;
+
+  /// Changes with each change of a cell's text and of which cells there are.
+  final ValueNotifier<int> textRevision = ValueNotifier<int>(0);
 
   KernelDto? kernel;
   KernelState kernelState = KernelState.none;
@@ -582,151 +725,13 @@ class NotebookController extends ChangeNotifier {
     }
   }
 
-  Future<void> setLimits({int? memoryMb, int? cpuSecs}) async {
-    final r = await _run<PythonStatusDto>(
-      'Saving kernel limits…',
-      () => engine.pythonSetLimits(
-        memoryMb: memoryMb == null ? null : BigInt.from(memoryMb),
-        cpuSecs: cpuSecs == null ? null : BigInt.from(cpuSecs),
-      ),
-      done: (PythonStatusDto s) => 'Kernel limits saved; they apply to kernels started from now on',
-    );
-    if (r != null) {
-      python = r;
-      _notify();
-    }
-  }
-
-  Future<void> setBlockNetwork(bool blocked) async {
-    final r = await _run<PythonStatusDto>(
-      blocked ? 'Blocking network access for Python…' : 'Allowing network access for Python…',
-      () => engine.pythonSetBlockNetwork(blocked),
-      done: (PythonStatusDto s) => blocked
-          ? 'Python kernels started from now on cannot reach the network'
-          : s.networkBlocked
-          ? 'Saved; Python stays cut off from the network while offline mode is on'
-          : 'Python kernels started from now on may reach the network',
-    );
-    if (r != null) {
-      python = r;
-      _notify();
-    }
-  }
-
-  /// Runs an operation on environments to its end. Throws the reason when it
-  /// fails or is cancelled.
-  Future<PythonOpEventDto> _operation(Stream<PythonOpEventDto> events) async {
-    PythonOpEventDto? last;
-    await for (final e in events) {
-      last = e;
-    }
-    return switch (last?.kind) {
-      'done' || 'plan' || 'copy_needed' => last!,
-      'cancelled' => throw Exception('The operation was cancelled.'),
-      _ => throw Exception(last?.text ?? 'The operation ended without a result.'),
-    };
-  }
-
-  void _notes(PythonOpEventDto e) {
-    if (!_disposed) {
-      e.notes.forEach(app.notify);
-    }
-  }
-
-  /// Makes an environment. When that needs a copy of the app's own Python,
-  /// nothing is made and the reason is returned: ask the person, then call
-  /// again with [copyRuntime].
-  Future<String?> createEnv(String name, {required bool inherit, bool copyRuntime = false}) async {
-    final spec = PythonNewEnvDto(name: name.trim(), inherit: inherit, note: '', copyRuntime: copyRuntime);
-    final r = await _run<PythonOpEventDto>('Creating environment…', () => _operation(engine.pythonEnvCreate(nextOperation(), spec)));
-    if (r == null || _disposed) {
-      return null;
-    }
-    if (r.kind == 'copy_needed') {
-      return r.text ?? 'This needs a copy of the Python that came with the app.';
-    }
-    app.notify('Environment "${r.name ?? spec.name}" created');
-    _notes(r);
-    envs = await engine.pythonEnvs();
-    _notify();
-    return null;
-  }
-
-  Future<List<PythonPackageDto>?> packages(String env) =>
-      _run<List<PythonPackageDto>>('Listing packages…', () => engine.pythonEnvPackages(env));
-
-  /// What installing wheel files, or a requirements file from folders of
-  /// wheels, would do. Null when that is not possible (said in a notice).
-  Future<PythonPlanDto?> planInstall(
-    String env, {
-    List<String> wheels = const <String>[],
-    String? requirements,
-    List<String> findLinks = const <String>[],
-  }) => _plan(env, 'install', wheels: wheels, requirementsFile: requirements, findLinks: findLinks);
-
-  Future<PythonPlanDto?> planUninstall(String env, String package) => _plan(env, 'uninstall', packages: <String>[package]);
-
-  Future<PythonPlanDto?> _plan(
-    String env,
-    String action, {
-    List<String> wheels = const <String>[],
-    String? requirementsFile,
-    List<String> packages = const <String>[],
-    List<String> findLinks = const <String>[],
-  }) async {
-    final request = PythonPlanRequestDto(
-      env: env,
-      action: action,
-      requirements: const <String>[],
-      requirementsFile: requirementsFile,
-      wheels: wheels,
-      upgrade: false,
-      packages: packages,
-      findLinks: findLinks,
-    );
-    final r = await _run<PythonOpEventDto>('Working out the changes…', () => _operation(engine.pythonPlan(nextOperation(), request)));
-    return r?.plan;
-  }
-
-  /// Makes the changes of [plan].
-  Future<bool> applyPlan(PythonPlanDto plan) async {
-    final r = await _run<PythonOpEventDto>(
-      'Changing packages offline…',
-      () => _operation(engine.pythonApply(nextOperation(), plan.id)),
-      done: (PythonOpEventDto _) => 'Packages of "${plan.env}" changed',
-    );
-    if (r == null) {
-      return false;
-    }
-    _notes(r);
-    return true;
-  }
-
-  Future<void> exportEnv(String env, String dest) async {
-    await _runOk('Exporting…', () => engine.pythonEnvExport(env, dest), done: 'Requirements written to $dest');
-  }
-
-  Future<void> retireEnv(String env) async {
-    final r = await _run<String>(
-      'Removing environment…',
-      () => engine.pythonEnvRetire(env),
-      done: (String to) => 'Environment moved to $to',
-    );
-    if (r != null) {
-      envs = await engine.pythonEnvs();
-      if (environment == env) {
-        await setEnvironment(null);
-      }
-      _notify();
-    }
-  }
-
   // ---- notebook files -----------------------------------------------------------------
 
   void _load(NotebookDocDto d) {
     _reset();
     path = d.path;
-    cells = <NbCell>[for (final c in d.cells) NbCell.fromDto(c)];
+    cells = <NbCell>[for (final c in d.cells) _own(NbCell.fromDto(c))];
+    textRevision.value++;
     metadataJson = d.metadataJson;
     trusted = d.trusted;
     warehouse = d.warehouse;
@@ -734,6 +739,8 @@ class NotebookController extends ChangeNotifier {
     fingerprint = d.fingerprint;
     selectedId = cells.firstOrNull?.id;
   }
+
+  NbCell _own(NbCell c) => c..onEdited = () => _onText(c);
 
   /// Forget the open notebook. Only after its edits are saved or given up.
   void _reset() {
@@ -1018,6 +1025,7 @@ class NotebookController extends ChangeNotifier {
 
   void _edited() {
     _markDirty();
+    textRevision.value++;
     _notify();
   }
 
@@ -1332,29 +1340,58 @@ class NotebookController extends ChangeNotifier {
   // ---- editing ------------------------------------------------------------------------
 
   void select(String id) {
-    selectedId = id;
+    if (selectedId != id) {
+      cell(selectedId ?? '')?.previewed = false;
+      selectedId = id;
+    }
     _notify();
   }
 
   /// Select a cell and put the keyboard focus in its editor.
   void focusCell(String id) {
-    if (!_locked && cell(id) != null) {
+    final c = cell(id);
+    if (!_locked && c != null) {
+      c.previewed = false;
       _focusId = id;
       select(id);
     }
   }
 
-  void setSource(String id, String text) {
+  /// Shows a selected Markdown cell as it reads, or its editor again.
+  void preview(String id, {required bool on}) {
     final c = cell(id);
-    if (c != null && c.source != text) {
-      c.source = text;
-      final first = !dirty;
+    if (c == null || _locked) {
+      return;
+    }
+    if (!on) {
+      focusCell(id);
+      return;
+    }
+    select(id);
+    c.previewed = true;
+    _focusId = id;
+    _notify();
+  }
+
+  /// Collapses or expands a cell's code or outputs.
+  void hide(String id, {bool? code, bool? outputs}) {
+    final c = cell(id);
+    if (!_locked && c != null && c.hide(code: code, outputs: outputs)) {
       _markDirty();
-      c.touch();
-      if (first) {
-        // The save state changes once; further typing concerns only the cell.
-        _notify();
-      }
+      _notify();
+    }
+  }
+
+  void setSource(String id, String text) => cell(id)?.source = text;
+
+  void _onText(NbCell c) {
+    final first = !dirty;
+    _markDirty();
+    textRevision.value++;
+    c.touch();
+    if (first) {
+      // The save state changes once; further typing concerns only the cell.
+      _notify();
     }
   }
 
@@ -1362,7 +1399,7 @@ class NotebookController extends ChangeNotifier {
   String addCell(String type, {String? after}) {
     final anchor = after ?? selectedId;
     final at = anchor == null ? cells.length : cells.indexWhere((NbCell c) => c.id == anchor) + 1;
-    final c = NbCell(id: _newCellId(), type: type, source: '', metadataJson: type == 'sql' ? '{"hds":{"language":"sql"}}' : '{}');
+    final c = _own(NbCell(id: _newCellId(), type: type, source: '', metadataJson: type == 'sql' ? '{"hds":{"language":"sql"}}' : '{}'));
     cells.insert(at <= 0 ? cells.length : at, c);
     selectedId = c.id;
     _edited();
@@ -1402,6 +1439,14 @@ class NotebookController extends ChangeNotifier {
       c.clearRun();
     }
     _edited();
+  }
+
+  void clearOutput(String id) {
+    final c = cell(id);
+    if (c != null && !c.running && !c.queued) {
+      c.clearRun();
+      _edited();
+    }
   }
 
   void clearOutputs() {
@@ -1833,6 +1878,7 @@ class NotebookController extends ChangeNotifier {
     for (final c in cells) {
       c.dispose();
     }
+    textRevision.dispose();
     final k = kernel;
     if (k != null) {
       unawaited(engine.kernelShutdown(k.id).catchError((Object _) {}));
