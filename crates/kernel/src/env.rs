@@ -1323,7 +1323,8 @@ mod tests {
         fs::create_dir_all(&bin).expect("bin");
         fs::write(env.join("pyvenv.cfg"), "home = /usr/bin\n").expect("cfg");
         // A stand-in interpreter that says it is the environment's own, that
-        // it has no packages, and that nothing is to be installed. As pip
+        // it has no packages, that no wheel is refused, and that nothing is
+        // to be installed. As pip
         // it records where it was started (GNU stat, or the one of macOS).
         let record = dir.path().join("record");
         let places = serde_json::json!({
@@ -1335,7 +1336,9 @@ mod tests {
         fs::write(
             &fake,
             format!(
-                "#!/bin/sh\ncase \"$*\" in *' -m pip '*) ;; *'# hds: '*) echo '[]'; exit;; \
+                "#!/bin/sh\ncase \"$*\" in *' -m pip '*) ;; \
+                 *'# hds: scan'*) echo '{{\"refused\":[],\"left_out\":[]}}' > \"$6\"; exit;; \
+                 *'# hds: '*) echo '[]'; exit;; \
                  *) echo '{places}'; exit;; esac\n\
                  {{ pwd -P; ls -A; stat -c %a . 2>/dev/null || stat -f %Lp .; }} > '{}'\necho done\n",
                 record.display()

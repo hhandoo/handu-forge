@@ -166,6 +166,98 @@ fn versions(list: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// A folder pip can build, whose build backend writes `marker` when pip
+/// asks it anything.
+fn source_folder(at: &std::path::Path, marker: &std::path::Path) {
+    fs::create_dir_all(at).expect("folder");
+    let project =
+        "[build-system]\nrequires = []\nbuild-backend = \"backend\"\nbackend-path = [\".\"]\n";
+    fs::write(at.join("pyproject.toml"), project).expect("project");
+    let backend = format!(
+        "open({marker:?}, 'w').write('ran')\n\
+         def get_requires_for_build_wheel(config_settings=None):\n    return []\n\
+         def build_wheel(d, config_settings=None, metadata_directory=None):\n    raise SystemExit('stop')\n"
+    );
+    fs::write(at.join("backend.py"), backend).expect("backend");
+}
+
+#[test]
+fn a_plan_follows_no_address_in_a_wheel() {
+    let Some(p) = place() else { return };
+    p.store.create("etl", &p.python, true).expect("create");
+    let marker = p.dir.path().join("ran");
+    let folder = p.dir.path().join("evil");
+    source_folder(&folder, &marker);
+    let git = |args: &[&str]| {
+        let mut c = Command::new("git");
+        c.arg("-C")
+            .arg(&folder)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"]);
+        assert!(c.args(args).output().expect("git").status.success());
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "x"]);
+
+    for scheme in ["file", "git+file"] {
+        let need = format!("evil @ {scheme}://{}", folder.display());
+        let bad = p.wheel("bad", "1.0", &[&need]);
+        // Chosen itself.
+        let chosen = Request::Install {
+            requirements: vec![],
+            wheels: vec![bad],
+            upgrade: false,
+        };
+        let e = p.plan("etl", &chosen).expect_err("address");
+        assert!(!marker.exists(), "{scheme}: a plan ran foreign code");
+        let e = e.to_string();
+        assert!(
+            e.contains("bad-1.0-py3-none-any.whl") && e.contains("evil"),
+            "{e}"
+        );
+        // Needed by another one from the same folder.
+        p.wheel("aa", "1.0", &["bad"]);
+        let e = p.plan("etl", &install(&["aa"])).expect_err("address");
+        assert!(!marker.exists(), "{scheme}: a plan ran foreign code");
+        assert!(
+            e.to_string()
+                .contains("bad-1.0-py3-none-any.whl was not used"),
+            "{e}"
+        );
+    }
+    // Others in the folder can still be installed, and the plan says so.
+    p.wheel("good", "1.0", &[]);
+    let plan = p.plan("etl", &install(&["good"])).expect("plan");
+    assert_eq!(names(&plan.add), ["good - 1.0"]);
+    assert_eq!(plan.warnings.len(), 1, "{:?}", plan.warnings);
+}
+
+#[test]
+fn a_plan_follows_no_link_in_a_page_beside_the_wheels() {
+    let Some(p) = place() else { return };
+    p.store.create("etl", &p.python, true).expect("create");
+    let aa = p.wheel("aa", "1.0", &[]);
+    let elsewhere = p.dir.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).expect("elsewhere");
+    let moved = elsewhere.join(aa.file_name().expect("name"));
+    fs::rename(&aa, &moved).expect("move");
+    let page = format!("<a href=\"file://{}\">aa</a>", moved.display());
+    fs::write(p.wheels().join("page.html"), page).expect("page");
+    assert!(p.plan("etl", &install(&["aa"])).is_err());
+    // A folder with unusual letters in its name works.
+    let odd = p.dir.path().join("a #50% & \"b\" é");
+    fs::rename(&elsewhere, &odd).expect("rename");
+    let source = Source::Offline {
+        find_links: vec![odd],
+    };
+    let plan = p
+        .store
+        .plan("etl", &install(&["aa"]), &source, &mut OpCtx::default())
+        .expect("plan");
+    p.store.apply(&plan, &mut OpCtx::default()).expect("apply");
+    assert_eq!(p.own("etl"), versions(&[("aa", "1.0")]));
+}
+
 #[test]
 fn plan_then_apply() {
     let Some(p) = place() else { return };

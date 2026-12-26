@@ -272,6 +272,9 @@ fn pip(env: &Checked) -> Command {
         .env("all_proxy", DEAD_PROXY)
         .env_remove("NO_PROXY")
         .env_remove("no_proxy")
+        // git, which pip starts for `git+…` addresses, may use no way of
+        // reaching a repository, not even a local one.
+        .env("GIT_ALLOW_PROTOCOL", "none")
         .env(
             "PIP_CONFIG_FILE",
             if cfg!(windows) { "NUL" } else { "/dev/null" },
@@ -350,6 +353,63 @@ for i in report["install"]:
                 "file": file, "size": os.path.getsize(file) if file else None,
                 "requested": bool(i.get("requested")), "yanked": bool(i.get("is_yanked"))})
 print(json.dumps(out))
+"#;
+
+/// Reads what the wheels say they need, before pip does. pip follows an
+/// address in a wheel's `Requires-Dist` (`name @ git+ssh://…`, or a folder
+/// it then builds) even when it only plans. Arguments: the list to write
+/// for pip, the file for the answer, how many of the paths are chosen
+/// wheels, those wheels, and the folders.
+///
+/// pip gets the list and not the folders, because it would also follow the
+/// links of an HTML file it finds in one.
+const SCAN: &str = r#"# hds: scan
+import email, html, json, os, pathlib, sys, zipfile
+links, answer, count = sys.argv[1], sys.argv[2], int(sys.argv[3])
+chosen, folders = sys.argv[4:4 + count], sys.argv[4 + count:]
+def show(text):
+    return text.encode("utf-8", "replace").decode("utf-8")
+def problem(path):
+    try:
+        with zipfile.ZipFile(path) as z:
+            # Every entry, also a second one with the same name.
+            for i in z.infolist():
+                if not i.filename.replace("\\", "/").lower().endswith(".dist-info/metadata"):
+                    continue
+                if i.file_size > 32 * 1024 * 1024:
+                    return "its description is too large"
+                text = z.read(i).decode("utf-8", "replace")
+                for need in email.message_from_string(text).get_all("Requires-Dist") or []:
+                    # Before the markers, `@` only stands for an address.
+                    name, at, _ = str(need).split(";")[0].partition("@")
+                    if at:
+                        return "it takes " + show(" ".join(name.split())) + " from an address"
+    except Exception:
+        return "it cannot be read as a wheel file"
+    return None
+out = {"refused": [], "left_out": []}
+for path in chosen:
+    why = problem(path)
+    if why:
+        out["refused"].append([show(os.path.basename(path)), why])
+found = []
+for folder in folders if not out["refused"] else []:
+    for name in sorted(os.listdir(folder)):
+        path = os.path.join(folder, name)
+        if not name.lower().endswith(".whl") or not os.path.isfile(path):
+            continue
+        why = problem(path)
+        if why:
+            out["left_out"].append([show(name), why])
+        else:
+            found.append(path)
+with open(links, "w", encoding="ascii") as f:
+    f.write("<!DOCTYPE html>\n<html><body>\n")
+    for path in found:
+        f.write('<a href="' + html.escape(pathlib.Path(path).as_uri()) + '">wheel</a>\n')
+    f.write("</body></html>\n")
+with open(answer, "w", encoding="utf-8") as f:
+    json.dump(out, f)
 "#;
 
 /// Which installed packages would no longer have what they need.
@@ -462,6 +522,13 @@ struct Broken {
     name: String,
     needs: String,
     found: Option<String>,
+}
+
+/// File names, each with the reason.
+#[derive(Deserialize)]
+struct Scanned {
+    refused: Vec<(String, String)>,
+    left_out: Vec<(String, String)>,
 }
 
 #[derive(Default, Deserialize)]
@@ -606,14 +673,49 @@ fn folders(source: &Source, wheels: &[PathBuf]) -> KernelResult<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// Ask pip what it would install. Changes nothing.
+/// Write the wheels pip may choose from to `links`. Returns a sentence for
+/// each wheel in the folders that pip is not shown.
+fn scan(
+    env: &Checked,
+    wheels: &[PathBuf],
+    folders: &[PathBuf],
+    files: &Path,
+    links: &Path,
+    ctx: &mut OpCtx,
+) -> KernelResult<Vec<String>> {
+    let answer = files.join("scan.json");
+    let mut cmd = Command::new(&env.python);
+    cmd.current_dir(files);
+    cmd.args(["-I", "-B", "-c", SCAN]).arg(links).arg(&answer);
+    cmd.arg(wheels.len().to_string()).args(wheels).args(folders);
+    let out = ctx.run(cmd, RESOLVE_LIMIT, "Python")?;
+    if !out.success() {
+        return Err(KernelError::Python(out.tail()));
+    }
+    let text = fs::read_to_string(&answer).map_err(|e| KernelError::io(&answer, e))?;
+    let scanned: Scanned =
+        serde_json::from_str(&text).map_err(|e| KernelError::Python(e.to_string()))?;
+    if let Some((name, why)) = scanned.refused.first() {
+        return Err(KernelError::Invalid(format!(
+            "{name} cannot be installed: {why}. Packages come only from wheel files."
+        )));
+    }
+    Ok(scanned
+        .left_out
+        .into_iter()
+        .map(|(name, why)| format!("{name} was not used: {why}."))
+        .collect())
+}
+
+/// Ask pip what it would install, and say which wheels it was not shown.
+/// Changes nothing.
 fn resolve(
     env: &Checked,
     wanted: &Wanted,
     source: &Source,
     stage: Option<&Path>,
     ctx: &mut OpCtx,
-) -> KernelResult<Vec<Reported>> {
+) -> KernelResult<(Vec<Reported>, Vec<String>)> {
     ctx.phase(Phase::Resolving);
     let work = private_folder(stage)?;
     // pip reads local paths relative to its working folder, so it runs in
@@ -622,6 +724,9 @@ fn resolve(
     // to it are absolute.
     let files = private_folder(stage)?;
     let report = files.path().join("report.json");
+    let links = files.path().join("links.html");
+    let from = folders(source, wanted.wheels)?;
+    let left_out = scan(env, wanted.wheels, &from, files.path(), &links, ctx)?;
     let mut cmd = pip(env);
     cmd.current_dir(work.path());
     cmd.args([
@@ -638,9 +743,7 @@ fn resolve(
     if wanted.exact {
         cmd.args(["--no-deps", "--force-reinstall"]);
     }
-    for d in folders(source, wanted.wheels)? {
-        cmd.arg("--find-links").arg(d);
-    }
+    cmd.arg("--find-links").arg(&links);
     if !wanted.requirements.is_empty() {
         // pip reads the checked lines, not the person's file (F17).
         let list = files.path().join("requirements.txt");
@@ -655,8 +758,12 @@ fn resolve(
     let out = ctx.run(cmd, RESOLVE_LIMIT, "pip install")?;
     if !out.success() {
         return Err(KernelError::Python(format!(
-            "pip could not install them offline: {}",
-            out.tail()
+            "pip could not install them offline: {}{}",
+            out.tail(),
+            left_out
+                .iter()
+                .map(|l| format!("\n{l}"))
+                .collect::<String>()
         )));
     }
     let found: Vec<Reported> = ask(&env.python, REPORT, &[&report.to_string_lossy()])?;
@@ -669,7 +776,7 @@ fn resolve(
             r.name
         )));
     }
-    Ok(found)
+    Ok((found, left_out))
 }
 
 /// Sentences about packages a change would leave without what they need.
@@ -780,12 +887,13 @@ pub(crate) fn plan_in(
                 upgrade: *upgrade,
                 exact: false,
             };
-            let found = resolve(env, &wanted, source, stage, ctx)?;
+            let (found, left_out) = resolve(env, &wanted, source, stage, ctx)?;
             (plan.add, plan.change) = divide(found, &packages);
             let set: Vec<_> = plan.installs().cloned().collect();
             if !set.is_empty() {
                 plan.warnings = impact(env, &set, &[])?;
             }
+            plan.warnings.extend(left_out);
             plan.kind = Kind::Install { requirements };
         }
         Request::Uninstall { packages: names } => {
@@ -913,7 +1021,7 @@ fn plan_repair(
             upgrade: false,
             exact: true,
         };
-        let found = resolve(env, &wanted, source, stage, ctx).map_err(|e| match e {
+        let (found, left_out) = resolve(env, &wanted, source, stage, ctx).map_err(|e| match e {
             KernelError::Python(why) => KernelError::Python(format!(
                 "the repair needs the wheel files of {}. {why}",
                 requirements.join(", ")
@@ -921,6 +1029,7 @@ fn plan_repair(
             other => other,
         })?;
         (plan.add, plan.change) = divide(found, packages);
+        plan.warnings.extend(left_out);
     }
     let left = leftovers(env, change, &lost_keys(&lost))?;
     if !left.is_empty() {
