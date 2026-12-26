@@ -161,8 +161,8 @@ pub(crate) fn check_not_changing(root: &Path, name: &str) -> KernelResult<()> {
 /// The lock a kernel on `python` holds, when `python` belongs to one of the
 /// app's environments (its folder's neighbour is `.locks`) or is a private
 /// copy of the bundled Python (its folder has the name of its manifest's
-/// id; without `.locks`, the folder is made). Taken where kernels start, so that no
-/// caller can forget it.
+/// id; without `.locks`, the folder is made). Taken where kernels start, so
+/// that no caller can forget it.
 pub(crate) fn for_kernel(python: &Path) -> KernelResult<Option<EnvLock>> {
     let folder = match crate::target::venv_config(python) {
         Some(config) => config.parent().map(Path::to_path_buf),
@@ -243,6 +243,17 @@ fn any_changing(root: &Path) -> bool {
     })
 }
 
+/// On Windows a pip that goes on after the app was killed does not keep the
+/// lock of its environment: there the folder has to be older than any pip
+/// can be.
+fn maybe_in_use(folder: &fs::DirEntry) -> bool {
+    cfg!(windows)
+        && !folder
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > crate::ops::INSTALL_LIMIT))
+}
+
 /// What cannot be removed now stays for the next operation.
 fn remove_private_folders(stage: &Path) {
     for entry in fs::read_dir(stage).into_iter().flatten().flatten() {
@@ -253,6 +264,7 @@ fn remove_private_folders(stage: &Path) {
         // Not a link: its type is its own here.
         if ours
             && entry.file_type().is_ok_and(|t| t.is_dir())
+            && !maybe_in_use(&entry)
             && let Err(e) = fs::remove_dir_all(entry.path())
         {
             tracing::warn!("the files of an earlier operation could not be removed: {e}");

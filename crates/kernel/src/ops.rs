@@ -249,7 +249,7 @@ fn log(line: Line) -> Progress {
 }
 
 const RESOLVE_LIMIT: Duration = Duration::from_secs(600);
-const INSTALL_LIMIT: Duration = Duration::from_secs(1800);
+pub(crate) const INSTALL_LIMIT: Duration = Duration::from_secs(1800);
 const HELPER_LIMIT: Duration = Duration::from_secs(120);
 
 /// Port 9 (discard) on loopback: nothing answers.
