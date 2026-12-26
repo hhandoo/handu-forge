@@ -85,6 +85,7 @@ class CellError {
   /// Names a file that never existed; the place is in the traceback.
   static final RegExp _nowhere = RegExp(r' \(<ipython-input-[^>]*>, line \d+\)$');
   static final RegExp _place = RegExp(r'Cell In\[(\d+)\], line (\d+)');
+  static final RegExp _heading = RegExp(r'^\S+\s+Traceback \(most recent call last\)$');
   static final RegExp _ruler = RegExp(r'^-+$');
 
   /// "NameError: name 'x' is not defined", in the error's own words.
@@ -99,6 +100,10 @@ class CellError {
     final all = trace.isEmpty ? <String>[] : trace.split('\n');
     if (all.isNotEmpty && _ruler.hasMatch(stripAnsi(all.first))) {
       all.removeAt(0);
+    }
+    if (all.isNotEmpty && _heading.hasMatch(stripAnsi(all.first))) {
+      // The name beside it is in the title.
+      all[0] = 'Traceback (most recent call last)';
     }
     final said = title.split('\n');
     final from = all.length - said.length;

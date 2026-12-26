@@ -2263,6 +2263,7 @@ void main() {
     final shown = tester.widgetList<EditableText>(find.byType(EditableText)).map((EditableText t) => t.controller.text).join('\n');
     expect(shown, contains('In[1], line 3, in f()'));
     expect(shown, isNot(contains('\u001b')));
+    expect(shown, contains('\nTraceback (most recent call last)\n'));
     expect('name \'nope\' is not defined'.allMatches(shown), hasLength(1), reason: 'said once');
 
     expect(find.text('Line 2 of this cell'), findsOneWidget, reason: 'not the line of the other cell');
@@ -2366,10 +2367,19 @@ void main() {
 
   // ---- Markdown -------------------------------------------------------------------------
 
+  testWidgets('a notebook that begins with a note opens with the note as it reads', (WidgetTester tester) async {
+    await pumpNotebooks(tester, withNotebook(<NotebookCellDto>[code('m', '# Title', type: 'markdown')]));
+    await openAnalysis(tester);
+    expect(find.text('Title'), findsOneWidget);
+    expect(find.byKey(key('nb-editor-m')), findsNothing);
+  });
+
   testWidgets('a note can be read while it is selected; Enter and a double click edit it', (WidgetTester tester) async {
     final engine = withNotebook(<NotebookCellDto>[code('m', 'Some words', type: 'markdown'), code('b', '1')]);
     final scope = await pumpNotebooks(tester, engine);
     await openAnalysis(tester);
+    await tapKey(tester, 'nb-preview-m');
+    expect(editing(tester, 'm'), isTrue);
     await tapKey(tester, 'nb-preview-m');
     expect(scope.notebooks.selectedId, 'm');
     expect(find.byKey(key('nb-editor-m')), findsNothing);

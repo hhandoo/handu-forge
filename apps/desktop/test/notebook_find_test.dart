@@ -138,6 +138,22 @@ void main() {
     expect(scope.notebooks.dirty, isFalse, reason: 'looking changes nothing');
   });
 
+  testWidgets('the bar fits a small window with larger text', (WidgetTester tester) async {
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await opened(tester, withNotebook(<NotebookCellDto>[code('a', 'x')]), size: const Size(800, 560));
+    await press(tester, LogicalKeyboardKey.keyH, hold: ctrl);
+    await look(tester, 'x');
+    for (final scale in <double>[1, 1.3]) {
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      await settle(tester);
+      expect(tester.takeException(), isNull, reason: 'text $scale');
+      expect(tester.getSize(find.byKey(key('nb-find-field'))).width, greaterThan(150));
+      for (final k in <String>['nb-find-case', 'nb-find-count', 'nb-find-next', 'nb-find-close', 'nb-replace-field', 'nb-replace-all']) {
+        expect(find.byKey(key(k)).hitTestable(), findsOneWidget, reason: k);
+      }
+    }
+  });
+
   testWidgets('what is found follows the text', (WidgetTester tester) async {
     final scope = await opened(tester, withNotebook(<NotebookCellDto>[code('a', 'x x'), code('b', 'x')]));
     await press(tester, LogicalKeyboardKey.keyF, hold: ctrl);
@@ -210,6 +226,27 @@ void main() {
     await searched(tester);
     expect(scope.notebooks.cell('a')!.source, startsWith('1a 22b\n'));
     expect(scope.notebooks.cell('b')!.source, '333d');
+  });
+
+  testWidgets('a cell can be deleted, and find closed, while a search is under way', (WidgetTester tester) async {
+    final scope = await opened(tester, withNotebook(<NotebookCellDto>[code('a', 'x1'), code('b', 'x2')]));
+    await press(tester, LogicalKeyboardKey.keyF, hold: ctrl);
+    await tapKey(tester, 'nb-find-regex');
+    await look(tester, r'x\d');
+    await searched(tester);
+    expect(countShown(tester), '1 of 2');
+    scope.notebooks
+      ..deleteCell('a')
+      ..setSource('b', 'x3');
+    await tester.pump();
+    expect(countShown(tester), 'Searching…');
+    await tester.pump();
+    await press(tester, LogicalKeyboardKey.escape);
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(key('nb-find-bar')), findsNothing);
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+    await settle(tester);
+    expect(scope.notebooks.cell('b')!.code.matches, isEmpty);
   });
 
   testWidgets('replacing: one, then all, one step of undo in each cell', (WidgetTester tester) async {

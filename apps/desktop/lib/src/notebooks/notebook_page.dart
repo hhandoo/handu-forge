@@ -320,6 +320,10 @@ class _PythonLine extends StatelessWidget {
           ),
           TextButton(
             key: const ValueKey<String>('nb-python-manage'),
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: HdsSpace.xs),
+              textStyle: context.text.bodySmall?.copyWith(fontWeight: FontWeight.w500),
+            ),
             onPressed: () => controller.app.setWorkspace(Workspace.python),
             child: const Text('Manage environments'),
           ),

@@ -738,6 +738,8 @@ class NotebookController extends ChangeNotifier {
     environment = d.environment;
     fingerprint = d.fingerprint;
     selectedId = cells.firstOrNull?.id;
+    // A note at the start is there to be read first.
+    cells.firstOrNull?.previewed = true;
   }
 
   NbCell _own(NbCell c) => c..onEdited = () => _onText(c);

@@ -367,6 +367,10 @@ class NotebookFind extends ChangeNotifier {
       _collect(reveal: reveal);
       return;
     }
+    // Until the search ends, only what is still true of cells that are still here.
+    final on = current;
+    final known = _known();
+    _put(known, on == null ? -1 : known.indexWhere((FindMatch m) => identical(m.cell, on.cell) && m.range == on.range));
     unawaited(_lookApart(open, pattern, reveal: reveal));
   }
 
@@ -391,15 +395,21 @@ class NotebookFind extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Puts together what was found, and finds the place to stand on.
-  void _collect({required bool reveal}) {
-    final cells = notebook.cells;
-    _found.removeWhere((NbCell c, _) => !identical(notebook.cell(c.id), c));
-    final list = <FindMatch>[
-      for (final c in cells)
+  /// What was found in the cells as they are now, in order.
+  List<FindMatch> _known() {
+    final here = notebook.cells.toSet();
+    _found.removeWhere((NbCell c, _) => !here.contains(c));
+    return <FindMatch>[
+      for (final c in notebook.cells)
         if (_found[c] case (final String text, final List<TextRange> ranges) when text == c.source)
           for (final r in ranges) (cell: c, range: r),
     ];
+  }
+
+  /// Puts together what was found, and finds the place to stand on.
+  void _collect({required bool reveal}) {
+    final cells = notebook.cells;
+    final list = _known();
     var at = -1;
     if (list.isNotEmpty) {
       final order = <NbCell, int>{for (var i = 0; i < cells.length; i++) cells[i]: i};
@@ -549,10 +559,12 @@ class NotebookFindBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge(<Listenable>[find, find.notebook]),
-    builder: (BuildContext context, _) => find.open ? _bar(context) : const SizedBox.shrink(),
+    builder: (BuildContext context, _) => find.open
+        ? LayoutBuilder(builder: (BuildContext context, BoxConstraints box) => _bar(context, box.maxWidth))
+        : const SizedBox.shrink(),
   );
 
-  Widget _bar(BuildContext context) {
+  Widget _bar(BuildContext context, double width) {
     final c = context.hds;
     final some = find.matches.isNotEmpty && !find.searching;
     final refusal = find.replaceRefusal;
@@ -604,6 +616,12 @@ class NotebookFindBar extends StatelessWidget {
       overflow: TextOverflow.ellipsis,
       style: context.text.bodySmall?.copyWith(color: find.problem != null || wrong ? c.danger : c.textMuted),
     );
+    // In a small window the options go below, so that the field keeps its room.
+    final narrow = width < MediaQuery.textScalerOf(context).scale(520);
+    final said = Semantics(
+      liveRegion: true,
+      child: Tooltip(message: find.problem ?? '', child: count),
+    );
     const gap = SizedBox(width: HdsSpace.xs);
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{const SingleActivator(LogicalKeyboardKey.escape): find.close},
@@ -627,7 +645,6 @@ class NotebookFindBar extends StatelessWidget {
                 ),
                 gap,
                 Expanded(
-                  flex: 3,
                   child: CallbackShortcuts(
                     bindings: <ShortcutActivator, VoidCallback>{
                       const SingleActivator(LogicalKeyboardKey.enter): find.next,
@@ -644,15 +661,14 @@ class NotebookFindBar extends StatelessWidget {
                   ),
                 ),
                 gap,
-                ...options,
-                const SizedBox(width: HdsSpace.md),
-                Expanded(
-                  flex: 2,
-                  child: Semantics(
-                    liveRegion: true,
-                    child: Tooltip(message: find.problem ?? '', child: count),
+                if (!narrow) ...<Widget>[
+                  ...options,
+                  const SizedBox(width: HdsSpace.md),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(minWidth: 56, maxWidth: width * 0.3),
+                    child: said,
                   ),
-                ),
+                ],
                 ToolbarIconButton(
                   key: const ValueKey<String>('nb-find-previous'),
                   icon: Icons.arrow_upward,
@@ -673,6 +689,16 @@ class NotebookFindBar extends StatelessWidget {
                 ),
               ],
             ),
+            if (narrow)
+              Row(
+                children: <Widget>[
+                  const SizedBox(width: HdsSize.iconButton),
+                  gap,
+                  ...options,
+                  const SizedBox(width: HdsSpace.md),
+                  Expanded(child: said),
+                ],
+              ),
             if (find.replacing)
               Padding(
                 padding: const EdgeInsets.only(top: HdsSpace.xs),
@@ -696,12 +722,12 @@ class NotebookFindBar extends StatelessWidget {
                     const SizedBox(width: HdsSpace.md),
                     for (final (String key, String label, Future<void> Function() run) in <(String, String, Future<void> Function())>[
                       ('nb-replace-one', 'Replace', find.replace),
-                      ('nb-replace-all', 'Replace all', find.replaceAll),
+                      ('nb-replace-all', narrow ? 'All' : 'Replace all', find.replaceAll),
                     ])
                       Padding(
                         padding: const EdgeInsets.only(right: HdsSpace.xs),
                         child: Tooltip(
-                          message: refusal ?? '',
+                          message: refusal ?? (label == 'All' ? 'Replace all' : ''),
                           child: OutlinedButton(
                             key: ValueKey<String>(key),
                             onPressed: find.canReplace ? () => unawaited(run()) : null,
