@@ -50,7 +50,7 @@ Then start Claude Code in that folder and paste:
 
 ## 4. Done recently, in short
 
-**2026-12-26: round B of the next version** (CHANGELOG "Unreleased", ADR-0062, 0067, 0070 and 0072, HDS-204 to 239)
+**2026-12-26: round B of the next version** (CHANGELOG "Unreleased", ADR-0062, 0067, 0070 and 0072, HDS-204 to 244)
 
 - What was built, and what was not tried: DEVELOPMENT_STATUS.md, "Unreleased: round B". The runs: TEST_REPORT.md, "Round B of the next version".
 - Rules that new code must keep: ask `AppPaths` for every folder; never offer to delete an old data folder while `old_folder_needed()` is true, and show the notes of the receipt; take the lock of an environment before changing it; a type in a model belongs to a dialect or is portable.

@@ -70,6 +70,10 @@ Working with data often means a database client, a notebook server, a modelling 
     <td><img src="docs/images/data-quality.png" alt="Data quality rules and their latest results"><br><b>Data quality</b>: rules, scores and failing checks</td>
     <td><img src="docs/images/source-control.png" alt="Source Control showing changes to a notebook cell"><br><b>Source Control</b>: a diff that understands notebook cells</td>
   </tr>
+  <tr>
+    <td><img src="docs/images/notebooks.png" alt="A notebook with a text, a Python and an SQL cell and their results"><br><b>Notebooks</b>: Python and SQL cells side by side</td>
+    <td><img src="docs/images/python.png" alt="A Python environment and its packages"><br><b>Python</b>: environments and their packages</td>
+  </tr>
 </table>
 
 <sub>Screenshots of the real app on Linux (the development version after 0.2.1). The sample data comes from its <a href="apps/desktop/integration_test/ui_tour_test.dart">automated UI tour</a>.</sub>

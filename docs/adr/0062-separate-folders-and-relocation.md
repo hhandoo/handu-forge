@@ -37,4 +37,4 @@ This data is a person's only copy. Versions up to 0.2.1 know nothing of a move a
 - Project files over 4 MB, or that are not text, are not searched for the old folder. The receipt says so.
 - Logs, removed environments and warehouses, and files the app can make again are not copied.
 - A start-up entry written by the new version has `--state-dir`, which `hds-runtime` 0.2.1 does not know. After going back, turn the background runtime off and on in the app. The databases themselves open in 0.2.1.
-- On Windows and macOS the move is compiled and its path rules are tested, but no whole move has run there.
+- On Windows and macOS the move is compiled and its path rules are tested, but no whole move has run there yet. The tests of a whole move are written for both, and first run in CI.

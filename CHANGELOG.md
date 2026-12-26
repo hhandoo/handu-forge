@@ -68,6 +68,7 @@ This version changes how the app looks and starts, gives each kind of data its o
 - Removing a package that comes from the base Python is refused with the reason instead of being reported as done. An environment that cannot be created leaves no folder behind (HDS-214).
 - When the environment of the open notebook is removed, its kernel is stopped and a notice says so (HDS-237).
 - Exports of models, recipes, pipelines and requirements replace a file when you agreed to it, and never otherwise (HDS-238).
+- Changing a note with attached images to code asks first, because the images are then removed from the notebook (HDS-240).
 - The start page fits a small window with very large text (HDS-224).
 - Pipelines and Data Modeler: two fingers on a trackpad pan the view, also above a box (HDS-239). The lineage view zooms out further than one step.
 - **Edits are kept.** Notebooks, recipes, pipelines and data models that cannot be saved stay open with their edits, and so does the project; a notice says why. Saves never overlap. Switching projects saves everything into its own project first. Closing the app saves open work, also what is still being typed, and asks when something cannot be saved. An update is not installed over unsaved work (HDS-150 to HDS-152, HDS-169 to HDS-173, HDS-188).
