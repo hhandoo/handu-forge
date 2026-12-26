@@ -627,7 +627,17 @@ class ModelerController extends ChangeNotifier {
           final fkName = '${singular(parent.name)}_${key.name}';
           var fk = child.columns.where((ColumnDoc c) => c.name.toLowerCase() == fkName.toLowerCase()).firstOrNull;
           if (fk == null) {
-            fk = ColumnDoc(id: m.freshId('${child.id}c'), name: fkName, dataType: key.dataType, nullable: onDelete == 'set_null');
+            fk = ColumnDoc(
+              id: m.freshId('${child.id}c'),
+              name: fkName,
+              dataType: key.dataType,
+              nullable: onDelete == 'set_null',
+              // As resolve_many_to_many does in the engine: the type is exact only with these.
+              extra: <String, Object?>{
+                for (final k in const <String>['native', 'collation'])
+                  if (key.extra[k] case final Object v) k: v,
+              },
+            );
             child.columns.add(fk);
           }
           if (cardinality == 'one_to_one' && !fk.primaryKey) {

@@ -255,6 +255,45 @@ fn cancelled(home: &Path) {
     assert_eq!(status.data_dir, text(&home.join(".local/share/handuforge")));
 }
 
+/// Looking at the data again does not take back a cancel.
+fn cancelled_while_looking() {
+    let mut looking = None;
+    let mut last = None;
+    storage::run_relocation_with(&mut |e| {
+        if looking.is_none() {
+            storage::cancel_relocation();
+            looking = Some(std::thread::spawn(storage::relocation_plan));
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        last = Some(e);
+    });
+    let last = last.expect("last");
+    assert!(last.finished && last.cancelled, "{:?}", last.error);
+    let plan = looking.expect("looking").join().expect("thread");
+    assert!(plan.expect("plan").is_some(), "there is still a move");
+}
+
+/// "Not now", but the app cannot start; then the person moves the data after
+/// all. The attempt to start does not count as another window.
+fn failed_start(home: &Path) {
+    let cache = home
+        .join(".cache")
+        .join(old(home).file_name().expect("name"));
+    std::fs::create_dir_all(home.join(".cache")).expect("dir");
+    std::fs::write(&cache, "in the way").expect("file");
+    assert!(app::init_engine(None).is_err());
+    std::fs::remove_file(&cache).expect("gone");
+    let plan = storage::relocation_plan().expect("plan").expect("a move");
+    assert_eq!(plan.blocked, None);
+
+    std::fs::write(&cache, "in the way").expect("file");
+    assert!(app::init_engine(None).is_err());
+    std::fs::remove_file(&cache).expect("gone");
+    assert_eq!(relocate().pop().expect("last").error, None);
+    let status = app::init_engine(None).expect("engine");
+    assert_eq!(status.data_dir, text(&home.join(".local/share/handuforge")));
+}
+
 /// A given data folder: nothing is moved, and the user's own folders are
 /// left alone.
 fn override_folder(home: &Path) {
@@ -304,6 +343,8 @@ fn one_part() {
         "not_now" => not_now(&home),
         "another_window" => another_window(),
         "cancelled" => cancelled(&home),
+        "cancelled_while_looking" => cancelled_while_looking(),
+        "failed_start" => failed_start(&home),
         "override_folder" => override_folder(&home),
         "out_of_reach" => out_of_reach(&home),
         other => panic!("{other}"),
@@ -324,6 +365,16 @@ fn the_old_folder_is_used_when_the_person_does_not_move_it() {
 #[test]
 fn a_move_can_be_cancelled_and_started_again() {
     Home::new().run("cancelled", &[]);
+}
+
+#[test]
+fn a_cancel_is_kept_while_the_data_is_looked_at_again() {
+    Home::new().run("cancelled_while_looking", &[]);
+}
+
+#[test]
+fn data_can_still_move_after_a_start_that_failed() {
+    Home::new().run("failed_start", &[]);
 }
 
 #[test]

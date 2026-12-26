@@ -959,6 +959,7 @@ void main() {
     expect(columnValue(column(value: '0')), '0');
     expect(columnValue(column(value: "nextval('s')", identity: true)), 'numbered by the database');
     expect(columnValue(column(generated: 'a + 1')), 'calculated: a + 1');
+    expect(columnValue(column(generated: '')), 'calculated', reason: 'SQLite does not say from what');
     expect(columnValue(column(value: 'now()', onUpdate: 'now()')), 'now(), on update now()');
 
     ConstraintInfoDto key({String? schema, String? onDelete, bool enforced = true}) => ConstraintInfoDto(

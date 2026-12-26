@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `display`, `displays`, `ensure_projects_dir`, `finish_move`, `folders_for`, `folders_to_open`, `folders`, `progress_dto`, `receipt_dto`, `signed`
+// These functions are ignored because they are not marked as `pub`: `display`, `displays`, `ensure_projects_dir`, `finish_move`, `folders_for`, `folders_to_open`, `folders`, `look`, `progress_dto`, `receipt_dto`, `signed`, `with_old_data`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `run_relocation_with`
 
 Future<StorageInfoDto> storageInfo() =>

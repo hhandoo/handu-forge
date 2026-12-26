@@ -1384,7 +1384,7 @@ Widget _table(BuildContext context, List<String> headers, List<List<String>> row
 
 /// Where the value of a new row comes from when none is given.
 String columnValue(ColumnInfoDto c) => <String>[
-  if (c.generated case final String g) 'calculated: $g',
+  if (c.generated case final String g) g.isEmpty ? 'calculated' : 'calculated: $g',
   if (c.identity) 'numbered by the database',
   if (c.generated == null && !c.identity && c.defaultValue != null) c.defaultValue!,
   if (c.onUpdate case final String u) 'on update $u',

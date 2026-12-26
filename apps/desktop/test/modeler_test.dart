@@ -1369,6 +1369,23 @@ void main() {
       expect(c.toMap()['data_type'], 'varchar(9)');
     });
 
+    testWidgets('gives a new foreign key column the exact type of its key', (WidgetTester tester) async {
+      final engine = FakeEngine();
+      final scope = await pumpModeler(tester, engine);
+      final m = open();
+      final parent = m.entities.first;
+      final child = EntityDoc(id: 'new', name: 'new');
+      parent.primaryKey.single.extra.addAll(<String, Object?>{'native': 'sqlite', 'collation': 'NOCASE'});
+      m.entities.add(child);
+      engine.modelFiles[m.id] = m.toJson();
+      await scope.modeler.open(m.id);
+      scope.modeler.addRelationship(parent.id, 'new', 'one_to_many');
+      final fk = scope.modeler.model!.entity('new')!.columns.single;
+      expect(fk.dataType, parent.primaryKey.single.dataType);
+      expect(fk.extra, <String, Object?>{'native': 'sqlite', 'collation': 'NOCASE'}, reason: 'but it is not numbered');
+      await scope.modeler.flush();
+    });
+
     test('set default is an action that has a name', () {
       expect(RelationshipDoc.actions, contains('set_default'));
       expect(RelationshipDoc.actionLabel('set_default'), 'Set default');

@@ -157,7 +157,8 @@ fn displays(paths: &[PathBuf]) -> Vec<String> {
 static OPENED: Mutex<Option<Resolved>> = Mutex::new(None);
 
 /// Tells windows that would move the data that this one uses the old folder.
-/// Kept until the app ends.
+/// Kept until the app ends, or until the data is to move after a start that
+/// failed.
 static OLD_FOLDER: Mutex<Option<OldFolderInUse>> = Mutex::new(None);
 
 /// The folders `init_engine` uses, or would use.
@@ -286,13 +287,29 @@ pub fn set_projects_dir(dir: Option<String>) -> Result<StorageInfoDto> {
 
 static CANCEL: AtomicBool = AtomicBool::new(false);
 
+/// Look at the data of an earlier version or move it: one at a time, so that
+/// none takes back the cancel of another, and not once the engine has
+/// started.
+fn with_old_data<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
+    state::before_init(|| {
+        CANCEL.store(false, Ordering::SeqCst);
+        // Left by a start that failed; it would look like another window.
+        *OLD_FOLDER.lock() = None;
+        work()
+    })
+}
+
 /// The data of an earlier version that has to move; none when there is
 /// nothing to do or the engine has started. Changes nothing.
 pub fn relocation_plan() -> Result<Option<RelocationPlanDto>> {
+    let planned = with_old_data(look);
     if state::get().is_ok() {
         return Ok(None);
     }
-    CANCEL.store(false, Ordering::SeqCst);
+    planned
+}
+
+fn look() -> Result<Option<RelocationPlanDto>> {
     let folders = folders_for(None)?;
     let Some(plan) = hds_relocate::plan(&folders, &runtime_control(), &CANCEL)? else {
         return Ok(None);
@@ -328,14 +345,13 @@ pub fn run_relocation(sink: StreamSink<RelocationProgressDto>) {
 /// `run_relocation` with events passed to `emit` (used by tests).
 #[frb(ignore)]
 pub fn run_relocation_with(emit: &mut dyn FnMut(RelocationProgressDto)) {
-    CANCEL.store(false, Ordering::SeqCst);
     let mut last = progress_dto(Progress {
         phase: hds_relocate::Phase::Checking,
         done_bytes: 0,
         total_bytes: 0,
         item: String::new(),
     });
-    let moved = state::before_init(|| {
+    let moved = with_old_data(|| {
         let folders = folders_for(None)?;
         let host = runtime_control();
         let Some(plan) = hds_relocate::plan(&folders, &host, &CANCEL)? else {

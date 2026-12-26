@@ -470,8 +470,9 @@ abstract interface class Engine {
   /// Pythons on this computer, found only when asked for.
   Future<List<PythonCandidateDto>> pythonDiscover();
 
-  /// The environments the open project's notebooks name, and which of this
-  /// computer's each one means ([pythonEnvBind]; null: the one of that name).
+  /// The environments the open project describes, or for whose names one of
+  /// this computer's was chosen ([pythonEnvBind]; null: the one of that name).
+  /// Names that only its notebooks use are not among them.
   Future<List<PythonProjectEnvDto>> pythonProjectEnvs();
   Future<void> pythonEnvBind(String declared, String? local);
 
@@ -517,8 +518,9 @@ abstract interface class Engine {
   /// Offers the move again when the app starts next.
   Future<void> retryRelocationAtNextStart();
 
-  /// Sets aside what an attempt left, so that the next one begins anew.
-  /// Returns where that went.
+  /// Deletes what attempts copied so far, so that the next one begins anew.
+  /// Returns the copies of projects that are in the new projects folder
+  /// already: they stay, because they may have been used since.
   Future<List<String>> relocationStartOver();
   Future<void> acknowledgeRelocation();
   Future<List<NotebookSummaryDto>> notebooksList();
