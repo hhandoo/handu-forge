@@ -16,6 +16,8 @@ Every notebook uses the bundled Python or an environment made from it. A link in
 - **Kernels use only their own packages.** `PYTHONNOUSERSITE` is set for kernels and what they start.
 - **The release is checked.** `scripts/ci/smoke-bundle.sh` compares the packaged runtime with its list, tries a `pip install`, expects pip's refusal, and compares again.
 
+- **Locks (added 2026-12-26).** A kernel holds a shared lock on its environment, or on the private copy of Python it runs on, and a change holds the only one ([ADR-0067](0067-finding-python-and-project-environments.md)).
+
 ## Consequences
 
 - This finds damage and accidents. It is no protection against someone who can write to the installation: they could change the list and the app too.

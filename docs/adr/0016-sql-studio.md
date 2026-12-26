@@ -1,6 +1,6 @@
 # ADR-0016: SQL Studio: statement-by-statement runs and editor intelligence in Dart
 
-- **Status:** Accepted
+- **Status:** Accepted. The editor is now shared with notebooks ([ADR-0072](0072-one-code-editor.md)).
 - **Date:** 2026-12-18
 
 ## Context

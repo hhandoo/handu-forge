@@ -13,6 +13,8 @@
 
 - **core**: path resolution, network policy matrix (offline / update checks / DB block), redaction.
 - **metadata**: fresh migration, upgrade with pre-migration backup and row preservation, failed migration rollback leaves the original intact, newer schema refused, preferences and recent projects.
+- **relocate**: a whole move from a made-up old folder, each way it can be refused, interrupted or killed, and the old folder compared byte for byte.
+- **code_editor** (Dart package): editing rules, undo history, line numbers, Python colors.
 - **project**: create/open/rename, refuse overwrite, missing folder recovery, integrity issues, Save As copy (WAL-safe), saved queries and history, newer format refused.
 - **credentials** (11 tests): session vault, secret redaction, reference format; sealing round trip, wrong passphrase, tampering, fresh nonces/salts, hostile KDF parameters refused; encrypted credential file create/lock/unlock/delete, 0600 permissions, no plaintext in the file, passphrase change re-encrypts, swapped entries refused.
 - **metadata** connections: profile CRUD, credential-store validation, unique copy names, nested folders, cycle refusal, folder deletion keeps connections.

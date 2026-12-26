@@ -12,6 +12,7 @@ Decision record: [ADR-0016](../adr/0016-sql-studio.md).
 | Piece | Where | Role |
 | --- | --- | --- |
 | Tokenizer, statement ranges, data-change check, formatter, completion | `packages/sql_editor` (`tokenizer.dart`, `statements.dart`, `classify.dart`, `formatter.dart`, `completion.dart`, `signature.dart`) | Pure Dart, run per keystroke, unit-tested in the package |
+| Line numbers, colors, find and problem marks, undo history | `packages/code_editor` (`gutter.dart`, `code_controller.dart`, `code_history.dart`) | Shared with notebook cells; `sql_editor` gives it the SQL tokens (ADR-0072) |
 | `Driver::explain_sql` | `crates/connectors` | Plan-only statement per engine, or none |
 | `explain_sql`, `sql_session_catalog`, `clear_query_history`, `save_query(target)` | `crates/bridge/src/api` | FFI surface |
 | History for connection queries | `execute_on_connection` | Records `ok` / `error` / `cancelled` under the connection id when a project is open |

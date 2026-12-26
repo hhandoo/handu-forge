@@ -43,7 +43,7 @@ The app itself adds no network path for notebooks (ADR-0025):
 
 - **Kernels use local channels only.** The app talks to a kernel over ZeroMQ with every message HMAC-signed with a per-kernel key: on Linux and macOS over Unix sockets in a private folder, on Windows over 127.0.0.1 ports that ipykernel binds itself.
 - **Python packages are installed offline.** pip always runs with `--no-index`, `--only-binary :all:`, `PIP_NO_INDEX=1`, and `PIP_CONFIG_FILE` set to the null device. Inputs are wheel files and folders the person picks.
-- **Nothing is downloaded,** and the app never looks for Python on the system: the person chooses an interpreter.
+- **Nothing is downloaded,** and the app looks for Python on this computer only when the person presses **Find Python** ([ADR-0067](../adr/0067-finding-python-and-project-environments.md)).
 
 **Enforcement over user code (D14, ADR-0047):**
 

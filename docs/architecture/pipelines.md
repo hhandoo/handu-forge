@@ -157,9 +157,9 @@ The inspector picks the notebook from the project's and takes the parameters as 
 
 ### Data quality activities
 
-Decision record: [ADR-0032](../adr/0032-data-quality-activity-and-trigger.md). The activity checks the project's data-quality rules ([quality.md](quality.md)) and records the results like the Catalogue does, with `started_by = pipeline:<run id>:<pipeline id>`.
+Decision record: [ADR-0032](../adr/0032-data-quality-activity-and-trigger.md). The activity checks the project's data-quality rules ([quality.md](quality.md)) and records the results like the Catalog does, with `started_by = pipeline:<run id>:<pipeline id>`.
 
-- It fails when a chosen rule failed, could not be checked, or was skipped (custom SQL not approved on this computer). With `fail_on: warning`, warnings fail it too. The message names up to five rules and the quality run, for example `1 of 3 data-quality rules did not pass: "Emails present" failed (quality run 7; see Catalogue, Quality)`.
+- It fails when a chosen rule failed, could not be checked, or was skipped (custom SQL not approved on this computer). With `fail_on: warning`, warnings fail it too. The message names up to five rules and the quality run, for example `1 of 3 data-quality rules did not pass: "Emails present" failed (quality run 7; see Catalog, Quality)`.
 - On success its output is `{quality_run, rules, passed, warnings, failed, errors, skipped}`.
 - A chosen rule that no longer exists, a table without rules, and rules that are all turned off fail it before anything is checked.
 - The project database is opened without migrating it. A project at an older schema is refused until the app opens it once.

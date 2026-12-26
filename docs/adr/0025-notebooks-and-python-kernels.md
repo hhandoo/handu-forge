@@ -1,6 +1,6 @@
 # ADR-0025: Notebooks: Jupyter kernels over our own ZeroMQ layer, offline pip environments, trust by code fingerprint, and an SDK over stdin
 
-- **Status:** Accepted
+- **Status:** Accepted. Python can be looked for on request since [ADR-0067](0067-finding-python-and-project-environments.md).
 - **Date:** 2026-12-19
 
 ## Context

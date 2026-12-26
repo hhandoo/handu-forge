@@ -1,6 +1,6 @@
 # ADR-0060: Windows and macOS return to the release pipeline
 
-- Status: Accepted; the Windows and macOS jobs have not run yet
+- Status: Accepted; the Windows and macOS jobs have not run yet. The copy of a sandboxed alpha's data at the first start is replaced by [ADR-0062](0062-separate-folders-and-relocation.md).
 - Date: 2026-12-24
 - Supersedes: the "Linux only" part of [ADR-0056](0056-linux-only-release-pipeline.md). Its rule that a release publishes exactly what CI tested stays.
 
