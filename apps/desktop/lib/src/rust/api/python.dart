@@ -58,8 +58,17 @@ Future<void> pythonEnvAcceptBase({required String name}) =>
     RustLib.instance.api.crateApiPythonPythonEnvAcceptBase(name: name);
 
 /// Write `name==version` lines for the environment's own packages to `path`.
-Future<void> pythonEnvExport({required String name, required String path}) =>
-    RustLib.instance.api.crateApiPythonPythonEnvExport(name: name, path: path);
+/// An existing file is refused unless `overwrite` says that the person agreed
+/// to replace it.
+Future<void> pythonEnvExport({
+  required String name,
+  required String path,
+  required bool overwrite,
+}) => RustLib.instance.api.crateApiPythonPythonEnvExport(
+  name: name,
+  path: path,
+  overwrite: overwrite,
+);
 
 /// Move the environment aside (to `.deleted/`); nothing is erased.
 Future<String> pythonEnvRetire({required String name}) =>

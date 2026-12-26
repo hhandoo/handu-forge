@@ -47,13 +47,16 @@ Future<String> loadModelVersion({required String path}) =>
 Future<String> importModelFile({required String path}) =>
     RustLib.instance.api.crateApiModelerImportModelFile(path: path);
 
-/// Write the model to `path`; refuses to replace an existing file.
+/// Write the model to `path`. An existing file is refused unless `overwrite`
+/// says that the person agreed to replace it.
 Future<void> exportModelFile({
   required String modelJson,
   required String path,
+  required bool overwrite,
 }) => RustLib.instance.api.crateApiModelerExportModelFile(
   modelJson: modelJson,
   path: path,
+  overwrite: overwrite,
 );
 
 Future<List<ModelIssueDto>> validateModel({required String modelJson}) =>
@@ -94,6 +97,19 @@ Future<List<String>> modelBridgeCandidates({required String modelJson}) =>
 Future<List<ModelDialectDto>> listModelDialects() =>
     RustLib.instance.api.crateApiModelerListModelDialects();
 
+/// How the DDL of `dialect` writes the type of a column. `native` is the
+/// dialect the type is spelled in; none for a portable one. None when the
+/// text is not a type, which validation reports.
+ColumnTypeDdlDto? columnTypeDdl({
+  required String dataType,
+  String? native,
+  required String dialect,
+}) => RustLib.instance.api.crateApiModelerColumnTypeDdl(
+  dataType: dataType,
+  native: native,
+  dialect: dialect,
+);
+
 /// The model for another dialect, with what that changes. Nothing is saved.
 Future<ConvertResultDto> convertModelTypes({
   required String modelJson,
@@ -115,18 +131,21 @@ Future<ModelExportDto> exportModelText({
   entityIds: entityIds,
 );
 
-/// Like [`export_model_text`], into the new file `path`. Refuses to replace
-/// one. Returns the warnings.
+/// Like [`export_model_text`], into the file `path`. An existing one is
+/// refused unless `overwrite` says that the person agreed to replace it.
+/// Returns the warnings.
 Future<List<String>> exportModelTextFile({
   required String modelJson,
   required String format,
   List<String>? entityIds,
   required String path,
+  required bool overwrite,
 }) => RustLib.instance.api.crateApiModelerExportModelTextFile(
   modelJson: modelJson,
   format: format,
   entityIds: entityIds,
   path: path,
+  overwrite: overwrite,
 );
 
 Future<String> autoLayoutModel({required String modelJson}) =>
@@ -214,6 +233,36 @@ class ColumnPairDto {
           runtimeType == other.runtimeType &&
           parent == other.parent &&
           child == other.child;
+}
+
+/// How a dialect's DDL writes the type of a column.
+class ColumnTypeDdlDto {
+  final String sql;
+
+  /// What this spelling cannot hold; none when nothing is lost.
+  final String? loss;
+
+  /// The dialect has nothing like the type: `sql` is the text as it was,
+  /// which it will not accept.
+  final bool unavailable;
+
+  const ColumnTypeDdlDto({
+    required this.sql,
+    this.loss,
+    required this.unavailable,
+  });
+
+  @override
+  int get hashCode => sql.hashCode ^ loss.hashCode ^ unavailable.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ColumnTypeDdlDto &&
+          runtimeType == other.runtimeType &&
+          sql == other.sql &&
+          loss == other.loss &&
+          unavailable == other.unavailable;
 }
 
 class ConvertResultDto {

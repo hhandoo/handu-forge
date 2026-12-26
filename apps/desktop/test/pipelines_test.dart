@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter_test/flutter_test.dart';
@@ -797,6 +798,35 @@ void main() {
       expect(canvas.contains(r.topLeft) && canvas.contains(r.bottomRight), isTrue, reason: '$id is in view after Fit');
       expect(r.overlaps(tester.getRect(find.byKey(key('pipe-minimap')))), isFalse, reason: 'the overview does not cover $id');
     }
+  });
+
+  testWidgets('an export replaces an existing file only when the person agrees', (WidgetTester tester) async {
+    final dir = Directory.systemTemp.createTempSync('hds-export');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File('${dir.path}/nightly.hdp.json')..writeAsStringSync('mine');
+    final other = '${dir.path}/new.hdp.json';
+    final engine = FakeEngine()..existingFiles.add(file.path);
+    final scope = await pumpPipelines(tester, engine, dialogs: QueueDialogs()..saves.addAll(<String>[file.path, file.path, other]));
+    await scope.pipelines.create('Nightly');
+    await tester.pumpAndSettle();
+    Iterable<String> exports() => engine.calls.where((String c) => c.startsWith('exportPipelineFile'));
+    Future<void> export() async {
+      await tester.tap(find.byTooltip('More'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Export pipeline file…'));
+      await tester.pumpAndSettle();
+    }
+
+    for (final answer in <String>['Cancel', 'Replace']) {
+      await export();
+      expect(find.text('Replace existing file?'), findsOneWidget);
+      expect(exports(), isEmpty);
+      await tester.tap(find.text(answer));
+      await tester.pumpAndSettle();
+    }
+    expect(exports(), <String>['exportPipelineFile:${file.path}:replace']);
+    await export();
+    expect(exports().last, 'exportPipelineFile:$other', reason: 'nobody was asked about a new file');
   });
 
   testWidgets('two fingers on a trackpad move the view, also above a box and its handle', (WidgetTester tester) async {

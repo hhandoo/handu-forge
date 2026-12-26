@@ -145,6 +145,16 @@ pub struct TypeChangeDto {
     pub loss: Option<String>,
 }
 
+/// How a dialect's DDL writes the type of a column.
+pub struct ColumnTypeDdlDto {
+    pub sql: String,
+    /// What this spelling cannot hold; none when nothing is lost.
+    pub loss: Option<String>,
+    /// The dialect has nothing like the type: `sql` is the text as it was,
+    /// which it will not accept.
+    pub unavailable: bool,
+}
+
 pub struct ConvertResultDto {
     pub model_json: String,
     pub changes: Vec<TypeChangeDto>,
@@ -297,9 +307,10 @@ pub fn import_model_file(path: String) -> Result<String> {
     )?)
 }
 
-/// Write the model to `path`; refuses to replace an existing file.
-pub fn export_model_file(model_json: String, path: String) -> Result<()> {
-    hds_modeler::export_model(&parse(&model_json)?, Path::new(&path))?;
+/// Write the model to `path`. An existing file is refused unless `overwrite`
+/// says that the person agreed to replace it.
+pub fn export_model_file(model_json: String, path: String, overwrite: bool) -> Result<()> {
+    hds_modeler::export_model(&parse(&model_json)?, Path::new(&path), overwrite)?;
     Ok(())
 }
 
@@ -451,6 +462,27 @@ pub fn list_model_dialects() -> Vec<ModelDialectDto> {
         .collect()
 }
 
+/// How the DDL of `dialect` writes the type of a column. `native` is the
+/// dialect the type is spelled in; none for a portable one. None when the
+/// text is not a type, which validation reports.
+#[flutter_rust_bridge::frb(sync)]
+pub fn column_type_ddl(
+    data_type: String,
+    native: Option<String>,
+    dialect: String,
+) -> Option<ColumnTypeDdlDto> {
+    let native = match native {
+        Some(token) => Some(Dialect::from_token(&token)?),
+        None => None,
+    };
+    let r = hds_modeler::types::spelling(&data_type, native, Dialect::from_token(&dialect)?)?;
+    Some(ColumnTypeDdlDto {
+        sql: r.sql,
+        loss: r.loss,
+        unavailable: r.unavailable,
+    })
+}
+
 /// The model for another dialect, with what that changes. Nothing is saved.
 pub fn convert_model_types(model_json: String, dialect: String) -> Result<ConvertResultDto> {
     let done = hds_modeler::convert(&parse(&model_json)?, dialect_of(&dialect)?);
@@ -501,17 +533,21 @@ pub fn export_model_text(
     )
 }
 
-/// Like [`export_model_text`], into the new file `path`. Refuses to replace
-/// one. Returns the warnings.
+/// Like [`export_model_text`], into the file `path`. An existing one is
+/// refused unless `overwrite` says that the person agreed to replace it.
+/// Returns the warnings.
 pub fn export_model_text_file(
     model_json: String,
     format: String,
     entity_ids: Option<Vec<String>>,
     path: String,
+    overwrite: bool,
 ) -> Result<Vec<String>> {
     let only: Option<HashSet<String>> = entity_ids.map(|ids| ids.into_iter().collect());
     let (model, format) = (parse(&model_json)?, export_format(&format)?);
-    hds_modeler::export_file(&model, format, only.as_ref(), Path::new(&path)).map_err(|e| match e {
+    let written =
+        hds_modeler::export_file(&model, format, only.as_ref(), Path::new(&path), overwrite);
+    written.map_err(|e| match e {
         ExportError::Invalid(issues) => {
             let why: Vec<_> = issues.into_iter().map(|i| i.message).collect();
             anyhow!("the model has errors: {}", why.join("; "))
@@ -802,6 +838,49 @@ mod tests {
             assert!(hds_modeler::is_safe_id(&id), "{id}");
             assert_eq!(id.len(), 13);
         }
+    }
+
+    #[test]
+    fn a_type_is_spelled_as_the_ddl_writes_it() {
+        let spelled = |ty: &str, native: Option<&str>, dialect: &str| {
+            column_type_ddl(ty.into(), native.map(Into::into), dialect.into())
+                .map(|d| (d.sql, d.loss.is_some(), d.unavailable))
+        };
+        let is = |sql: &str, loss, unavailable| Some((sql.to_string(), loss, unavailable));
+        assert_eq!(
+            spelled("decimal(10,2)", None, "postgres"),
+            is("NUMERIC(10,2)", false, false)
+        );
+        assert_eq!(
+            spelled("int unsigned", Some("mysql"), "mysql"),
+            is("int unsigned", false, false),
+            "its own type stays as it was read"
+        );
+        assert_eq!(
+            spelled("int unsigned", Some("mysql"), "postgres"),
+            is("BIGINT", false, false)
+        );
+        assert_eq!(
+            spelled("enum('a','bb')", Some("mysql"), "postgres"),
+            is("VARCHAR(2)", true, false)
+        );
+        assert_eq!(
+            spelled("interval", Some("postgres"), "sqlite"),
+            is("interval", false, true)
+        );
+        for bad in [("int; drop", None, "sqlite"), ("int", None, "nope")] {
+            assert_eq!(spelled(bad.0, bad.1, bad.2), None, "{bad:?}");
+        }
+        assert_eq!(spelled("int", Some("nope"), "sqlite"), None);
+
+        // The same as in the script.
+        let mut m = DataModel::new("m1", "x", Dialect::Postgres);
+        m.entities.push(hds_modeler::Entity {
+            columns: vec![hds_modeler::Column::new("c1", "a", "decimal(10,2)")],
+            ..hds_modeler::Entity::new("e1", "t")
+        });
+        let ddl = generate_model_ddl(to_json(&m).expect("json")).expect("result");
+        assert!(ddl.ddl.expect("ddl").contains("\"a\" NUMERIC(10,2)"));
     }
 
     #[test]

@@ -180,7 +180,7 @@ fn models_are_imported_brought_up_to_date_checked_and_written_as_text() {
     assert_eq!(parsed(&converted.model_json)["dialect"], "postgres");
     assert!(md::convert_model_types(fresh.model_json.clone(), "nope".into()).is_err());
 
-    // As text, whole or a part of it; a file is never replaced.
+    // As text, whole or a part of it; a file is replaced only when agreed.
     let text = |format: &str, only: Option<Vec<String>>| {
         md::export_model_text(fresh.model_json.clone(), format.into(), only)
     };
@@ -205,10 +205,21 @@ fn models_are_imported_brought_up_to_date_checked_and_written_as_text() {
     assert!(part.contains("items") && !part.contains("orders"));
     assert!(text("docx", None).is_err());
     let out = dir.path().join("shop.dbml").display().to_string();
-    let write =
-        || md::export_model_text_file(fresh.model_json.clone(), "dbml".into(), None, out.clone());
-    write().expect("write");
-    assert!(write().is_err());
+    let write = |format: &str, overwrite| {
+        let model = fresh.model_json.clone();
+        md::export_model_text_file(model, format.into(), None, out.clone(), overwrite)
+    };
+    let written = || std::fs::read_to_string(&out).expect("read");
+    write("dbml", false).expect("write");
+    let dbml = written();
+    assert!(write("mermaid", false).is_err());
+    assert_eq!(written(), dbml);
+    write("mermaid", true).expect("agreed to");
+    assert_ne!(written(), dbml);
+    let model = |overwrite| md::export_model_file(fresh.model_json.clone(), out.clone(), overwrite);
+    assert!(model(false).is_err());
+    model(true).expect("agreed to");
+    assert_eq!(parsed(&written())["id"], parsed(&fresh.model_json)["id"]);
 
     // The older call, for a whole schema.
     let all = md::reverse_engineer_model(id.clone(), "main".into(), None, String::new());

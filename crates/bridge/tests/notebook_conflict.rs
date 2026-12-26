@@ -107,6 +107,19 @@ fn a_file_changed_outside_is_not_replaced_without_a_copy() {
         assert!(kept.iter().any(|k| k == text), "{text}");
     }
 
+    // The list names the environment, and reading it is not the editor's
+    // having seen the file.
+    let theirs = {
+        let mut v: serde_json::Value = serde_json::from_str(&theirs).expect("json");
+        v["metadata"]["hds"]["environment"] = "etl".into();
+        v.to_string()
+    };
+    std::fs::write(&file, &theirs).expect("write");
+    let listed = nb::notebooks_list().expect("list");
+    assert_eq!(listed[0].environment.as_deref(), Some("etl"));
+    let r = nb::notebook_save(holding(&mine, "x = 5"), false).expect("save");
+    assert!(r.conflict, "nobody has seen what is there");
+
     // Opened again, the editor holds what is on disk.
     std::fs::write(&file, &theirs).expect("write");
     let again = nb::notebook_open(mine.path.clone()).expect("open");

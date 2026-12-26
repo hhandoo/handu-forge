@@ -121,6 +121,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CatalogTermDto dco_decode_box_autoadd_catalog_term_dto(dynamic raw);
 
   @protected
+  ColumnTypeDdlDto dco_decode_box_autoadd_column_type_ddl_dto(dynamic raw);
+
+  @protected
   ConnectionSettingsDto dco_decode_box_autoadd_connection_settings_dto(
     dynamic raw,
   );
@@ -276,6 +279,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ColumnProfileDto dco_decode_column_profile_dto(dynamic raw);
+
+  @protected
+  ColumnTypeDdlDto dco_decode_column_type_ddl_dto(dynamic raw);
 
   @protected
   ComponentVersion dco_decode_component_version(dynamic raw);
@@ -873,6 +879,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool? dco_decode_opt_box_autoadd_bool(dynamic raw);
 
   @protected
+  ColumnTypeDdlDto? dco_decode_opt_box_autoadd_column_type_ddl_dto(dynamic raw);
+
+  @protected
   ConnectionSettingsDto? dco_decode_opt_box_autoadd_connection_settings_dto(
     dynamic raw,
   );
@@ -1311,6 +1320,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ColumnTypeDdlDto sse_decode_box_autoadd_column_type_ddl_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ConnectionSettingsDto sse_decode_box_autoadd_connection_settings_dto(
     SseDeserializer deserializer,
   );
@@ -1500,6 +1514,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ColumnProfileDto sse_decode_column_profile_dto(SseDeserializer deserializer);
+
+  @protected
+  ColumnTypeDdlDto sse_decode_column_type_ddl_dto(SseDeserializer deserializer);
 
   @protected
   ComponentVersion sse_decode_component_version(SseDeserializer deserializer);
@@ -2285,6 +2302,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer);
 
   @protected
+  ColumnTypeDdlDto? sse_decode_opt_box_autoadd_column_type_ddl_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ConnectionSettingsDto? sse_decode_opt_box_autoadd_connection_settings_dto(
     SseDeserializer deserializer,
   );
@@ -2824,6 +2846,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_column_type_ddl_dto(
+    ColumnTypeDdlDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_connection_settings_dto(
     ConnectionSettingsDto self,
     SseSerializer serializer,
@@ -3075,6 +3103,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_column_profile_dto(
     ColumnProfileDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_column_type_ddl_dto(
+    ColumnTypeDdlDto self,
     SseSerializer serializer,
   );
 
@@ -4100,6 +4134,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_column_type_ddl_dto(
+    ColumnTypeDdlDto? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_connection_settings_dto(

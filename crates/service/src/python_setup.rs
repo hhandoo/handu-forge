@@ -30,8 +30,8 @@ use serde::{Deserialize, Serialize};
 pub const PREF_PYTHON: &str = "python.interpreter";
 
 /// Why nothing runs when [`base_python`] finds no Python.
-pub const NO_PYTHON: &str = "no Python is set up: choose a Python 3 interpreter with ipykernel in \
-                             Notebooks > Python";
+pub const NO_PYTHON: &str = "no Python is set up: choose a Python 3 interpreter with ipykernel on \
+                             the Python page";
 
 /// Where the base Python came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

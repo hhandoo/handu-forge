@@ -394,6 +394,9 @@ class NotebookSummaryDto {
   final String name;
   final int cells;
   final String modified;
+
+  /// The environment its kernel uses, as in the file.
+  final String? environment;
   final String? error;
 
   const NotebookSummaryDto({
@@ -401,6 +404,7 @@ class NotebookSummaryDto {
     required this.name,
     required this.cells,
     required this.modified,
+    this.environment,
     this.error,
   });
 
@@ -410,6 +414,7 @@ class NotebookSummaryDto {
       name.hashCode ^
       cells.hashCode ^
       modified.hashCode ^
+      environment.hashCode ^
       error.hashCode;
 
   @override
@@ -421,6 +426,7 @@ class NotebookSummaryDto {
           name == other.name &&
           cells == other.cells &&
           modified == other.modified &&
+          environment == other.environment &&
           error == other.error;
 }
 

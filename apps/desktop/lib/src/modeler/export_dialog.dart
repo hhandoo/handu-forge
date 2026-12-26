@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app/app_controller.dart' show describeError;
+import '../app/export_place.dart';
 import '../app/scope.dart';
 import '../engine/engine.dart';
 import 'modeler_controller.dart';
@@ -95,12 +96,13 @@ class _ExportDialogState extends State<_ExportDialog> {
 
   Future<void> _save() async {
     final ctl = widget.controller;
-    final path = await AppScope.of(context).dialogs.saveLocation(
+    final to = await askExportPlace(
+      context,
       suggestedName: '${ctl.model?.name ?? 'model'}.${_format.extension}',
       label: _format.label,
       extensions: <String>[_format.extension],
     );
-    if (path != null && await ctl.exportTextFile(_format.token, path, only: _only) && mounted) {
+    if (to != null && await ctl.exportTextFile(_format.token, to.path, only: _only, overwrite: to.overwrite) && mounted) {
       Navigator.of(context).pop();
     }
   }

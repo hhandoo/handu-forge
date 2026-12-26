@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app/app_controller.dart' show describeTime;
+import '../app/export_place.dart';
 import '../app/save_problem.dart';
 import '../app/scope.dart';
 import '../connections/connection_dialogs.dart';
@@ -370,10 +371,9 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
     if (m == null) {
       return;
     }
-    final path = await AppScope.of(context).dialogs
-        .saveLocation(suggestedName: '${m.name}.hdm.json', label: 'Data model', extensions: const <String>['json']);
-    if (path != null) {
-      await _ctl.exportFile(path);
+    final to = await askExportPlace(context, suggestedName: '${m.name}.hdm.json', label: 'Data model', extensions: const <String>['json']);
+    if (to != null) {
+      await _ctl.exportFile(to.path, overwrite: to.overwrite);
     }
   }
 

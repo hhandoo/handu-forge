@@ -334,8 +334,13 @@ fn notebooks_run_with_trust_the_sdk_and_sql_cells() {
         .expect("no ipykernel");
     assert!(e.to_string().contains("ipykernel"), "{e}");
     let out = dir.path().join("req.txt");
-    python::python_env_export("bare".into(), out.display().to_string()).expect("export");
-    assert!(out.is_file());
+    std::fs::write(&out, "mine").expect("write");
+    let export =
+        |overwrite| python::python_env_export("bare".into(), out.display().to_string(), overwrite);
+    assert!(export(false).is_err());
+    assert_eq!(std::fs::read_to_string(&out).expect("read"), "mine");
+    export(true).expect("agreed to");
+    assert_ne!(std::fs::read_to_string(&out).expect("read"), "mine");
     python::python_env_retire("bare".into()).expect("retire");
     assert!(python::python_envs().expect("envs").is_empty());
 

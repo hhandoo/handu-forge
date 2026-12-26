@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ddl::{fk_relationships, generate};
 use crate::model::{Cardinality, Column, DataModel, Entity, RefAction, Relationship};
-use crate::store::{StoreError, write_new};
+use crate::store::{StoreError, write_export};
 use crate::types;
 use crate::validate::{Issue, Severity, validate};
 
@@ -91,16 +91,17 @@ pub fn export_text(
     })
 }
 
-/// [`export_text`] into a new file. Refuses to overwrite. Returns the
-/// warnings.
+/// [`export_text`] into a file. An existing one is refused unless `overwrite`
+/// says that the user agreed. Returns the warnings.
 pub fn export_file(
     model: &DataModel,
     format: ExportFormat,
     only: Option<&HashSet<String>>,
     dest: &Path,
+    overwrite: bool,
 ) -> Result<Vec<String>, ExportError> {
     let out = export_text(model, format, only).map_err(ExportError::Invalid)?;
-    write_new(dest, out.text.as_bytes())?;
+    write_export(dest, out.text.as_bytes(), overwrite)?;
     Ok(out.warnings)
 }
 
@@ -687,7 +688,7 @@ Ref: "crm"."customers"."id" < "my orders"."customer_id" [delete: set null]
     }
 
     #[test]
-    fn selected_tables_only_and_new_files_only() {
+    fn selected_tables_only_and_files_are_replaced_only_when_asked() {
         let m = shop();
         let only = HashSet::from(["e2".to_string()]);
         let out = export_text(&m, ExportFormat::Sql, Some(&only)).expect("export");
@@ -697,22 +698,30 @@ Ref: "crm"."customers"."id" < "my orders"."customer_id" [delete: set null]
 
         let dir = tempfile::tempdir().expect("tmp");
         let dest = dir.path().join("shop.sql");
-        let warnings = export_file(&m, ExportFormat::Sql, None, &dest).expect("write");
+        let warnings = export_file(&m, ExportFormat::Sql, None, &dest, false).expect("write");
         assert!(warnings.is_empty());
         let written = std::fs::read_to_string(&dest).expect("read");
         assert_eq!(written, text(&m, ExportFormat::Sql));
         assert!(matches!(
-            export_file(&m, ExportFormat::Dbml, None, &dest),
+            export_file(&m, ExportFormat::Dbml, None, &dest, false),
             Err(ExportError::Store(_))
         ));
         assert_eq!(std::fs::read_to_string(&dest).expect("read"), written);
 
-        let mut broken = m;
+        // A model with errors does not cost the file that is there.
+        let mut broken = m.clone();
         broken.entities[0].columns.clear();
         assert!(matches!(
-            export_file(&broken, ExportFormat::Sql, None, &dir.path().join("x")),
+            export_file(&broken, ExportFormat::Sql, None, &dest, true),
             Err(ExportError::Invalid(_))
         ));
-        assert!(!dir.path().join("x").exists());
+        assert_eq!(std::fs::read_to_string(&dest).expect("read"), written);
+
+        export_file(&m, ExportFormat::Dbml, None, &dest, true).expect("agreed to");
+        assert_eq!(
+            std::fs::read_to_string(&dest).expect("read"),
+            text(&m, ExportFormat::Dbml)
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).expect("ls").count(), 1);
     }
 }

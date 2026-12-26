@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:design_system/design_system.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -606,6 +607,25 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
   });
 
+  testWidgets('the type a column has in the DDL is under its field, when it is another', (WidgetTester tester) async {
+    final scope = await start(tester, _Server(), model: shop());
+    scope.modeler.selectEntity('e2');
+    await tester.pumpAndSettle();
+    Future<String?> line(String type, {String? native}) async {
+      scope.modeler.edit((ModelDoc m) => m.entity('e2')!.column('o2')!.setType(type, dialect: native));
+      await tester.pumpAndSettle();
+      final found = key('col-type-ddl-o2');
+      return found.evaluate().isEmpty ? null : tester.widget<Text>(found).textSpan!.toPlainText();
+    }
+
+    expect(await line('integer'), isNull);
+    expect(await line('varchar(20)'), isNull, reason: 'only the case is another');
+    expect(await line('decimal(10,2)'), 'In the DDL: NUMERIC(10,2)');
+    expect(await line("enum('a','bb')", native: 'mysql'), 'In the DDL: VARCHAR(2) (the list of allowed values is not kept)');
+    expect(await line('geometry', native: 'mysql'), 'PostgreSQL has no type like this.');
+    expect(await line('int; drop'), isNull, reason: 'the check of the model says what is wrong');
+  });
+
   group('export as text', () {
     testWidgets('of the selected tables, in each format, into a file', (WidgetTester tester) async {
       final engine = _Server();
@@ -624,6 +644,40 @@ void main() {
       expect(engine.calls, contains('exportModelText:dbml:null'));
       await tap(tester, key('export-save'));
       expect(engine.calls, contains('exportModelTextFile:dbml:/out/shop.dbml:null'));
+      expect(find.byType(HdsDialog), findsNothing);
+    });
+
+    testWidgets('an existing file is replaced only when the person agrees', (WidgetTester tester) async {
+      final dir = Directory.systemTemp.createTempSync('hds-export');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final path = '${dir.path}/shop';
+      File(path).writeAsStringSync('mine');
+      final engine = _Server()..existingFiles.add(path);
+      final scope = await start(tester, engine, model: shop(), dialogs: _SaveAs(path));
+      Iterable<String> exports() => engine.calls.where((String c) => c.contains(':$path'));
+      Future<void> answer(String button) async {
+        expect(find.text('Replace existing file?'), findsOneWidget);
+        await tap(tester, find.text(button));
+      }
+
+      for (final button in <String>['Cancel', 'Replace']) {
+        await tap(tester, find.byTooltip('More'));
+        await tap(tester, find.text('Export model file…'));
+        expect(exports(), isEmpty);
+        await answer(button);
+      }
+      expect(exports(), <String>['exportModelFile:$path:replace']);
+
+      engine.calls.clear();
+      unawaited(showExportText(tester.element(find.text('Shop').first), scope.modeler));
+      await tester.pumpAndSettle();
+      await tap(tester, key('export-save'));
+      await answer('Cancel');
+      expect(exports(), isEmpty);
+      expect(key('export-save'), findsOneWidget, reason: 'the choices are still there');
+      await tap(tester, key('export-save'));
+      await answer('Replace');
+      expect(exports(), <String>['exportModelTextFile:sql:$path:null:replace']);
       expect(find.byType(HdsDialog), findsNothing);
     });
 

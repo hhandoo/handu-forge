@@ -175,9 +175,8 @@ class PythonController extends ChangeNotifier {
       f.path,
   ];
 
-  /// The notebook that is open, and its environment. It is not read again
-  /// here: the engine would take that for the editor having read it, and
-  /// would no longer notice a change of the file.
+  /// The notebook that is open, and its environment, which may not be saved
+  /// yet.
   ({String path, String? environment})? Function()? openNotebook;
 
   void _notify() {
@@ -420,10 +419,6 @@ class PythonController extends ChangeNotifier {
   Map<String, List<String>> uses = <String, List<String>>{};
   int _scans = 0;
 
-  /// The environments of notebooks that were read, as long as they are not
-  /// changed: (when, environment) by path.
-  final Map<String, (String, String?)> _notebookEnvs = <String, (String, String?)>{};
-
   void _onApp() {
     final now = app.project?.path;
     if (now == _project) {
@@ -433,7 +428,6 @@ class PythonController extends ChangeNotifier {
     _scans++;
     _described = <PythonProjectEnvDto>[];
     uses = <String, List<String>>{};
-    _notebookEnvs.clear();
     _keepSelection();
     _notify();
     if (loaded) {
@@ -519,22 +513,7 @@ class PythonController extends ChangeNotifier {
         add(open.environment, n.path);
         continue;
       }
-      if (n.error != null) {
-        continue;
-      }
-      var known = _notebookEnvs[n.path];
-      if (known == null || known.$1 != n.modified) {
-        try {
-          known = (n.modified, (await engine.notebookOpen(n.path)).environment);
-        } on Object {
-          continue; // The Notebooks page says what is wrong with it.
-        }
-        if (stale()) {
-          return;
-        }
-        _notebookEnvs[n.path] = known;
-      }
-      add(known.$2, n.path);
+      add(n.environment, n.path);
     }
     if (stale()) {
       return;
@@ -726,8 +705,8 @@ class PythonController extends ChangeNotifier {
 
   Future<bool> acceptBase(String name) => _act('Saving…', () => engine.pythonEnvAcceptBase(name), after: _changed);
 
-  Future<bool> export(String name, String dest) => _act('Exporting…', () async {
-    await engine.pythonEnvExport(name, dest);
+  Future<bool> export(String name, String dest, {bool overwrite = false}) => _act('Exporting…', () async {
+    await engine.pythonEnvExport(name, dest, overwrite: overwrite);
     app.notify('Requirements written to $dest');
   });
 
@@ -825,7 +804,7 @@ class PythonController extends ChangeNotifier {
         }
       case 'cancelled':
         o.dismissed = true;
-        app.notify('$title was stopped. Nothing was changed.');
+        app.notify('$title was stopped. No environment was changed.');
       case 'done':
         o
           ..notes = end.notes
@@ -845,6 +824,7 @@ class PythonController extends ChangeNotifier {
     Stream<PythonOpEventDto> Function(int op) start, {
     Future<void> Function()? withCopy,
   }) async {
+    final before = <String>{for (final c in copies) c.id};
     final end = await _run(title, env, start, canCopy: withCopy != null);
     if (end == null) {
       return false;
@@ -864,6 +844,14 @@ class PythonController extends ChangeNotifier {
     // A change that failed may have left the environment to be repaired.
     onChanged?.call();
     await refresh();
+    if (end.kind == 'cancelled' && !_disposed) {
+      for (final c in copies.where((PythonRuntimeCopyDto c) => !before.contains(c.id) && c.usedBy.isEmpty)) {
+        app.notify(
+          'The copy of Python that was made for it stays (${formatBytes(c.bytes)}). '
+          'It can be deleted on the Python page, under Copies for environments.',
+        );
+      }
+    }
     return ok;
   }
 

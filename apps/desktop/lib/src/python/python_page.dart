@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../app/app_controller.dart';
+import '../app/export_place.dart';
 import '../app/scope.dart';
 import '../connections/connection_dialogs.dart' show confirmAction;
 import '../engine/engine.dart';
@@ -837,10 +838,10 @@ class _EnvDetailState extends State<_EnvDetail> {
   }
 
   Future<void> _export() async {
-    final dest = await AppScope.of(context).dialogs
-        .saveLocation(suggestedName: 'requirements.txt', label: 'Requirements', extensions: const <String>['txt']);
-    if (dest != null) {
-      await _ctl.export(_env.name, dest);
+    final name = _env.name;
+    final to = await askExportPlace(context, suggestedName: 'requirements.txt', label: 'Requirements', extensions: const <String>['txt']);
+    if (to != null) {
+      await _ctl.export(name, to.path, overwrite: to.overwrite);
     }
   }
 

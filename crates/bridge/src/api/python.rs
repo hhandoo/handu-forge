@@ -26,7 +26,7 @@ use parking_lot::Mutex;
 use crate::api::notebooks::project_root;
 use crate::frb_generated::StreamSink;
 use crate::ops::Ops;
-use crate::{audit_log, state};
+use crate::{audit_log, export, state};
 
 // ---- DTOs -------------------------------------------------------------------------------
 
@@ -592,10 +592,11 @@ pub fn python_env_accept_base(name: String) -> Result<()> {
 }
 
 /// Write `name==version` lines for the environment's own packages to `path`.
-pub fn python_env_export(name: String, path: String) -> Result<()> {
+/// An existing file is refused unless `overwrite` says that the person agreed
+/// to replace it.
+pub fn python_env_export(name: String, path: String, overwrite: bool) -> Result<()> {
     let text = env_store()?.export_requirements(&name)?;
-    std::fs::write(&path, text).with_context(|| format!("could not write {path}"))?;
-    Ok(())
+    export::write(&path, overwrite, text.as_bytes())
 }
 
 /// Move the environment aside (to `.deleted/`); nothing is erased.

@@ -46,6 +46,8 @@ pub struct NotebookSummaryDto {
     pub name: String,
     pub cells: u32,
     pub modified: String,
+    /// The environment its kernel uses, as in the file.
+    pub environment: Option<String>,
     pub error: Option<String>,
 }
 
@@ -213,9 +215,13 @@ pub fn notebooks_list() -> Result<Vec<NotebookSummaryDto>> {
             .and_then(|m| m.modified())
             .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339())
             .unwrap_or_default();
-        let (cells, error) = match Notebook::read(&path) {
-            Ok(nb) => (u32::try_from(nb.cells.len()).unwrap_or(u32::MAX), None),
-            Err(e) => (0, Some(e.to_string())),
+        let (cells, environment, error) = match Notebook::read(&path) {
+            Ok(nb) => (
+                u32::try_from(nb.cells.len()).unwrap_or(u32::MAX),
+                hds_meta(&nb, "environment"),
+                None,
+            ),
+            Err(e) => (0, None, Some(e.to_string())),
         };
         out.push(NotebookSummaryDto {
             name: path
@@ -225,6 +231,7 @@ pub fn notebooks_list() -> Result<Vec<NotebookSummaryDto>> {
             path: relative(&root, &path),
             cells,
             modified,
+            environment,
             error,
         });
     }

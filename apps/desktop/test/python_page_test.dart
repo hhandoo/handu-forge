@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -639,7 +640,7 @@ void main() {
       expect(byKey('py-operation'), findsNothing);
     });
 
-    testWidgets('cancel reaches the engine once and says that nothing changed', (WidgetTester tester) async {
+    testWidgets('cancel reaches the engine once and says what stays', (WidgetTester tester) async {
       final engine = _Engine()..addPythonEnv('etl');
       final scope = await pumpPython(tester, engine);
       final events = StreamController<PythonOpEventDto>();
@@ -651,11 +652,17 @@ void main() {
       expect(operationText(tester), 'Stopping…');
       expect(enabled(tester, 'py-cancel'), isFalse);
       expect(engine.calls, contains('pythonOpCancel:${scope.python.operation!.op}'));
+      // The copy of the app's Python was complete by then.
+      engine.runtimeCopies = const <PythonRuntimeCopyDto>[
+        PythonRuntimeCopyDto(id: 'new', path: '/data/copy', bytes: 1024, usedBy: <String>[]),
+      ];
       events.add(FakeEngine.pythonEvent('cancelled'));
       await tester.runAsync(events.close);
       await tester.pumpAndSettle();
       expect(byKey('py-operation'), findsNothing);
-      expect(scope.app.notifications.records.last.notice.message, contains('Nothing was changed'));
+      final said = <String>[for (final r in scope.app.notifications.records) r.notice.message];
+      expect(said, contains(contains('No environment was changed')));
+      expect(said, contains(contains('The copy of Python that was made for it stays')));
     });
 
     testWidgets('a failure is one sentence, with the output beside it', (WidgetTester tester) async {
@@ -899,10 +906,29 @@ void main() {
     });
   });
 
+  testWidgets('requirements replace an existing file only when the person agrees', (WidgetTester tester) async {
+    final dir = Directory.systemTemp.createTempSync('hds-export');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File('${dir.path}/requirements.txt')..writeAsStringSync('mine');
+    final engine = _Engine()
+      ..addPythonEnv('etl')
+      ..existingFiles.add(file.path);
+    final dialogs = QueueDialogs()..saves.addAll(<String>[file.path, file.path]);
+    await pumpPython(tester, engine, dialogs: dialogs);
+    Iterable<String> exports() => engine.calls.where((String c) => c.startsWith('pythonEnvExport'));
+    for (final answer in <String>['Cancel', 'Replace']) {
+      await tap(tester, 'py-env-more');
+      await tap(tester, 'py-env-export');
+      expect(find.text('Replace existing file?'), findsOneWidget);
+      expect(exports(), isEmpty);
+      await tester.tap(find.text(answer));
+      await tester.pumpAndSettle();
+    }
+    expect(exports(), <String>['pythonEnvExport:etl:${file.path}:replace']);
+  });
+
   group('the open project', () {
-    testWidgets('names that only notebooks and pipelines use are listed, and the open notebook is not read again', (
-      WidgetTester tester,
-    ) async {
+    testWidgets('names that only notebooks and pipelines use are listed, and no notebook is opened for that', (WidgetTester tester) async {
       final engine = _Engine()..addPythonEnv('etl');
       final scope = await pumpPython(tester, engine, project: true);
       for (final name in <String>['a', 'b']) {
@@ -923,16 +949,15 @@ void main() {
       engine.calls.clear();
       await scope.python.refresh();
       await tester.pumpAndSettle();
-      expect(engine.calls.where((String c) => c.startsWith('notebookOpen')), <String>['notebookOpen:notebooks/a.ipynb']);
+      expect(
+        engine.calls.where((String c) => c.startsWith('notebookOpen')),
+        isEmpty,
+        reason: 'it would count as the editor having read it',
+      );
       expect(scope.python.usedBy('etl'), <String>['notebooks/a.ipynb', 'Pipeline "Nightly"']);
       await tap(tester, 'py-row-project-gone');
       expect(find.text('notebooks/b.ipynb'), findsOneWidget);
       expect(find.text('Not on this computer'), findsWidgets);
-
-      // Unchanged notebooks are read once.
-      engine.calls.clear();
-      await scope.python.refresh();
-      expect(engine.calls.where((String c) => c.startsWith('notebookOpen')), isEmpty);
 
       // An environment that is used is named before it is removed.
       await tap(tester, 'py-row-environment-etl');

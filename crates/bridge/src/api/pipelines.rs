@@ -22,7 +22,7 @@ use hds_service::review::{self, ApprovalStore, ReviewItem, RunApproval};
 use hds_service::{ConnWork, Connections, RunHost, WarehouseHandle, WarehouseWork, Warehouses};
 use parking_lot::Mutex;
 
-use crate::state;
+use crate::{export, state};
 
 pub struct PipelineSummaryDto {
     pub id: String,
@@ -201,9 +201,13 @@ pub fn import_pipeline_file(path: String) -> Result<String> {
     Ok(serde_json::to_string(&p)?)
 }
 
-pub fn export_pipeline_file(pipeline_json: String, path: String) -> Result<()> {
-    files::export_pipeline(&parse(&pipeline_json)?, &PathBuf::from(path))?;
-    Ok(())
+/// Write the pipeline to a file outside the project. An existing file is
+/// refused unless `overwrite` says that the person agreed to replace it.
+pub fn export_pipeline_file(pipeline_json: String, path: String, overwrite: bool) -> Result<()> {
+    let pipeline = parse(&pipeline_json)?;
+    export::write_with(&path, overwrite, |p| {
+        Ok(files::export_pipeline(&pipeline, p)?)
+    })
 }
 
 /// Every problem that stops the pipeline from being published or run.

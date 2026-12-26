@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app/app_controller.dart';
+import '../app/export_place.dart';
 import '../app/save_problem.dart';
 import '../app/scope.dart';
 import '../catalog/quality_table.dart';
@@ -303,10 +304,15 @@ class _PipelineEditorState extends State<_PipelineEditor> {
     if (p == null) {
       return;
     }
-    final path = await AppScope.of(context).dialogs
-        .saveLocation(suggestedName: '${p.name}.hdp.json', label: 'Pipeline', extensions: const <String>['json']);
-    if (path != null) {
-      await _ctl.exportFile(path);
+    final to = await askExportPlace(context, suggestedName: '${p.name}.hdp.json', label: 'Pipeline', extensions: const <String>['json']);
+    if (to == null) {
+      return;
+    }
+    try {
+      await _ctl.engine.exportPipelineFile(p.toJson(), to.path, overwrite: to.overwrite);
+      _ctl.app.notify('Exported "${p.name}" to ${to.path}');
+    } catch (e) {
+      _ctl.app.notify(describeError(e), isError: true);
     }
   }
 

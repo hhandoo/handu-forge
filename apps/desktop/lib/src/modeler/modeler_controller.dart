@@ -296,10 +296,10 @@ class ModelerController extends ChangeNotifier {
     await refresh();
   });
 
-  Future<bool> exportFile(String path) => _run(() async {
+  Future<bool> exportFile(String path, {bool overwrite = false}) => _run(() async {
     final m = model;
     if (m != null) {
-      await engine.exportModelFile(_history!.json, path);
+      await engine.exportModelFile(_history!.json, path, overwrite: overwrite);
       app.notify('Exported "${m.name}" to $path');
     }
   });
@@ -897,11 +897,11 @@ class ModelerController extends ChangeNotifier {
     return h == null ? null : engine.exportModelText(h.json, format, entityIds: only);
   }
 
-  /// The same into the new file [path].
-  Future<bool> exportTextFile(String format, String path, {List<String>? only}) => _run(() async {
+  /// The same into the file [path]; an existing one only with [overwrite].
+  Future<bool> exportTextFile(String format, String path, {List<String>? only, bool overwrite = false}) => _run(() async {
     final h = _history;
     if (h != null) {
-      await engine.exportModelTextFile(h.json, format, path, entityIds: only);
+      await engine.exportModelTextFile(h.json, format, path, entityIds: only, overwrite: overwrite);
       app.notify('Exported "${h.doc.name}" to $path');
     }
   });

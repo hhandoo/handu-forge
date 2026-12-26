@@ -612,6 +612,34 @@ class _ColumnEditor extends StatelessWidget {
     }
   }, touches: <String>[entity.id]);
 
+  /// How the script spells the type, when that is not what the field says.
+  Widget? _typeInDdl(BuildContext context) {
+    final typed = column.dataType;
+    final ddl = controller.engine.columnTypeDdl(typed, native: column.native, dialect: dialect);
+    if (ddl == null || (!ddl.unavailable && ddl.loss == null && ddl.sql.toLowerCase() == typed.trim().toLowerCase())) {
+      return null;
+    }
+    final database = controller.dialect(dialect)?.label ?? ModelDoc.dialectLabel(dialect);
+    final small = context.text.bodySmall;
+    final c = context.hds;
+    return Text.rich(
+      key: ValueKey<String>('col-type-ddl-${column.id}'),
+      ddl.unavailable
+          ? TextSpan(text: '$database has no type like this.')
+          : TextSpan(
+              children: <InlineSpan>[
+                const TextSpan(text: 'In the DDL: '),
+                TextSpan(
+                  text: ddl.sql,
+                  style: context.mono.copyWith(fontSize: small?.fontSize),
+                ),
+                if (ddl.loss case final loss?) TextSpan(text: ' ($loss)'),
+              ],
+            ),
+      style: small?.copyWith(color: ddl.unavailable || ddl.loss != null ? c.warning : c.textMuted),
+    );
+  }
+
   String? _opt(String v) => v.trim().isEmpty ? null : v.trim();
 
   /// A whole number, or null when the field is empty. Anything else leaves
@@ -697,6 +725,7 @@ class _ColumnEditor extends StatelessWidget {
               ),
             ],
           ),
+          ?_typeInDdl(context),
           Row(
             children: <Widget>[
               // Ticked chips are wider; the buttons stay on this row.

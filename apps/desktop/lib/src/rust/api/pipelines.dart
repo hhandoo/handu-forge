@@ -34,12 +34,16 @@ Future<void> deletePipeline({required String id}) =>
 Future<String> importPipelineFile({required String path}) =>
     RustLib.instance.api.crateApiPipelinesImportPipelineFile(path: path);
 
+/// Write the pipeline to a file outside the project. An existing file is
+/// refused unless `overwrite` says that the person agreed to replace it.
 Future<void> exportPipelineFile({
   required String pipelineJson,
   required String path,
+  required bool overwrite,
 }) => RustLib.instance.api.crateApiPipelinesExportPipelineFile(
   pipelineJson: pipelineJson,
   path: path,
+  overwrite: overwrite,
 );
 
 /// Every problem that stops the pipeline from being published or run.

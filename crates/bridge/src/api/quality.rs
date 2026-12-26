@@ -587,7 +587,7 @@ impl Sources for AppSources {
         }
     }
 
-    /// In a fresh kernel of the Python set up in Notebooks > Python, with
+    /// In a fresh kernel of the Python chosen on the Python page, with
     /// its limits and network block; Stop ends it at once.
     fn python(&mut self, loc: &Location, code: &str) -> Result<PythonFound, String> {
         let Location::Warehouse {

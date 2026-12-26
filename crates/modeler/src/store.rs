@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use hds_core::fs_guard;
+use hds_file_engine::export::Target;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{DataModel, Dialect, MODEL_FORMAT_VERSION};
@@ -29,6 +30,8 @@ const STAMP: &str = "%Y%m%dT%H%M%S%.3fZ";
 pub enum StoreError {
     #[error("{0}")]
     Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Export(#[from] hds_file_engine::FileEngineError),
     #[error("not a valid model file: {0}")]
     Format(String),
     #[error(
@@ -220,22 +223,16 @@ fn temporary(dir: &Path, bytes: &[u8]) -> StoreResult<tempfile::NamedTempFile> {
 }
 
 /// Write an export where the user chose, whole or not at all. An existing
-/// file is refused.
-pub(crate) fn write_new(dest: &Path, bytes: &[u8]) -> StoreResult<()> {
-    let dir = dest
-        .parent()
-        .ok_or_else(|| StoreError::Format("no parent directory".into()))?;
-    fs::create_dir_all(dir)?;
-    temporary(dir, bytes)?
-        .persist_noclobber(dest)
-        .map_err(|e| {
-            StoreError::Io(match e.error.kind() {
-                std::io::ErrorKind::AlreadyExists => {
-                    std::io::Error::new(e.error.kind(), "the file already exists")
-                }
-                _ => e.error,
-            })
-        })?;
+/// file is refused unless `overwrite` says that the user agreed.
+pub(crate) fn write_export(dest: &Path, bytes: &[u8], overwrite: bool) -> StoreResult<()> {
+    let target = Target::prepare(dest, overwrite)?.ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the file already exists")
+    })?;
+    let mut out = target.writer()?;
+    out.write_all(bytes)?;
+    out.flush()?;
+    out.get_ref().sync_all()?;
+    target.commit()?;
     Ok(())
 }
 
@@ -444,9 +441,10 @@ pub fn import_model(dir: &Path, source: &Path) -> StoreResult<DataModel> {
     Ok(model)
 }
 
-/// Write the model to `dest` (an export). Refuses to overwrite.
-pub fn export_model(model: &DataModel, dest: &Path) -> StoreResult<()> {
-    write_new(dest, &to_bytes(&in_required_version(model))?)
+/// Write the model to `dest` (an export). An existing file is refused unless
+/// `overwrite` says that the user agreed.
+pub fn export_model(model: &DataModel, dest: &Path, overwrite: bool) -> StoreResult<()> {
+    write_export(dest, &to_bytes(&in_required_version(model))?, overwrite)
 }
 
 #[cfg(test)]
@@ -655,12 +653,20 @@ mod tests {
     }
 
     #[test]
-    fn import_renames_on_collision_and_export_never_overwrites() {
+    fn import_renames_on_collision_and_export_overwrites_only_when_asked() {
         let dir = tempfile::tempdir().expect("tmp");
         let m = shop();
         let external = dir.path().join("out.hdm.json");
-        export_model(&m, &external).expect("export");
-        assert!(export_model(&m, &external).is_err());
+        fs::write(&external, "something else").expect("write");
+        let refused = export_model(&m, &external, false).expect_err("exists");
+        assert!(refused.to_string().contains("already exists"), "{refused}");
+        assert_eq!(
+            fs::read_to_string(&external).expect("read"),
+            "something else"
+        );
+        export_model(&m, &external, true).expect("agreed to");
+        assert_eq!(load_model(&external).expect("load"), m);
+        assert_eq!(fs::read_dir(dir.path()).expect("ls").count(), 1);
         let project = dir.path().join("models");
         assert_eq!(import_model(&project, &external).expect("import").id, "m1");
         assert_eq!(

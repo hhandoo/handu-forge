@@ -1003,6 +1003,19 @@ pub fn render_column(c: &Column, target: Dialect) -> Rendered {
     }
 }
 
+/// How `target`'s DDL writes a type of a column whose `native` dialect is
+/// that one, or which is portable. `None` when the text is not a type.
+pub fn spelling(data_type: &str, native: Option<Dialect>, target: Dialect) -> Option<Rendered> {
+    parse_type(data_type, native).ok()?;
+    Some(render_column(
+        &Column {
+            native,
+            ..Column::new("", "", data_type)
+        },
+        target,
+    ))
+}
+
 /// The spelling of `kind`, a type of `from`, in `to`, and what it loses.
 /// `None`: nothing there is like it.
 fn spell(kind: &Kind, from: Dialect, to: Dialect) -> Option<(String, Option<String>)> {

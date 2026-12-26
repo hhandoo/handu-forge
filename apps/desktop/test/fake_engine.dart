@@ -1253,11 +1253,11 @@ class FakeEngine implements Engine {
   }
 
   @override
-  Future<void> exportModelFile(String modelJson, String path) async {
-    if (existingFiles.contains(path)) {
+  Future<void> exportModelFile(String modelJson, String path, {bool overwrite = false}) async {
+    if (existingFiles.contains(path) && !overwrite) {
       throw Exception('$path already exists');
     }
-    calls.add('exportModelFile:$path');
+    calls.add('exportModelFile:$path${overwrite ? ':replace' : ''}');
     existingFiles.add(path);
   }
 
@@ -1450,6 +1450,24 @@ class FakeEngine implements Engine {
     return ConvertResultDto(modelJson: jsonEncode(m), changes: typeChanges, notes: const <String>[]);
   }
 
+  /// Spells decimals and `varchar` as PostgreSQL does; other types stay.
+  @override
+  ColumnTypeDdlDto? columnTypeDdl(String dataType, {String? native, required String dialect}) {
+    if (dataType.isEmpty || dataType.contains(';')) {
+      return null;
+    }
+    if (native != null && native != dialect && dataType == 'geometry') {
+      return const ColumnTypeDdlDto(sql: 'geometry', unavailable: true);
+    }
+    if (native == 'mysql' && dialect == 'postgres' && dataType.startsWith('enum')) {
+      return const ColumnTypeDdlDto(sql: 'VARCHAR(2)', loss: 'the list of allowed values is not kept', unavailable: false);
+    }
+    final sql = native != null || dialect != 'postgres'
+        ? dataType
+        : dataType.replaceFirst('decimal', 'NUMERIC').replaceFirst('varchar', 'VARCHAR');
+    return ColumnTypeDdlDto(sql: sql, unavailable: false);
+  }
+
   @override
   Future<ModelExportDto> exportModelText(String modelJson, String format, {List<String>? entityIds}) async {
     calls.add('exportModelText:$format:${entityIds?.join(',')}');
@@ -1457,9 +1475,15 @@ class FakeEngine implements Engine {
   }
 
   @override
-  Future<List<String>> exportModelTextFile(String modelJson, String format, String path, {List<String>? entityIds}) async {
-    calls.add('exportModelTextFile:$format:$path:${entityIds?.join(',')}');
-    if (existingFiles.contains(path) || written.containsKey(path)) {
+  Future<List<String>> exportModelTextFile(
+    String modelJson,
+    String format,
+    String path, {
+    List<String>? entityIds,
+    bool overwrite = false,
+  }) async {
+    calls.add('exportModelTextFile:$format:$path:${entityIds?.join(',')}${overwrite ? ':replace' : ''}');
+    if ((existingFiles.contains(path) || written.containsKey(path)) && !overwrite) {
       throw Exception('$path already exists');
     }
     written[path] = 1;
@@ -1686,11 +1710,11 @@ class FakeEngine implements Engine {
   }
 
   @override
-  Future<void> exportPipelineFile(String pipelineJson, String path) async {
-    if (existingFiles.contains(path)) {
-      throw Exception('the file already exists');
+  Future<void> exportPipelineFile(String pipelineJson, String path, {bool overwrite = false}) async {
+    if (existingFiles.contains(path) && !overwrite) {
+      throw Exception('$path already exists');
     }
-    calls.add('exportPipelineFile:$path');
+    calls.add('exportPipelineFile:$path${overwrite ? ':replace' : ''}');
   }
 
   static bool _qualityAssetOk(String asset) => asset.isEmpty || asset.startsWith('warehouse:') || asset.startsWith('connection:');
@@ -1976,11 +2000,11 @@ class FakeEngine implements Engine {
   }
 
   @override
-  Future<void> exportRecipeFile(String recipeJson, String path) async {
-    if (existingFiles.contains(path)) {
+  Future<void> exportRecipeFile(String recipeJson, String path, {bool overwrite = false}) async {
+    if (existingFiles.contains(path) && !overwrite) {
       throw Exception('$path already exists');
     }
-    calls.add('exportRecipeFile:$path');
+    calls.add('exportRecipeFile:$path${overwrite ? ':replace' : ''}');
     existingFiles.add(path);
   }
 
@@ -4589,8 +4613,11 @@ class FakeEngine implements Engine {
   }
 
   @override
-  Future<void> pythonEnvExport(String name, String path) async {
-    calls.add('pythonEnvExport:$name:$path');
+  Future<void> pythonEnvExport(String name, String path, {bool overwrite = false}) async {
+    if (existingFiles.contains(path) && !overwrite) {
+      throw Exception('$path already exists');
+    }
+    calls.add('pythonEnvExport:$name:$path${overwrite ? ':replace' : ''}');
     written[path] = pythonEnvsByName[name]?.length ?? 0;
   }
 
@@ -4622,6 +4649,7 @@ class FakeEngine implements Engine {
           name: p.split('/').last.replaceAll('.ipynb', ''),
           cells: notebookFiles[p]!.cells.length,
           modified: '2026-12-19T12:00:00Z',
+          environment: notebookFiles[p]!.environment,
         ),
     ];
   }

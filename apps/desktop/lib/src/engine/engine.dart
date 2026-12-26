@@ -247,7 +247,10 @@ abstract interface class Engine {
   Future<List<ModelVersionDto>> listModelVersions(String id);
   Future<String> loadModelVersion(String path);
   Future<String> importModelFile(String path);
-  Future<void> exportModelFile(String modelJson, String path);
+
+  /// Refuses an existing file unless [overwrite] says that the person agreed
+  /// to replace it.
+  Future<void> exportModelFile(String modelJson, String path, {bool overwrite = false});
   Future<List<ModelIssueDto>> validateModel(String modelJson);
   Future<DdlResultDto> generateModelDdl(String modelJson);
 
@@ -276,6 +279,11 @@ abstract interface class Engine {
   Future<List<String>> modelBridgeCandidates(String modelJson);
   Future<List<ModelDialectDto>> listModelDialects();
 
+  /// How the DDL of [dialect] writes the type of a column. [native] is the
+  /// dialect the type is spelled in, null for a portable one. Null when the
+  /// text is not a type.
+  ColumnTypeDdlDto? columnTypeDdl(String dataType, {String? native, required String dialect});
+
   /// The model for another dialect, with what that changes. Nothing is saved.
   Future<ConvertResultDto> convertModelTypes(String modelJson, String dialect);
 
@@ -283,8 +291,9 @@ abstract interface class Engine {
   /// `markdown_dictionary` or `csv_dictionary`.
   Future<ModelExportDto> exportModelText(String modelJson, String format, {List<String>? entityIds});
 
-  /// The same into the new file [path], which must not exist. Returns warnings.
-  Future<List<String>> exportModelTextFile(String modelJson, String format, String path, {List<String>? entityIds});
+  /// The same into the file [path]; an existing one is refused unless
+  /// [overwrite] says that the person agreed to replace it. Returns warnings.
+  Future<List<String>> exportModelTextFile(String modelJson, String format, String path, {List<String>? entityIds, bool overwrite = false});
   Future<String> autoLayoutModel(String modelJson);
   Future<String> resolveModelManyToMany(String modelJson, String relationshipId);
 
@@ -314,7 +323,10 @@ abstract interface class Engine {
   Future<void> savePipeline(String pipelineJson);
   Future<void> deletePipeline(String id);
   Future<String> importPipelineFile(String path);
-  Future<void> exportPipelineFile(String pipelineJson, String path);
+
+  /// Refuses an existing file unless [overwrite] says that the person agreed
+  /// to replace it.
+  Future<void> exportPipelineFile(String pipelineJson, String path, {bool overwrite = false});
   Future<List<PipelineIssueDto>> validatePipeline(String pipelineJson);
 
   /// What a run of the pipeline from the editor needs the person to approve
@@ -451,7 +463,10 @@ abstract interface class Engine {
 
   /// Goes on using an environment whose Python changed.
   Future<void> pythonEnvAcceptBase(String name);
-  Future<void> pythonEnvExport(String name, String path);
+
+  /// Refuses an existing file unless [overwrite] says that the person agreed
+  /// to replace it.
+  Future<void> pythonEnvExport(String name, String path, {bool overwrite = false});
 
   /// Moves the environment aside (never erased); returns where it went.
   Future<String> pythonEnvRetire(String name);
@@ -745,7 +760,10 @@ abstract interface class Engine {
   Future<void> saveRecipe(String recipeJson);
   Future<void> deleteRecipe(String id);
   Future<String> importRecipeFile(String path);
-  Future<void> exportRecipeFile(String recipeJson, String path);
+
+  /// Refuses an existing file unless [overwrite] says that the person agreed
+  /// to replace it.
+  Future<void> exportRecipeFile(String recipeJson, String path, {bool overwrite = false});
   Future<List<PrepStepStateDto>> prepAnalyze(int session, String recipeJson);
   Future<SqlResultDto> prepPreview(int session, String recipeJson, int step, int limit);
   Future<int> prepCount(int session, String recipeJson, int step);
@@ -1052,7 +1070,8 @@ class BridgeEngine implements Engine {
   @override
   Future<String> importModelFile(String path) => rust.importModelFile(path: path);
   @override
-  Future<void> exportModelFile(String modelJson, String path) => rust.exportModelFile(modelJson: modelJson, path: path);
+  Future<void> exportModelFile(String modelJson, String path, {bool overwrite = false}) =>
+      rust.exportModelFile(modelJson: modelJson, path: path, overwrite: overwrite);
   @override
   Future<List<ModelIssueDto>> validateModel(String modelJson) => rust.validateModel(modelJson: modelJson);
   @override
@@ -1093,14 +1112,22 @@ class BridgeEngine implements Engine {
   @override
   Future<List<ModelDialectDto>> listModelDialects() => rust.listModelDialects();
   @override
+  ColumnTypeDdlDto? columnTypeDdl(String dataType, {String? native, required String dialect}) =>
+      rust.columnTypeDdl(dataType: dataType, native: native, dialect: dialect);
+  @override
   Future<ConvertResultDto> convertModelTypes(String modelJson, String dialect) =>
       rust.convertModelTypes(modelJson: modelJson, dialect: dialect);
   @override
   Future<ModelExportDto> exportModelText(String modelJson, String format, {List<String>? entityIds}) =>
       rust.exportModelText(modelJson: modelJson, format: format, entityIds: entityIds);
   @override
-  Future<List<String>> exportModelTextFile(String modelJson, String format, String path, {List<String>? entityIds}) =>
-      rust.exportModelTextFile(modelJson: modelJson, format: format, entityIds: entityIds, path: path);
+  Future<List<String>> exportModelTextFile(
+    String modelJson,
+    String format,
+    String path, {
+    List<String>? entityIds,
+    bool overwrite = false,
+  }) => rust.exportModelTextFile(modelJson: modelJson, format: format, entityIds: entityIds, path: path, overwrite: overwrite);
   @override
   Future<String> autoLayoutModel(String modelJson) => rust.autoLayoutModel(modelJson: modelJson);
   @override
@@ -1147,7 +1174,8 @@ class BridgeEngine implements Engine {
   Future<String> importPipelineFile(String path) => rust.importPipelineFile(path: path);
 
   @override
-  Future<void> exportPipelineFile(String pipelineJson, String path) => rust.exportPipelineFile(pipelineJson: pipelineJson, path: path);
+  Future<void> exportPipelineFile(String pipelineJson, String path, {bool overwrite = false}) =>
+      rust.exportPipelineFile(pipelineJson: pipelineJson, path: path, overwrite: overwrite);
 
   @override
   Future<List<PipelineIssueDto>> validatePipeline(String pipelineJson) => rust.validatePipeline(pipelineJson: pipelineJson);
@@ -1346,7 +1374,8 @@ class BridgeEngine implements Engine {
   @override
   Future<String> importRecipeFile(String path) => rust.importRecipeFile(path: path);
   @override
-  Future<void> exportRecipeFile(String recipeJson, String path) => rust.exportRecipeFile(recipeJson: recipeJson, path: path);
+  Future<void> exportRecipeFile(String recipeJson, String path, {bool overwrite = false}) =>
+      rust.exportRecipeFile(recipeJson: recipeJson, path: path, overwrite: overwrite);
   @override
   Future<List<PrepStepStateDto>> prepAnalyze(int session, String recipeJson) =>
       rust.prepAnalyze(sessionId: session, recipeJson: recipeJson);
@@ -1394,7 +1423,8 @@ class BridgeEngine implements Engine {
   @override
   Future<void> pythonEnvAcceptBase(String name) => rust.pythonEnvAcceptBase(name: name);
   @override
-  Future<void> pythonEnvExport(String name, String path) => rust.pythonEnvExport(name: name, path: path);
+  Future<void> pythonEnvExport(String name, String path, {bool overwrite = false}) =>
+      rust.pythonEnvExport(name: name, path: path, overwrite: overwrite);
   @override
   Future<String> pythonEnvRetire(String name) => rust.pythonEnvRetire(name: name);
   @override
