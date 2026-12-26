@@ -55,7 +55,12 @@ struct World {
 
 impl World {
     fn empty() -> Self {
-        let dir = tempfile::tempdir().expect("tmp");
+        // The usual place on macOS is too long for the path of a socket.
+        let dir = match cfg!(target_os = "macos") {
+            true => tempfile::tempdir_in("/tmp"),
+            false => tempfile::tempdir(),
+        }
+        .expect("tmp");
         let home = dir.path().canonicalize().expect("real").join("home");
         std::fs::create_dir(&home).expect("home");
         Self { dir, home }

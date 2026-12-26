@@ -417,23 +417,19 @@ fn nothing_is_overwritten() {
     file(&to.projects_dir.join("sales.hdw/mine"), "mine");
     file(&to.projects_dir.join("Sales (2).hdw"), "mine too");
     file(&to.data_dir.join("something/else"), "not of the app");
+    // Where names that differ only in case are one name, both are taken.
+    let expected = match to.projects_dir.join("Sales.hdw").exists() {
+        true => "Sales (3).hdw",
+        false => "Sales.hdw",
+    };
     let before = (snapshot(&to.projects_dir), snapshot(&w.old()));
     let receipt = w.run().expect("move");
     let after = snapshot(&to.projects_dir);
     for (path, line) in before.0.iter().filter(|(p, _)| !p.as_os_str().is_empty()) {
         assert_eq!(after.get(path), Some(line), "{path:?}");
     }
-    // Names that differ only in case are one name on other systems.
-    let taken = to.projects_dir.join("Sales.hdw");
     let sales = &receipt.projects[0];
-    assert_eq!(
-        sales.to,
-        if taken.exists() {
-            taken
-        } else {
-            to.projects_dir.join("Sales (3).hdw")
-        }
-    );
+    assert_eq!(sales.to, to.projects_dir.join(expected));
     let p = Project::open(&sales.to).expect("project");
     let rules = QualityFiles::new(p.root()).rules().expect("rules");
     assert_eq!(
@@ -591,6 +587,25 @@ fn folders_that_are_links() {
     let sales = w.to().data_dir.join("projects/Sales.hdw");
     assert_eq!(receipt.projects[0].to, sales);
     assert!(sales.is_dir() && !w.to().projects_dir.exists());
+}
+
+/// The next free number, as the plan said.
+#[test]
+fn a_taken_name() {
+    let w = World::new();
+    let projects = w.to().projects_dir;
+    file(&projects.join("Sales.hdw/mine"), "mine");
+    file(&projects.join("Sales (2).hdw"), "mine too");
+    let sales = projects.join("Sales (3).hdw");
+    assert_eq!(w.plan(&Host::none()).projects[0].to, sales);
+    assert_eq!(w.run().expect("move").projects[0].to, sales);
+    assert!(sales.join("project.json").is_file());
+    assert_eq!(
+        std::fs::read_dir(projects.join("Sales.hdw"))
+            .expect("mine")
+            .count(),
+        1
+    );
 }
 
 /// A database that is a link would be changed through it.
