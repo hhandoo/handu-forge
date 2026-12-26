@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:design_system/design_system.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -78,5 +80,127 @@ void main() {
     await tester.tapAt(tester.getRect(find.byKey(const ValueKey<String>('map'))).bottomRight - const Offset(10, 10));
     await tester.pump();
     expect(transform.value, isNot(before));
+  });
+
+  test('the index finds what a look at every box finds, also after moves', () {
+    final rnd = math.Random(5);
+    Rect any(double size) => Rect.fromLTWH(
+      rnd.nextDouble() * 9000 - 1000,
+      rnd.nextDouble() * 9000 - 1000,
+      1 + rnd.nextDouble() * size,
+      1 + rnd.nextDouble() * size,
+    );
+    final rects = <Rect>[for (var i = 0; i < 400; i++) any(900)];
+    final index = DiagramIndex(rects);
+    for (var round = 0; round < 300; round++) {
+      final i = rnd.nextInt(rects.length);
+      index.move(i, rects[i] = any(900));
+      final area = any(round.isEven ? 600 : 8000);
+      expect(index.query(area), <int>[
+        for (var k = 0; k < rects.length; k++)
+          if (rects[k].overlaps(area)) k,
+      ]);
+      final at = area.center;
+      final hits = <int>[
+        for (var k = 0; k < rects.length; k++)
+          if (rects[k].contains(at)) k,
+      ];
+      expect(index.hit(at), hits.isEmpty ? null : hits.last);
+    }
+    expect(index.query(Rect.zero), isEmpty);
+    expect(DiagramIndex(const <Rect>[]).hit(Offset.zero), isNull);
+  });
+
+  test('fitting goes as far out as it is told to', () {
+    const wide = <Rect>[Rect.fromLTWH(0, 0, 200, 80), Rect.fromLTWH(20000, 0, 200, 80)];
+    expect(fitDiagram(wide, const Size(800, 600)).getMaxScaleOnAxis(), closeTo(0.2, 1e-9));
+    expect(fitDiagram(wide, const Size(800, 600), minScale: 0.03).getMaxScaleOnAxis(), closeTo(800 / 20280, 1e-9));
+  });
+
+  group('lazy boxes', () {
+    late TransformationController transform;
+    late List<String> events;
+    late Set<int> built;
+    const viewport = Size(800, 600);
+
+    Widget canvas({Set<int> alwaysBuild = const <int>{}}) => MaterialApp(
+      theme: buildHdsTheme(Brightness.dark),
+      home: Align(
+        alignment: Alignment.topLeft,
+        child: SizedBox.fromSize(
+          size: viewport,
+          child: DiagramCanvas(
+            transform: transform,
+            sceneSize: const Size(40000, 40000),
+            minScale: 0.03,
+            onBackgroundTap: (Offset at) => events.add('background'),
+            nodes: DiagramNodes(
+              index: DiagramIndex(<Rect>[for (var i = 0; i < 1000; i++) Rect.fromLTWH((i % 40) * 400, (i ~/ 40) * 300, 240, 120)]),
+              alwaysBuild: alwaysBuild,
+              builder: (BuildContext context, int i, DiagramDetail detail) {
+                built.add(i);
+                return Text('$i ${detail.name}');
+              },
+              outline: (int i) => DiagramOutline(label: 'box $i', fill: Colors.black, border: Colors.white, text: Colors.white),
+              onTap: (int i) => events.add('tap $i'),
+              onDragStart: (int i) => events.add('drag $i'),
+              onDragUpdate: (Offset by) => events.add('by'),
+              onDragEnd: () => events.add('end'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    setUp(() {
+      transform = TransformationController();
+      events = <String>[];
+      built = <int>{};
+    });
+    tearDown(() => transform.dispose());
+
+    testWidgets('only those in view are built, and others when the view moves', (WidgetTester tester) async {
+      await tester.pumpWidget(canvas());
+      expect(built.length, lessThan(20));
+      expect(find.text('0 full'), findsOneWidget);
+      transform.value = centreDiagramOn(const Rect.fromLTWH(400, 6300, 240, 120), viewport, 1);
+      await tester.pump();
+      expect(find.text('841 full'), findsOneWidget);
+      expect(find.text('0 full'), findsNothing);
+      // A step that shows no other box builds nothing.
+      built.clear();
+      transform.value = transform.value.clone()..translateByDouble(1, 0, 0, 1);
+      await tester.pump();
+      expect(built, isEmpty);
+      transform.value = centreDiagramOn(const Rect.fromLTWH(400, 6300, 240, 120), viewport, 0.4);
+      await tester.pump();
+      expect(find.text('841 compact'), findsOneWidget);
+    });
+
+    testWidgets('far out no box is built, and taps and drags still find them', (WidgetTester tester) async {
+      transform.value = Matrix4.identity()..scaleByDouble(0.1, 0.1, 0.1, 1);
+      await tester.pumpWidget(canvas());
+      expect(built, isEmpty);
+      // Box 41 is the second of the second row.
+      const at = Offset(52, 36);
+      await tester.tapAt(at);
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(32, 20));
+      await tester.pumpAndSettle();
+      expect(events, <String>['tap 41', 'background']);
+      events.clear();
+      final before = transform.value.clone();
+      await tester.dragFrom(at, const Offset(60, 0));
+      await tester.pumpAndSettle();
+      expect(events.first, 'drag 41');
+      expect(events.last, 'end');
+      expect(transform.value, before, reason: 'the box was dragged, not the view');
+      await tester.dragFrom(const Offset(32, 20), const Offset(-10, -60));
+      await tester.pumpAndSettle();
+      expect(transform.value, isNot(before));
+      // A box that is being dragged keeps its widget.
+      await tester.pumpWidget(canvas(alwaysBuild: const <int>{7}));
+      expect(built, <int>{7});
+    });
   });
 }
