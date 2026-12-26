@@ -461,7 +461,7 @@ impl<'a> Update<'a> {
 
     /// A JSON object whose keys are paths.
     fn keys(&mut self, file: &Path, name: &str) -> Result<()> {
-        let text = fs::read(file).map_err(at(file))?;
+        let text = patiently(|| fs::read(file)).map_err(at(file))?;
         let Ok(old) = serde_json::from_slice::<serde_json::Map<String, Value>>(&text) else {
             self.report.notes.push(format!(
                 "{name} was damaged before the move and was copied as it is"

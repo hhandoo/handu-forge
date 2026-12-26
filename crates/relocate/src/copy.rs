@@ -145,7 +145,7 @@ impl Staging {
         let path = dir.join(JOURNAL);
         let new = dir.join(format!("{JOURNAL}.new"));
         let write = || -> std::io::Result<File> {
-            let mut out = std::io::BufWriter::new(File::create(&new)?);
+            let mut out = std::io::BufWriter::new(patiently(|| File::create(&new))?);
             for line in std::iter::once(&start).chain(lines.iter().skip(1)) {
                 serde_json::to_writer(&mut out, line)?;
                 out.write_all(b"\n")?;
@@ -176,10 +176,7 @@ impl Staging {
         let journal = match &mut self.journal {
             Some(file) => file,
             none => none.insert(
-                OpenOptions::new()
-                    .append(true)
-                    .open(&path)
-                    .map_err(at(&path))?,
+                patiently(|| OpenOptions::new().append(true).open(&path)).map_err(at(&path))?,
             ),
         };
         journal.write_all(&text).map_err(at(&path))
@@ -262,7 +259,9 @@ impl Staging {
 
 /// The lines of the journal in `dir`, up to one that is not whole.
 fn read_journal(dir: &Path) -> Vec<Line> {
-    let Ok(text) = fs::read(dir.join(JOURNAL)) else {
+    // Not read is not found: the copy so far would be left behind.
+    let journal = dir.join(JOURNAL);
+    let Ok(text) = patiently(|| fs::read(&journal)) else {
         return Vec::new();
     };
     text.split(|b| *b == b'\n')
@@ -746,6 +745,10 @@ pub(crate) fn check_links(source: &Source, projects: bool, staging: &Path) -> Re
             return Ok(());
         };
         let probe = staging.join(".link");
+        // Of an attempt that was killed here.
+        if exists(&probe) {
+            remove_file(&probe)?;
+        }
         let made = std::os::windows::fs::symlink_file("nowhere", &probe);
         if exists(&probe) {
             remove_file(&probe)?;

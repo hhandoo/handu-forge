@@ -19,15 +19,26 @@ const A_MOMENT: Duration = Duration::from_secs(if cfg!(windows) { 1 } else { 0 }
 /// Windows: a sharing violation, a lock violation.
 const IN_USE: [i32; 2] = [32, 33];
 
+/// Take a lock with `lock`. False when another process still holds it after
+/// a moment.
+fn taken(lock: impl Fn() -> std::result::Result<(), TryLockError>) -> std::io::Result<bool> {
+    let held = || std::io::Error::from_raw_os_error(IN_USE[1]);
+    let done = retry(&IN_USE, A_MOMENT, || match lock() {
+        Ok(()) => Ok(()),
+        Err(TryLockError::WouldBlock) => Err(held()),
+        Err(TryLockError::Error(e)) => Err(e),
+    });
+    match done {
+        Ok(()) => Ok(true),
+        Err(e) if e.raw_os_error() == held().raw_os_error() => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Whether another process holds the lock of `file`. One that is taken here
 /// is given back when the file closes.
 fn is_locked(file: &File) -> bool {
-    let lock = || match file.try_lock() {
-        Ok(()) => Ok(()),
-        Err(TryLockError::WouldBlock) => Err(std::io::Error::from_raw_os_error(IN_USE[1])),
-        Err(TryLockError::Error(e)) => Err(e),
-    };
-    retry(&IN_USE, A_MOMENT, lock).is_err()
+    !matches!(taken(|| file.try_lock()), Ok(true))
 }
 
 /// A lock file of ours in the state folder.
@@ -43,16 +54,11 @@ fn state_lock(to: &AppPaths, name: &str, shared: bool) -> Result<Option<StateLoc
         .write(true)
         .open(&path)
         .map_err(at(&path))?;
-    let taken = if shared {
-        file.try_lock_shared()
-    } else {
-        file.try_lock()
-    };
-    match taken {
-        Ok(()) => Ok(Some(StateLock(file))),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(e)) => Err(RelocateError::io(&path, e)),
-    }
+    let ours = taken(|| match shared {
+        true => file.try_lock_shared(),
+        false => file.try_lock(),
+    });
+    Ok(ours.map_err(at(&path))?.then(|| StateLock(file)))
 }
 
 /// Held by the process that moves the data. `None`: another one does.

@@ -61,17 +61,29 @@ fn after_verbatim(path: &str) -> Option<(bool, &str)> {
     ))
 }
 
-/// The Windows path `path` as people write it, without `\\?\`.
+/// Whether `path` begins with a drive, as in `C:\`.
+fn has_drive(path: &str) -> bool {
+    let b = path.as_bytes();
+    b.first().is_some_and(u8::is_ascii_alphabetic)
+        && b.get(1) == Some(&b':')
+        && matches!(b.get(2), Some(b'\\' | b'/'))
+}
+
+/// The Windows path `path` as people write it, without `\\?\`. What can
+/// only be written with it (`\\?\Volume{…}\`) keeps it.
 pub(crate) fn plain(path: &str) -> String {
     match after_verbatim(path) {
         Some((true, share)) => format!(r"\{share}"),
-        Some((false, rest)) => rest.to_string(),
-        None => path.to_string(),
+        Some((false, rest)) if has_drive(rest) => rest.to_string(),
+        _ => path.to_string(),
     }
 }
 
-/// The opposite of [`plain`], for a path that has no `\\?\`.
+/// The opposite of [`plain`].
 fn verbatim(path: &str) -> String {
+    if path.starts_with(VERBATIM) {
+        return path.to_string();
+    }
     match path.strip_prefix(r"\\") {
         Some(share) => format!("{VERBATIM}{SHARE}{share}"),
         None => format!("{VERBATIM}{path}"),
@@ -90,20 +102,17 @@ struct Split<'a> {
 fn split(style: Style, path: &str) -> Option<Split<'_>> {
     let (verbatim, share, rest) = match after_verbatim(path) {
         Some((share, rest)) if style == Style::Windows => (true, share, rest),
-        _ => (false, path.starts_with(r"\\"), path),
+        _ => {
+            let mut start = path.chars().take(2);
+            let two = |c: Option<char>| c.is_some_and(|c| style.is_separator(c));
+            (false, two(start.next()) && two(start.next()), path)
+        }
     };
     match style {
         Style::Unix if !rest.starts_with('/') => return None,
         Style::Unix => {}
-        Style::Windows => {
-            let b = rest.as_bytes();
-            let drive = b.first().is_some_and(u8::is_ascii_alphabetic)
-                && b.get(1) == Some(&b':')
-                && b.get(2).is_some_and(|c| style.is_separator(*c as char));
-            if !drive && !share {
-                return None;
-            }
-        }
+        Style::Windows if !share && !has_drive(rest) => return None,
+        Style::Windows => {}
     }
     let mut names = Vec::new();
     let mut tails = Some(Vec::new());
@@ -214,15 +223,17 @@ impl PathMap {
         let rest = &url[7..];
         let slash = rest.find('/')?;
         let (host, path) = rest.split_at(slash);
-        if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
-            return None;
-        }
+        let server = !host.is_empty() && !host.eq_ignore_ascii_case("localhost");
         let path = percent_decoded(path)?;
-        let path = match self.style {
-            Style::Unix => path.as_str(),
-            Style::Windows => path.strip_prefix('/')?,
+        let (host, path) = match self.style {
+            Style::Unix if server => return None,
+            Style::Unix => (host, path),
+            // Also written `file:////server/share`.
+            Style::Windows if server => ("", format!("//{host}{path}")),
+            Style::Windows if path.starts_with("//") => ("", path),
+            Style::Windows => (host, path.strip_prefix('/')?.to_string()),
         };
-        let to = self.map(path)?;
+        let to = self.map(&path)?;
         Some(match self.style {
             Style::Unix => format!("file://{host}{}", percent_encoded(&to)),
             Style::Windows => {
@@ -439,6 +450,7 @@ mod tests {
             ),
             (r"C:\old\projects\a.hdw", r"\\srv\team\F\a.hdw"),
             (r"\\?\C:\old\projects\a.hdw", r"\\?\UNC\srv\team\F\a.hdw"),
+            ("//srv/people$/zoë/old/x.db", r"C:\Users\zoë\new/x.db"),
         ] {
             assert_eq!(m.map(from).as_deref(), Some(to), "{from}");
         }
@@ -453,12 +465,39 @@ mod tests {
             m.map_url("file:///C:/old/projects/r").as_deref(),
             Some("file://srv/team/F/r")
         );
+        // Git takes the address of a folder on a server in both forms.
+        for url in [
+            "file://SRV/people$/zo%C3%AB/old/r.git",
+            "file:////srv/people$/zo%C3%AB/old/r.git",
+        ] {
+            assert_eq!(
+                m.map_url(url).as_deref(),
+                Some("file:///C:/Users/zo%C3%AB/new/r.git"),
+                "{url}"
+            );
+        }
+        assert_eq!(m.map_url("file://other/people$/zo%C3%AB/old/r"), None);
         for yes in [
             r"open('\\srv\people$\zoë\old\x')",
             r"open('\\?\UNC\srv\people$\zoë\old\x')",
             r#"{"a": "\\\\srv\\people$\\zoë\\old"}"#,
         ] {
             assert!(m.mentions(yes), "{yes}");
+        }
+    }
+
+    /// A disk that is a folder has no letter: a link to it names the disk
+    /// itself, which only works with `\\?\`.
+    #[test]
+    fn a_disk_without_a_letter_keeps_its_form() {
+        let disk = r"\\?\Volume{0f1e2d3c-0000-0000-0000-100000000000}\w";
+        assert_eq!(plain(disk), disk);
+        assert_eq!(plain(r"\\?\C:\a"), r"C:\a");
+        assert_eq!(plain(r"\\?\UNC\srv\a"), r"\\srv\a");
+        assert_eq!(verbatim(disk), disk);
+        let m = PathMap::new(Style::Windows, [(r"C:\old", Some(disk))]);
+        for from in [r"C:\old\x", r"\\?\C:\old\x"] {
+            assert_eq!(m.map(from), Some(format!(r"{disk}\x")), "{from}");
         }
     }
 
