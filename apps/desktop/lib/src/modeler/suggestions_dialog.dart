@@ -70,6 +70,9 @@ class _SuggestionsDialogState extends State<SuggestionsDialog> {
 
   @override
   void dispose() {
+    if (_checking case (:final String connection, done: _, total: _)) {
+      unawaited(widget.controller.cancelWork(connection));
+    }
     _query.dispose();
     super.dispose();
   }
