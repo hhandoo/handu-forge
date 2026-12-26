@@ -4,6 +4,8 @@
 //! version" writes a labelled snapshot there, and deleting a model moves its
 //! file there instead of removing it, so a delete can be undone by hand. The
 //! first save that needs format 2 keeps an exact copy of the older file there.
+//! A file that cannot be read as a model stays beside the one that replaces
+//! it, as `<id>.unreadable-<time>.json`.
 
 use std::fs;
 use std::io::Write;
@@ -237,10 +239,22 @@ pub(crate) fn write_new(dest: &Path, bytes: &[u8]) -> StoreResult<()> {
     Ok(())
 }
 
+/// Keep `old`, the bytes of a file that is about to be replaced, as `copy`.
+fn keep_copy(base: &Path, copy: &Path, old: &[u8]) -> StoreResult<()> {
+    write_atomic(base, copy, old)?;
+    if read_bytes(copy)? != old {
+        return Err(StoreError::Format(
+            "the copy of the older model file differs from it; nothing was saved".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Save `model` in the lowest format that holds it. When that replaces a
 /// file of an older format, the file is first copied to the history as it
-/// is, and nothing is saved unless that copy is there and equal. A file of
-/// a newer format is never replaced.
+/// is, and one that cannot be read as a model (it may hold the marks of a
+/// Git conflict) to a file beside it; nothing is saved unless that copy is
+/// there and equal. A file of a newer format is never replaced.
 pub fn save_model(dir: &Path, model: &DataModel) -> StoreResult<PathBuf> {
     let path = model_path(dir, &model.id)?;
     let base = base_of(dir);
@@ -249,22 +263,18 @@ pub fn save_model(dir: &Path, model: &DataModel) -> StoreResult<PathBuf> {
     fs_guard::check_within(base, &path)?;
     if fs::symlink_metadata(&path).is_ok() {
         let old = read_bytes(&path)?;
-        // What cannot be read as a model at all has no version to keep.
-        let version = parse::<Probe>(&old).ok().map(|p| p.format_version);
-        match version {
-            Some(v) if v > MODEL_FORMAT_VERSION => return Err(StoreError::TooNew(v)),
-            Some(v) if v < 2 && model.format_version >= 2 => {
-                let name = format!("{BEFORE_FORMAT_2}{}{EXTENSION}", stamp());
-                let copy = history_dir(dir, &model.id)?.join(name);
-                write_atomic(base, &copy, &old)?;
-                if read_bytes(&copy)? != old {
-                    return Err(StoreError::Format(
-                        "the copy of the older model file differs from it; nothing was saved"
-                            .into(),
-                    ));
-                }
+        match parse_model(&old) {
+            Err(e @ StoreError::TooNew(_)) => return Err(e),
+            // Not a name that is listed as a model.
+            Err(_) => {
+                let name = format!("{}.unreadable-{}.json", model.id, stamp());
+                keep_copy(base, &dir.join(name), &old)?;
             }
-            _ => {}
+            Ok(m) if m.format_version < 2 && model.format_version >= 2 => {
+                let name = format!("{BEFORE_FORMAT_2}{}{EXTENSION}", stamp());
+                keep_copy(base, &history_dir(dir, &model.id)?.join(name), &old)?;
+            }
+            Ok(_) => {}
         }
     }
     write_atomic(base, &path, &bytes)?;
@@ -702,6 +712,45 @@ mod tests {
         // Without the new properties the older format is enough again.
         save_model(&models, &old).expect("save the restored model");
         assert_eq!(fs::read(&path).expect("read"), VERSION_1);
+    }
+
+    /// A file that cannot be read as a model, say with the marks of a Git
+    /// conflict, may hold work: it stays beside the one that replaces it.
+    #[test]
+    fn an_unreadable_file_is_kept_beside_the_new_one() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let (models, path) = project_with_version_1(dir.path());
+        let m = load_model(&path).expect("load");
+        let text = String::from_utf8(VERSION_1.to_vec()).expect("text");
+        let conflict = format!("<<<<<<< HEAD\n{text}=======\n{text}>>>>>>> theirs\n");
+        let kept = || -> Vec<Vec<u8>> {
+            let files = fs::read_dir(&models).expect("ls").flatten();
+            files
+                .filter(|e| e.file_name().to_string_lossy().contains("unreadable"))
+                .map(|e| fs::read(e.path()).expect("read"))
+                .collect()
+        };
+        for (n, old) in [
+            conflict.into_bytes(),
+            b"{\"format_version\": 1}".to_vec(),
+            text.replace("\"sqlite\"", "\"later\"").into_bytes(),
+            vec![0xff, 0xfe, 0],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            fs::write(&path, &old).expect("write");
+            save_model(&models, &m).expect("save");
+            assert_eq!(load_model(&path).expect("load"), m);
+            assert_eq!(kept().len(), n + 1, "one copy each");
+            assert!(kept().contains(&old), "the exact bytes");
+            save_model(&models, &m).expect("save again");
+            assert_eq!(kept().len(), n + 1, "a readable file needs no copy");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let list = list_models(&models).expect("list");
+        assert_eq!(list.len(), 1, "the copies are not listed as models");
+        assert!(list_versions(&models, "m1").expect("versions").is_empty());
     }
 
     /// Without the copy there is no save.
