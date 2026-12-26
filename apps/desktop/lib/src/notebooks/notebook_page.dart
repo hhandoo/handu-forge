@@ -999,19 +999,22 @@ class _DeletedBar extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.xs),
       child: Row(
         children: <Widget>[
-          Flexible(
+          Expanded(
             child: Semantics(
               liveRegion: true,
-              child: Text(n == 1 ? 'Cell deleted' : '$n cells deleted', maxLines: 1, overflow: TextOverflow.ellipsis),
-            ),
-          ),
-          const SizedBox(width: HdsSpace.md),
-          Expanded(
-            child: Text(
-              first,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: context.mono.copyWith(color: c.textMuted),
+              child: Text.rich(
+                TextSpan(
+                  text: n == 1 ? 'Cell deleted' : '$n cells deleted',
+                  children: <InlineSpan>[
+                    TextSpan(
+                      text: '  $first',
+                      style: context.mono.copyWith(color: c.textMuted),
+                    ),
+                  ],
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
           ),
           const SizedBox(width: HdsSpace.md),

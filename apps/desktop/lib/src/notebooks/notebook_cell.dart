@@ -601,7 +601,7 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
                   child: edited ? _EditedMarker(id: id, hasOutput: cell.outputs.isNotEmpty) : const SizedBox.shrink(),
                 ),
                 ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: box.maxWidth / 2),
+                  constraints: BoxConstraints(maxWidth: edited ? box.maxWidth / 2 : box.maxWidth),
                   child: _RunFacts(cell: cell, clock: ctl.clock),
                 ),
               ],

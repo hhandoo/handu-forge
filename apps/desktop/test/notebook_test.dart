@@ -2664,14 +2664,14 @@ void main() {
     expect(ids(scope), <String>['a', 'c']);
     expect(nb.selectedId, 'c');
     expect(engine.notebookFiles['notebooks/analysis.ipynb']!.cells, hasLength(2), reason: 'saved without it');
-    expect(find.text('Cell deleted'), findsOneWidget);
+    expect(find.textContaining('Cell deleted'), findsOneWidget);
 
     // Another one, from the focus the first left.
     await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
     await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
     await settle(tester);
     expect(ids(scope), <String>['a']);
-    expect(find.text('2 cells deleted'), findsOneWidget);
+    expect(find.textContaining('2 cells deleted'), findsOneWidget);
 
     await tapKey(tester, 'nb-undo-delete');
     expect(ids(scope), <String>['a', 'c']);
