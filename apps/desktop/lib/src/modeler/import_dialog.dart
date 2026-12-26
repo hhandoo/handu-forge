@@ -730,7 +730,7 @@ class _TreeRow extends StatelessWidget {
     return HdsPressable(
       radius: 0,
       onPressed: onOpen ?? (onChanged == null ? null : toggle),
-      padding: EdgeInsets.only(left: HdsSpace.sm + indent * HdsSpace.xxl, right: HdsSpace.lg),
+      padding: EdgeInsets.only(left: HdsSpace.sm + indent * 44, right: HdsSpace.lg),
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: HdsSize.rowHeight),
         child: Row(
@@ -751,6 +751,8 @@ class _TreeRow extends StatelessWidget {
             if (busy) const HdsSpinner(size: 14),
             if (!busy && detail != null)
               Flexible(
+                // A reason needs room; a count keeps to the right.
+                flex: alarm ? 3 : 0,
                 child: Text(
                   detail!,
                   maxLines: 1,

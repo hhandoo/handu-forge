@@ -559,7 +559,9 @@ Future<void> convertModelFlow(BuildContext context, ModelerController ctl, Strin
   if (r == null) {
     return;
   }
-  if (r.changes.isEmpty && r.notes.isEmpty) {
+  // A type that both write the same way is no news.
+  final changes = r.changes.where((TypeChangeDto t) => t.from != t.to || t.loss != null).toList();
+  if (changes.isEmpty && r.notes.isEmpty) {
     ctl.apply(r.modelJson, before);
     return;
   }
@@ -568,7 +570,7 @@ Future<void> convertModelFlow(BuildContext context, ModelerController ctl, Strin
   }
   final ok = await showDialog<bool>(
     context: context,
-    builder: (BuildContext context) => _ConvertDialog(controller: ctl, dialect: dialect, result: r),
+    builder: (BuildContext context) => _ConvertDialog(controller: ctl, dialect: dialect, changes: changes, notes: r.notes),
   );
   if (ok ?? false) {
     ctl.apply(r.modelJson, before);
@@ -576,35 +578,39 @@ Future<void> convertModelFlow(BuildContext context, ModelerController ctl, Strin
 }
 
 class _ConvertDialog extends StatelessWidget {
-  const _ConvertDialog({required this.controller, required this.dialect, required this.result});
+  const _ConvertDialog({required this.controller, required this.dialect, required this.changes, required this.notes});
 
   final ModelerController controller;
   final String dialect;
-  final ConvertResultDto result;
+  final List<TypeChangeDto> changes;
+  final List<String> notes;
 
   @override
   Widget build(BuildContext context) {
     final c = context.hds;
     final label = controller.dialect(dialect)?.label ?? ModelDoc.dialectLabel(dialect);
     // Those that lose something come first.
-    final changes = <TypeChangeDto>[
-      ...result.changes.where((TypeChangeDto t) => t.loss != null),
-      ...result.changes.where((TypeChangeDto t) => t.loss == null),
+    final sorted = <TypeChangeDto>[
+      ...changes.where((TypeChangeDto t) => t.loss != null),
+      ...changes.where((TypeChangeDto t) => t.loss == null),
     ];
-    final losses = result.changes.where((TypeChangeDto t) => t.loss != null).length;
+    final losses = changes.where((TypeChangeDto t) => t.loss != null).length;
     String name(TypeChangeDto t) {
       final e = controller.index.entity(t.entityId);
       return '${e?.qualifiedName ?? t.entityId}.${e?.column(t.columnId)?.name ?? t.columnId}';
     }
 
     final rows = <Widget Function()>[
-      if (result.notes.isNotEmpty) ...<Widget Function()>[
+      if (notes.isNotEmpty) ...<Widget Function()>[
         () => const HdsSectionLabel('To look at'),
-        for (final n in result.notes) () => _PlanRow(icon: Icons.info_outline, color: c.info, title: n),
+        for (final n in notes) () => _PlanRow(icon: Icons.info_outline, color: c.info, title: n),
       ],
       if (changes.isNotEmpty) ...<Widget Function()>[
-        () => HdsSectionLabel('Types', count: changes.length),
-        for (final t in changes)
+        () => Padding(
+          padding: const EdgeInsets.only(top: HdsSpace.md),
+          child: HdsSectionLabel('Types', count: changes.length),
+        ),
+        for (final t in sorted)
           () => _PlanRow(
             icon: t.loss == null ? Icons.swap_horiz : Icons.warning_amber_outlined,
             color: t.loss == null ? c.textMuted : c.warning,

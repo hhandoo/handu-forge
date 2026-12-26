@@ -294,6 +294,18 @@ void main() {
     expect(scope.modeler.model, isNull);
   });
 
+  testWidgets('a long failure leaves room for the choice in a small window', (WidgetTester tester) async {
+    final engine = _Server()..events = <FutureOr<Object>>[Exception('the server closed the connection ' * 30)];
+    await start(tester, engine, size: const Size(800, 560));
+    await tap(tester, find.text('Import from database'));
+    await tester.enterText(key('import-filter'), 'u');
+    await tester.pumpAndSettle();
+    await tap(tester, key('import-start'));
+    expect(tester.takeException(), isNull);
+    expect(find.text('Schemas that are closed are not searched.'), findsOneWidget);
+    expect(tester.getSize(key('import-tables')).height, greaterThan(HdsSize.rowHeight));
+  });
+
   testWidgets('without a connection the dialog says what to do', (WidgetTester tester) async {
     await start(tester, _Server(), connect: false);
     await tap(tester, find.text('Import from database'));
@@ -442,6 +454,7 @@ void main() {
           modelJson: m.toJson(),
           changes: const <TypeChangeDto>[
             TypeChangeDto(entityId: 'e1', columnId: 'c1', from: 'integer', to: 'int'),
+            TypeChangeDto(entityId: 'e2', columnId: 'o1', from: 'integer', to: 'integer'),
             TypeChangeDto(entityId: 'e1', columnId: 'c2', from: 'inet', to: 'varchar(45)', loss: 'Addresses are no longer checked'),
           ],
           notes: const <String>['The collation of customers.region was left out.'],
@@ -456,6 +469,7 @@ void main() {
     await choose();
     expect(find.textContaining('customers.region: Addresses are no longer checked'), findsOneWidget);
     expect(find.text('The collation of customers.region was left out.'), findsOneWidget);
+    expect(find.text('orders.id'), findsNothing, reason: 'its type stays as it is');
     expect(scope.modeler.model!.dialect, 'postgres');
     await tap(tester, find.text('Cancel'));
     expect(scope.modeler.model!.dialect, 'postgres');
