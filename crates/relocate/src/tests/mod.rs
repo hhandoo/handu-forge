@@ -1,6 +1,9 @@
 //! Everything here happens in made-up folders. Data is written by the
 //! app's own stores in a process that is then killed, so that as much as
 //! possible is only in the write-ahead logs, as after a crash.
+//!
+//! The same moves are tested on Linux, Windows and macOS. What is `cfg` for
+//! one of them says why.
 
 mod damage;
 mod fixture;
@@ -8,22 +11,30 @@ mod kills;
 mod python;
 mod relocation;
 mod runtime;
+/// Its socket and `systemctl` are not on Windows.
+#[cfg(unix)]
+mod systemd;
+/// Files that other programs have open, and paths, as only Windows has them.
+#[cfg(windows)]
+mod windows;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use hds_core::AppPaths;
+#[cfg(windows)]
+use hds_core::paths::LEGACY_ORGANISATION;
 use hds_core::paths::{LEGACY_DATA_FOLDER_NAME, LegacyInstall, LegacyKind, Resolved, choose};
 use hds_service::UnitState;
 use parking::Mutex;
 use sha2::{Digest, Sha256};
 
 use crate::fail::KILL_AT;
+use crate::files::plain;
 use crate::mover::{self, Limits};
 use crate::{Plan, Receipt, Result, Running, RuntimeControl};
 
@@ -61,7 +72,8 @@ impl World {
             false => tempfile::tempdir(),
         }
         .expect("tmp");
-        let home = dir.path().canonicalize().expect("real").join("home");
+        // As the system names it: without the `\\?\` of Windows.
+        let home = plain(&dir.path().canonicalize().expect("real")).join("home");
         std::fs::create_dir(&home).expect("home");
         Self { dir, home }
     }
@@ -81,7 +93,7 @@ impl World {
     }
 
     fn old(&self) -> PathBuf {
-        self.home.join(".local/share").join(old_name())
+        self.paths().0.data_dir
     }
 
     fn paths(&self) -> (AppPaths, AppPaths) {
@@ -111,7 +123,13 @@ impl World {
 
     /// Start a process that does `role` until it is killed.
     fn holder(&self, role: &str) -> Holder {
-        let mut child = self.child(role).spawn().expect("spawn");
+        self.holder_with(role, |_| {})
+    }
+
+    fn holder_with(&self, role: &str, more: impl FnOnce(&mut Command)) -> Holder {
+        let mut child = self.child(role);
+        more(&mut child);
+        let mut child = child.spawn().expect("spawn");
         let out = child.stdout.take().expect("stdout");
         let ready = BufReader::new(out)
             .lines()
@@ -175,13 +193,22 @@ impl World {
             .map(|e| e.path())
             .collect()
     }
+
+    /// The copy of a file of the data, before the switch.
+    fn staged(&self, rel: &str) -> PathBuf {
+        let mut dirs = self.staging().into_iter();
+        let dir = dirs.find(|d| d.join(crate::copy::JOURNAL).is_file());
+        dir.expect("staging").join(rel)
+    }
 }
 
 struct Holder(Child);
 
 impl Holder {
-    fn pid(&self) -> u32 {
-        self.0.id()
+    /// The process, where the system says which one has a file open.
+    /// Windows only says that one has.
+    fn pid(&self) -> Option<u32> {
+        cfg!(unix).then(|| self.0.id())
     }
 }
 
@@ -201,11 +228,112 @@ fn limits() -> Limits {
 }
 
 /// The old name of the folders, as Linux has it.
+#[cfg(unix)]
 fn old_name() -> String {
     LEGACY_DATA_FOLDER_NAME.to_lowercase().replace(' ', "")
 }
 
-/// The folders of 0.1 and of now, as on Linux.
+/// The part of the old folder's path that the new one does not have.
+#[cfg(windows)]
+fn old_name() -> String {
+    Path::new(LEGACY_ORGANISATION)
+        .join(LEGACY_DATA_FOLDER_NAME)
+        .display()
+        .to_string()
+}
+
+/// `rel` below `base`, as the system writes it.
+fn at(base: &Path, rel: &str) -> String {
+    let rel = rel.replace('/', MAIN_SEPARATOR_STR);
+    base.join(rel).display().to_string()
+}
+
+/// A path in a text, with `/`.
+fn slashes(text: &str) -> String {
+    text.replace(MAIN_SEPARATOR_STR, "/")
+}
+
+/// The address of a file or folder.
+fn file_url(path: &str) -> String {
+    match cfg!(windows) {
+        true => format!("file:///{}", slashes(path)),
+        false => format!("file://{path}"),
+    }
+}
+
+/// Make the link `from` to `to`, which can be relative and is written with
+/// `/`.
+fn link(to: impl AsRef<Path>, from: impl AsRef<Path>) {
+    let (to, from) = (to.as_ref(), from.as_ref());
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, from).expect("link");
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+        // Windows follows no relative link that is written with `/`.
+        let to = to.components().collect::<PathBuf>();
+        let folder = from.parent().expect("parent").join(&to).is_dir();
+        let made = match folder {
+            true => symlink_dir(&to, from),
+            false => symlink_file(&to, from),
+        };
+        made.expect("link");
+    }
+}
+
+/// Whether links can be made here. Windows wants a privilege for them, or
+/// its developer mode.
+fn links_allowed() -> bool {
+    #[cfg(unix)]
+    return true;
+    #[cfg(windows)]
+    {
+        let dir = tempfile::tempdir().expect("tmp");
+        std::os::windows::fs::symlink_file("nowhere", dir.path().join("link")).is_ok()
+    }
+}
+
+/// [`links_allowed`] for a test of nothing but links, which says that it
+/// was skipped.
+fn can_test_links(test: &str) -> bool {
+    let can = links_allowed();
+    if !can {
+        eprintln!("skipped: {test}: Windows does not let this user make links");
+    }
+    can
+}
+
+/// The folders of 0.1 and of now, as on Windows.
+#[cfg(windows)]
+fn paths(home: &Path) -> (AppPaths, AppPaths) {
+    let (roaming, local) = (
+        home.join("AppData").join("Roaming"),
+        home.join("AppData").join("Local"),
+    );
+    let name = Path::new(LEGACY_ORGANISATION).join(LEGACY_DATA_FOLDER_NAME);
+    let (old, root) = (roaming.join(&name).join("data"), local.join("handuFORGE"));
+    let old = AppPaths {
+        config_dir: root.join("config"),
+        state_dir: old.clone(),
+        log_dir: local.join(&name).join("data").join("logs"),
+        cache_dir: local.join(&name).join("cache"),
+        projects_dir: old.join("projects"),
+        data_dir: old,
+    };
+    let new = AppPaths {
+        config_dir: root.join("config"),
+        data_dir: root.join("data"),
+        state_dir: root.join("state"),
+        log_dir: root.join("logs"),
+        cache_dir: root.join("cache"),
+        projects_dir: home.join("handuFORGE"),
+    };
+    (old, new)
+}
+
+/// The folders of 0.1 and of now, as on Linux. Also on macOS, whose own
+/// ones are too long for a socket in a temporary folder.
+#[cfg(unix)]
 fn paths(home: &Path) -> (AppPaths, AppPaths) {
     let data = home.join(".local/share");
     let state = home.join(".local/state/handuforge");
@@ -338,6 +466,8 @@ fn another_process() {
             let project = hds_project::Project::open(&old.projects_dir.join("Sales.hdw"));
             wait(&project.expect("project"));
         }
+        #[cfg(windows)]
+        "file" => wait(&windows::hold()),
         "move" => {
             let r = resolved(&home);
             let host = Host::with(
@@ -369,6 +499,29 @@ fn another_process() {
     }
 }
 
+#[cfg(unix)]
+fn mode_and_time(_: &Path, m: &std::fs::Metadata) -> String {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let mode = m.permissions().mode();
+    format!("{mode:o} {}.{}", m.mtime(), m.mtime_nsec())
+}
+
+#[cfg(windows)]
+fn mode_and_time(rel: &Path, m: &std::fs::Metadata) -> String {
+    use std::os::windows::fs::MetadataExt;
+    let mode = match m.permissions().readonly() {
+        true => "read-only",
+        false => "writable",
+    };
+    // Processes write to this one through memory, and Windows may note the
+    // time of that only later.
+    let time = match rel.to_string_lossy().ends_with("-shm") {
+        true => 0,
+        false => m.last_write_time(),
+    };
+    format!("{mode} {time}")
+}
+
 /// Every name below `root`, with its kind, permissions, time and content.
 fn snapshot(root: &Path) -> BTreeMap<PathBuf, String> {
     walkdir::WalkDir::new(root)
@@ -385,8 +538,7 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, String> {
                 String::new()
             };
             let rel = e.path().strip_prefix(root).expect("below").to_path_buf();
-            let mode = m.permissions().mode();
-            let line = format!("{mode:o} {}.{} {what}", m.mtime(), m.mtime_nsec());
+            let line = format!("{} {what}", mode_and_time(&rel, &m));
             (rel, line)
         })
         .collect()

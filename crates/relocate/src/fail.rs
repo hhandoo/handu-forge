@@ -3,16 +3,16 @@
 
 use crate::error::Result;
 
-#[cfg(not(all(test, unix)))]
+#[cfg(not(test))]
 #[inline(always)]
 pub(crate) fn point(_: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) use hooks::{KILL_AT, on, point};
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod hooks {
     use std::cell::{Cell, RefCell};
 

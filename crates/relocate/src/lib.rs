@@ -33,7 +33,7 @@ mod mover;
 mod probe;
 mod scan;
 mod state;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;
 mod update;
 

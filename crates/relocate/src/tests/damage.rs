@@ -3,7 +3,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use super::{Host, World, limits, same, snapshot};
+#[cfg(unix)]
+use super::limits;
+use super::{Host, World, same, snapshot};
 use crate::fail;
 use crate::{Blocked, RelocateError};
 
@@ -21,14 +23,9 @@ fn an_app_that_only_opened_its_database() {
     for role in ["app", "project"] {
         let holder = w.holder(role);
         let blocked = w.plan(&Host::none()).blocked;
-        assert_eq!(
-            blocked,
-            Some(Blocked::AppOpen {
-                pid: Some(holder.pid())
-            }),
-            "{role}"
-        );
-        assert_eq!(open(w.run()), Some(holder.pid()));
+        let pid = holder.pid();
+        assert_eq!(blocked, Some(Blocked::AppOpen { pid }), "{role}");
+        assert_eq!(open(w.run()), pid);
         assert!(w.staging().is_empty(), "nothing was begun");
     }
     // Both are gone; the files they left mean nothing.
@@ -50,7 +47,7 @@ fn an_app_that_starts_during_the_copy() {
             Ok(())
         });
         let pid = open(w.run());
-        assert_eq!(pid, holder.lock().as_ref().map(super::Holder::pid));
+        assert_eq!(pid, holder.lock().as_ref().expect("it started").pid());
         drop(hook);
         assert!(w.resolved().pending.is_some() && !w.to().data_dir.exists());
         let status = crate::status(&w.to());
@@ -194,10 +191,7 @@ fn a_copy_that_is_damaged() {
     let world = Arc::clone(&w);
     let hook = fail::on(move |place| {
         if place == "copy-done" {
-            let dirs = world.staging();
-            let dir = dirs.iter().find(|d| d.join("files").is_dir());
-            let file = dir.expect("staging").join("files/local.duckdb");
-            std::fs::write(file, "b file").expect("damage");
+            std::fs::write(world.staged("files/local.duckdb"), "b file").expect("damage");
         }
         Ok(())
     });
@@ -207,6 +201,8 @@ fn a_copy_that_is_damaged() {
     w.run().expect("move");
 }
 
+/// With the permissions of Unix; Windows has lists of rights instead.
+#[cfg(unix)]
 #[test]
 fn a_folder_that_cannot_be_written_to() {
     use std::os::unix::fs::PermissionsExt;

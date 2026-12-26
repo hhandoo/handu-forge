@@ -1,6 +1,7 @@
 //! A process that is killed at any point, and the next one.
 
-use super::{Host, World, killed_at, result, same, snapshot};
+use super::{Host, World, can_test_links, killed_at, link as make_link, result, same, snapshot};
+use crate::files::{remove_file, rename};
 use crate::state::UnitResult;
 use hds_service::UnitState;
 
@@ -55,8 +56,8 @@ fn killed(place: &str, after_switch: bool, prepare: impl Fn(&World)) {
     let resumed = result(&w.home);
     let aside = w.dir.path().join("aside");
     std::fs::create_dir(&aside).expect("aside");
-    std::fs::rename(&to.data_dir, aside.join("data")).expect("aside");
-    std::fs::rename(&to.projects_dir, aside.join("projects")).expect("aside");
+    rename(&to.data_dir, &aside.join("data")).expect("aside");
+    rename(&to.projects_dir, &aside.join("projects")).expect("aside");
     prepare(&w);
     let host = Host::with(vec![0], stopped);
     let whole = w.run_with(&host, &super::limits()).expect("move");
@@ -109,13 +110,16 @@ fn after_the_switch() {
 /// or giving it up, never goes through it to the user's files.
 #[test]
 fn a_staged_link_is_not_followed() {
+    if !can_test_links("a staged link") {
+        return;
+    }
     let w = World::new();
     let (real, link) = (
         w.home.join("disk.hdw"),
         w.old().join("projects/Zweites Büro.hdw"),
     );
-    std::fs::rename(&link, &real).expect("away");
-    std::os::unix::fs::symlink(&real, &link).expect("link");
+    rename(&link, &real).expect("away");
+    make_link(&real, &link);
     let before = snapshot(&real);
     for place in ["copy-done", "before-switch"] {
         assert!(!killed_at(&w, "move", place).status.success());
@@ -125,7 +129,7 @@ fn a_staged_link_is_not_followed() {
     assert_eq!(left.len(), 3, "{left:?}");
     same(&before, &snapshot(&real));
     assert!(!killed_at(&w, "move", "copy-done").status.success());
-    std::fs::remove_file(&link).expect("the project is gone");
+    remove_file(&link).expect("the project is gone");
     w.run().expect("move");
     same(&before, &snapshot(&real));
 }
@@ -176,17 +180,12 @@ fn changed_after_it_was_put_in_place() {
 fn a_damaged_staging_folder() {
     let w = World::new();
     assert!(!killed_at(&w, "move", "copy-done").status.success());
-    let staging = w
-        .staging()
-        .into_iter()
-        .find(|d| d.join(crate::copy::JOURNAL).is_file())
-        .expect("staging");
-    let journal = staging.join(crate::copy::JOURNAL);
+    let journal = w.staged(crate::copy::JOURNAL);
     let mut text = std::fs::read(&journal).expect("journal");
     text.truncate(text.len() - 7);
     std::fs::write(&journal, text).expect("torn");
-    std::fs::write(staging.join("files/local.duckdb"), "b file").expect("damage");
-    std::fs::write(staging.join("files/unknown"), "x").expect("more");
+    std::fs::write(w.staged("files/local.duckdb"), "b file").expect("damage");
+    std::fs::write(w.staged("files/unknown"), "x").expect("more");
     w.run().expect("move");
     let files = w.to().data_dir.join("files");
     assert_eq!(

@@ -1,6 +1,5 @@
 //! The data of an earlier version, written by the app's own stores.
 
-use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -20,7 +19,7 @@ use hds_service::Bindings;
 use hds_warehouse::{ExternalRequest, FileFormat, WarehouseStore};
 use serde_json::json;
 
-use super::KEY;
+use super::{KEY, at as native, file_url, link, links_allowed};
 
 pub(super) const NOTEBOOK: &str = r##"{"cells":[{"cell_type":"code","source":["print(1)"],"metadata":{},"outputs":[],"execution_count":null}],"metadata":{},"nbformat":4,"nbformat_minor":5}"##;
 
@@ -87,19 +86,49 @@ fn pipeline(id: &str, sql: String) -> Pipeline {
     p
 }
 
+/// Permissions of a file or folder. Windows has none of this kind.
+fn set_mode(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode");
+    }
+    #[cfg(windows)]
+    let _ = (path, mode);
+}
+
+/// Links as they can be in the data and in a project.
+fn links(home: &Path, root: &Path, project: &Path) {
+    let up = root.strip_prefix(home).expect("below").components().count();
+    link("files/local.duckdb", root.join("link-inside"));
+    link(native(root, "files"), root.join("link-to-old"));
+    let out = format!("{}elsewhere.csv", "../".repeat(up));
+    link(out, root.join("link-out"));
+    link("nowhere", root.join("link-dangling"));
+    link("../../files/local.duckdb", project.join("link-to-data"));
+}
+
+/// What holds no data and is not on Windows.
+#[cfg(unix)]
+fn pipe_and_socket(root: &Path) {
+    let made = std::process::Command::new("mkfifo")
+        .arg(root.join("a-pipe"))
+        .status()
+        .expect("mkfifo");
+    assert!(made.success());
+    let socket = std::os::unix::net::UnixListener::bind(root.join("a-socket"));
+    socket.expect("socket");
+}
+
 /// Does not return: the process ends as if killed, with every store open.
 pub(super) fn write(home: &Path, old: &AppPaths) -> ! {
     let root = &old.data_dir;
-    let at = |rel: &str| root.join(rel).display().to_string();
+    let at = |rel: &str| native(root, rel);
     std::fs::create_dir_all(root).expect("old");
-    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).expect("mode");
+    set_mode(root, 0o700);
 
     std::fs::write(old.approval_key_file(), KEY).expect("key");
-    std::fs::set_permissions(
-        old.approval_key_file(),
-        std::fs::Permissions::from_mode(0o600),
-    )
-    .expect("mode");
+    set_mode(&old.approval_key_file(), 0o600);
     store::set_approval_key(KEY);
 
     // ---- a project ----
@@ -119,11 +148,13 @@ pub(super) fn write(home: &Path, old: &AppPaths) -> ! {
         &format!("clone: from {}\n", at("projects/Sales.hdw")),
     );
     file(&project.join("run.sh"), "#!/bin/sh\n");
-    std::fs::set_permissions(
-        project.join("run.sh"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .expect("mode");
+    set_mode(&project.join("run.sh"), 0o755);
+    // Git marks what it stores read-only.
+    let stored = project.join(".git/objects/ab/cdef");
+    file(&stored, "stored");
+    let mut read_only = std::fs::metadata(&stored).expect("meta").permissions();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&stored, read_only).expect("read-only");
     let time = SystemTime::UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_789);
     std::fs::File::options()
         .write(true)
@@ -134,11 +165,7 @@ pub(super) fn write(home: &Path, old: &AppPaths) -> ! {
         .add_dataset("a", &at("projects/Sales.hdw/data/a.csv"), "csv")
         .expect("dataset");
     sales
-        .add_dataset(
-            "outside",
-            &home.join("elsewhere.csv").display().to_string(),
-            "csv",
-        )
+        .add_dataset("outside", &native(home, "elsewhere.csv"), "csv")
         .expect("dataset");
     sales
         .save_query(
@@ -190,7 +217,8 @@ pub(super) fn write(home: &Path, old: &AppPaths) -> ! {
     };
     store::record_run(sales.database(), &now, &now, "app", &[run]).expect("run");
     let second = Project::create(&old.projects_dir.join("Zweites Büro"), "Büro").expect("project");
-    let outside = Project::create(&home.join("Documents/Outside"), "Outside").expect("project");
+    let outside =
+        Project::create(Path::new(&native(home, "Documents/Outside")), "Outside").expect("project");
 
     // ---- the app ----
     let (mut app, _) = AppStore::open(&old.app_database(), &old.backups_dir()).expect("app");
@@ -219,7 +247,7 @@ pub(super) fn write(home: &Path, old: &AppPaths) -> ! {
     app.set_pref("theme", &"dark").expect("pref");
     app.set_pref(
         "git_local_remotes",
-        &json!({ at("projects/Sales.hdw"): [format!("file://{}", at("remotes/sales.git")), "/srv/x.git"] }),
+        &json!({ at("projects/Sales.hdw"): [file_url(&at("remotes/sales.git")), "/srv/x.git"] }),
     )
     .expect("pref");
     app.set_pref(
@@ -264,7 +292,7 @@ pub(super) fn write(home: &Path, old: &AppPaths) -> ! {
     };
     external("inside", at("projects/Sales.hdw/data/a.csv"));
     file(&home.join("elsewhere.csv"), "a\n1\n");
-    external("outside", home.join("elsewhere.csv").display().to_string());
+    external("outside", native(home, "elsewhere.csv"));
 
     // ---- schedules ----
     let jobs = jobs(old, &clock());
@@ -314,18 +342,11 @@ pub(super) fn write(home: &Path, old: &AppPaths) -> ! {
     file(&root.join("notes-shm"), "a file of the user, not of SQLite");
     file(&root.join("projects/notes.txt"), "beside the projects");
     file(&root.join("runtime/token"), "secret");
-    symlink("files/local.duckdb", root.join("link-inside")).expect("link");
-    symlink(at("files"), root.join("link-to-old")).expect("link");
-    symlink("../../../elsewhere.csv", root.join("link-out")).expect("link");
-    symlink("nowhere", root.join("link-dangling")).expect("link");
-    symlink("../../files/local.duckdb", project.join("link-to-data")).expect("link");
-    let made = std::process::Command::new("mkfifo")
-        .arg(root.join("a-pipe"))
-        .status()
-        .expect("mkfifo");
-    assert!(made.success());
-    let socket = std::os::unix::net::UnixListener::bind(root.join("a-socket"));
-    socket.expect("socket");
+    if links_allowed() {
+        links(home, root, &project);
+    }
+    #[cfg(unix)]
+    pipe_and_socket(root);
 
     // Nothing is closed.
     println!("fixture is ready");

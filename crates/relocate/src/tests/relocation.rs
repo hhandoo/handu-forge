@@ -1,6 +1,5 @@
 //! What a move does, from the outside.
 
-use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,13 +16,27 @@ use hds_warehouse::WarehouseStore;
 use serde_json::{Value, json};
 
 use super::fixture::{NOTEBOOK, clock, file, jobs};
-use super::{Host, World, limits, old_name, same, snapshot};
+use super::{
+    Host, World, at as native, can_test_links, file_url, limits, link, links_allowed, old_name,
+    same, slashes, snapshot,
+};
 use crate::fail;
+use crate::files::{remove_file, rename};
 use crate::state::{EnvironmentState, ProjectState, UnitResult};
 use crate::{Blocked, Phase, RelocateError};
 
-fn mode(path: &Path) -> u32 {
-    std::fs::metadata(path).expect("meta").permissions().mode() & 0o777
+/// Windows has no permissions of this kind: the user's folders there are
+/// closed to others by the folder of the user.
+#[track_caller]
+fn has_mode(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let there = std::fs::metadata(path).expect("meta").permissions().mode();
+        assert_eq!(there & 0o777, mode, "{}", path.display());
+    }
+    #[cfg(windows)]
+    let _ = (path, mode);
 }
 
 /// Everything arrives and works, also what was only in the write-ahead
@@ -82,7 +95,7 @@ fn a_whole_install_moves() {
     let to = r.paths;
     assert_eq!(to, w.to());
     assert_eq!(crate::receipt(&to), Some(receipt.clone()));
-    let at = |rel: &str| to.data_dir.join(rel).display().to_string();
+    let at = |rel: &str| native(&to.data_dir, rel);
     let project = to.projects_dir.join("Sales.hdw");
     let sales = project.display().to_string();
     let text = std::fs::read_to_string(to.data_dir.join("relocation.json")).expect("receipt");
@@ -98,14 +111,14 @@ fn a_whole_install_moves() {
         .map(|p| p.path)
         .collect();
     recent.sort();
-    let outside = w.home.join("Documents/Outside.hdw");
+    let outside = native(&w.home, "Documents/Outside.hdw");
     let mut expected = vec![
         sales.clone(),
         to.projects_dir
             .join("Zweites Büro.hdw")
             .display()
             .to_string(),
-        outside.display().to_string(),
+        outside,
     ];
     expected.sort();
     assert_eq!(recent, expected);
@@ -118,7 +131,7 @@ fn a_whole_install_moves() {
             "tls": { "ca_cert_path": at("certs/ca.pem"), "client_key_path": "/etc/key.pem" },
         })
     );
-    let in_logs = old.join("logs/kept.duckdb").display().to_string();
+    let in_logs = native(&old, "logs/kept.duckdb");
     assert_eq!(
         connections[1].config["file_path"],
         json!(in_logs),
@@ -132,12 +145,12 @@ fn a_whole_install_moves() {
     assert_eq!(pref("theme"), json!("dark"));
     assert_eq!(
         pref("git_local_remotes"),
-        json!({ &sales: [format!("file://{}", at("remotes/sales.git")), "/srv/x.git"] })
+        json!({ &sales: [file_url(&at("remotes/sales.git")), "/srv/x.git"] })
     );
     let tabs = pref("workbench.open_tabs");
     assert_eq!(
         tabs["explorer"]["tabs"][0]["path"],
-        json!(format!("{sales}/data/a.csv"))
+        json!(native(&project, "data/a.csv"))
     );
     let sql = tabs["explorer"]["tabs"][1]["sql"].as_str().expect("sql");
     assert!(sql.contains(&old_name()), "SQL is the user's: {sql}");
@@ -162,7 +175,7 @@ fn a_whole_install_moves() {
         .map(|d| (d.name, d.source_path))
         .collect();
     sources.sort();
-    assert_eq!(sources[0], ("a".into(), format!("{sales}/data/a.csv")));
+    assert_eq!(sources[0], ("a".into(), native(&project, "data/a.csv")));
     assert_eq!(
         sources[1].1,
         w.home.join("elsewhere.csv").display().to_string()
@@ -197,45 +210,48 @@ fn a_whole_install_moves() {
             assert_eq!(now.get(rel), Some(line), "time and content are kept");
         }
     }
-    assert_eq!(mode(&to.data_dir), 0o700);
-    assert_eq!(mode(&project), 0o700);
-    assert_eq!(mode(&project.join("run.sh")), 0o755);
-    assert_eq!(mode(&to.approval_key_file()), 0o600);
-    assert_eq!(mode(&to.data_dir.join("relocation.json")), 0o600);
-    let link = |p: &Path| std::fs::read_link(p).expect("link");
+    has_mode(&to.data_dir, 0o700);
+    has_mode(&project, 0o700);
+    has_mode(&project.join("run.sh"), 0o755);
+    has_mode(&to.approval_key_file(), 0o600);
+    has_mode(&to.data_dir.join("relocation.json"), 0o600);
+    let stored = project.join(".git/objects/ab/cdef");
+    assert!(
+        std::fs::metadata(stored)
+            .expect("meta")
+            .permissions()
+            .readonly()
+    );
     let d = &to.data_dir;
-    assert_eq!(
-        link(&d.join("link-inside")),
-        Path::new("files/local.duckdb")
-    );
-    assert_eq!(link(&d.join("link-to-old")), d.join("files"));
-    assert_eq!(
-        std::fs::read_to_string(d.join("link-out")).expect("outside"),
-        "a\n1\n"
-    );
-    assert_eq!(link(&d.join("link-dangling")), Path::new("nowhere"));
-    assert_eq!(
-        link(&project.join("link-to-data")),
-        d.join("files/local.duckdb")
-    );
+    if links_allowed() {
+        links_lead_to_the_new_place(d, &project);
+    } else {
+        eprintln!("skipped: links in the data: Windows does not let this user make links");
+    }
     assert!(d.join("notes-shm").is_file(), "not SQLite's");
     // Kernels lock a private copy of Python there.
-    assert_eq!(mode(&d.join("runtimes/python/.locks")), 0o700);
+    has_mode(&d.join("runtimes/python/.locks"), 0o700);
     assert!(receipt.notes.is_empty(), "{:?}", receipt.notes);
+    let left: Vec<String> = receipt.left_behind.iter().map(|l| slashes(l)).collect();
     for gone in ["logs", "kernels", "hosts", "bin", "python-sdk", "runtime"] {
-        assert!(receipt.left_behind.contains(&gone.to_string()), "{gone}");
+        assert!(left.contains(&gone.to_string()), "{gone}");
     }
-    for gone in ["a-pipe", "a-socket", "warehouses/.deleted"] {
-        assert!(receipt.left_behind.contains(&gone.to_string()), "{gone}");
+    let no_files: &[&str] = if cfg!(unix) {
+        &["a-pipe", "a-socket"]
+    } else {
+        &[]
+    };
+    for gone in no_files.iter().chain(&["warehouses/.deleted"]) {
+        assert!(left.contains(&gone.to_string()), "{gone}");
         assert!(!d.join(gone).exists(), "{gone}");
     }
     assert!(!d.join(crate::copy::JOURNAL).exists() && !d.join(crate::state::REST).exists());
 
     // ---- what is the user's to change ----
-    let whats: Vec<&str> = receipt
+    let whats: Vec<String> = receipt
         .still_pointing
         .iter()
-        .map(|s| s.what.as_str())
+        .map(|s| slashes(&s.what))
         .collect();
     assert_eq!(
         whats,
@@ -317,13 +333,39 @@ fn a_whole_install_moves() {
         .definition
         .schedule
     {
-        Schedule::FileArrival { folder, .. } => assert_eq!(folder, format!("{sales}/data")),
+        Schedule::FileArrival { folder, .. } => assert_eq!(folder, native(&project, "data")),
         other => panic!("{other:?}"),
     }
 
-    // The rule of 0.2.1: the folder of the new name, if it is there.
-    assert!(w.home.join(".local/share/handuforge/app.sqlite").is_file());
+    // The rule of 0.2.1 on Linux: the folder of the new name, if it is there.
+    if cfg!(target_os = "linux") {
+        assert!(w.home.join(".local/share/handuforge/app.sqlite").is_file());
+    }
     same(&before, &snapshot(&old));
+}
+
+/// The links of the fixture.
+fn links_lead_to_the_new_place(d: &Path, project: &Path) {
+    let link = |p: &Path| std::fs::read_link(p).expect("link");
+    assert_eq!(
+        link(&d.join("link-inside")),
+        Path::new("files/local.duckdb")
+    );
+    assert_eq!(
+        std::fs::read_to_string(d.join("link-inside")).expect("inside"),
+        "a file"
+    );
+    assert_eq!(link(&d.join("link-to-old")), d.join("files"));
+    assert!(d.join("link-to-old/local.duckdb").is_file());
+    assert_eq!(
+        std::fs::read_to_string(d.join("link-out")).expect("outside"),
+        "a\n1\n"
+    );
+    assert_eq!(link(&d.join("link-dangling")), Path::new("nowhere"));
+    assert_eq!(
+        link(&project.join("link-to-data")),
+        d.join("files/local.duckdb")
+    );
 }
 
 /// Another window that started at the same time waits, and then finds the
@@ -526,18 +568,21 @@ fn projects_stay_when_there_is_no_space() {
 /// the warehouses.
 #[test]
 fn folders_that_are_links() {
+    if !can_test_links("folders that are links") {
+        return;
+    }
     let w = World::new();
     let (old, disk) = (w.old(), w.home.join("disk"));
     std::fs::create_dir(&disk).expect("disk");
     let away = |name: &str| {
         let to = disk.join(Path::new(name).file_name().expect("name"));
-        std::fs::rename(old.join(name), &to).expect("away");
-        symlink(&to, old.join(name)).expect("link");
+        rename(&old.join(name), &to).expect("away");
+        link(&to, old.join(name));
     };
     away("warehouses");
     away("projects/Zweites Büro.hdw");
-    std::fs::rename(&old, disk.join("the data")).expect("away");
-    symlink(disk.join("the data"), &old).expect("link");
+    rename(&old, &disk.join("the data")).expect("away");
+    link(disk.join("the data"), &old);
     let before = (snapshot(&old), snapshot(&disk));
     let receipt = w.run().expect("move");
     same(&before.0, &snapshot(&old));
@@ -575,8 +620,8 @@ fn folders_that_are_links() {
     let w = World::new();
     let (old, disk) = (w.old(), w.home.join("disk"));
     std::fs::create_dir(&disk).expect("disk");
-    std::fs::rename(old.join("projects"), disk.join("projects")).expect("away");
-    symlink(disk.join("projects"), old.join("projects")).expect("link");
+    rename(&old.join("projects"), &disk.join("projects")).expect("away");
+    link(disk.join("projects"), old.join("projects"));
     let before = snapshot(&disk);
     let receipt = w.run().expect("move");
     same(&before, &snapshot(&disk));
@@ -614,10 +659,13 @@ fn a_taken_name() {
 /// A database that is a link would be changed through it.
 #[test]
 fn a_database_that_is_a_link_is_refused() {
+    if !can_test_links("a database that is a link") {
+        return;
+    }
     let w = World::new();
     let old = w.old();
-    std::fs::rename(old.join("runtime.sqlite"), w.home.join("r.sqlite")).expect("away");
-    symlink(w.home.join("r.sqlite"), old.join("runtime.sqlite")).expect("link");
+    rename(&old.join("runtime.sqlite"), &w.home.join("r.sqlite")).expect("away");
+    link(w.home.join("r.sqlite"), old.join("runtime.sqlite"));
     let before = snapshot(&w.home.join("r.sqlite"));
     assert!(matches!(w.run(), Err(RelocateError::Refused(_))));
     same(&before, &snapshot(&w.home.join("r.sqlite")));
@@ -628,6 +676,9 @@ fn a_database_that_is_a_link_is_refused() {
 /// user's own file through them.
 #[test]
 fn a_log_that_is_a_link_is_refused() {
+    if !can_test_links("a log that is a link") {
+        return;
+    }
     for (db, end) in [
         ("app.sqlite", "-wal"),
         ("runtime.sqlite", "-journal"),
@@ -639,9 +690,9 @@ fn a_log_that_is_a_link_is_refused() {
         let mine = w.home.join("mine");
         std::fs::write(&mine, "the user's own file").expect("mine");
         if log.exists() {
-            std::fs::remove_file(&log).expect("away");
+            remove_file(&log).expect("away");
         }
-        symlink(&mine, &log).expect("link");
+        link(&mine, &log);
         let result = w.run();
         assert_eq!(
             std::fs::read_to_string(&mine).expect("mine"),
@@ -736,7 +787,8 @@ fn a_projects_folder_inside_the_new_one() {
 }
 
 /// Windows renames no folder while a file in it is open, not even one that
-/// this process has open.
+/// this process has open. Only Linux tells which files those are; on
+/// Windows every other test would fail.
 #[cfg(target_os = "linux")]
 #[test]
 fn no_file_is_open_when_folders_are_renamed() {
@@ -767,13 +819,13 @@ fn no_file_is_open_when_folders_are_renamed() {
 #[test]
 fn a_missing_approval_key() {
     let w = World::new();
-    std::fs::remove_file(w.old().join("approval.key")).expect("remove");
+    remove_file(&w.old().join("approval.key")).expect("remove");
     let err = w.run().expect_err("approvals would be lost").to_string();
     assert!(err.contains("approval.key"), "{err}");
     assert!(w.resolved().pending.is_some());
 
     let w = World::new();
-    std::fs::remove_file(w.old().join("approval.key")).expect("remove");
+    remove_file(&w.old().join("approval.key")).expect("remove");
     let db = rusqlite::Connection::open(w.old().join("projects/Sales.hdw/metadata.sqlite"));
     db.expect("open")
         .execute_batch("DELETE FROM quality_approvals; UPDATE quality_runs SET mark = '';")
@@ -857,7 +909,7 @@ fn other_versions() {
     .expect("old schema");
     db.execute(
         "INSERT INTO recent_projects VALUES (?1, 'x', '2026-01-01')",
-        [old.join("projects/x.hdw").display().to_string()],
+        [native(&old, "projects/x.hdw")],
     )
     .expect("row");
     drop(db);
@@ -905,8 +957,9 @@ fn files_that_are_not_searched_are_named() {
     std::fs::write(project.join(".git/index"), b"DIRC\0").expect("Git's own");
     std::fs::write(w.old().join("projects/scan.pdf"), b"%PDF\0").expect("binary");
     let receipt = w.run().expect("move");
+    let notes: Vec<String> = receipt.notes.iter().map(|n| slashes(n)).collect();
     assert_eq!(
-        receipt.notes,
+        notes,
         [
             "Project Sales: 4 files were not searched for the old folder, because they are larger \
              than 4 MB or not text: assets/1.png, assets/2.png, assets/3.png and 1 more",
@@ -920,11 +973,33 @@ fn files_that_are_not_searched_are_named() {
 /// in it.
 #[test]
 fn a_linked_folder_of_python_copies_is_left_alone() {
+    if !can_test_links("a linked folder of Python copies") {
+        return;
+    }
     let w = World::new();
     let elsewhere = w.home.join("elsewhere");
-    std::fs::rename(w.old().join("runtimes"), &elsewhere).expect("away");
-    symlink(&elsewhere, w.old().join("runtimes")).expect("link");
+    rename(&w.old().join("runtimes"), &elsewhere).expect("away");
+    link(&elsewhere, w.old().join("runtimes"));
     let before = snapshot(&elsewhere);
     w.run().expect("move");
     same(&before, &snapshot(&elsewhere));
+}
+
+/// Deeper than the 260 characters that Windows had once.
+#[test]
+fn long_paths() {
+    let w = World::new();
+    let deep = Path::new("data")
+        .join("a folder with a long name ".repeat(3).trim())
+        .join("and another one below it ".repeat(4).trim())
+        .join("and one more, to be sure ".repeat(4).trim())
+        .join("numbers.csv");
+    let name = w.old().join("projects/Sales.hdw").join(&deep);
+    assert!(name.as_os_str().len() > 300);
+    file(&name, "n\n1\n");
+    let before = snapshot(&w.old());
+    let receipt = w.run().expect("move");
+    same(&before, &snapshot(&w.old()));
+    let text = std::fs::read_to_string(receipt.projects[0].to.join(&deep));
+    assert_eq!(text.expect("read"), "n\n1\n");
 }
