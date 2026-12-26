@@ -253,8 +253,9 @@ fn keep_copy(base: &Path, copy: &Path, old: &[u8]) -> StoreResult<()> {
 /// Save `model` in the lowest format that holds it. When that replaces a
 /// file of an older format, the file is first copied to the history as it
 /// is, and one that cannot be read as a model (it may hold the marks of a
-/// Git conflict) to a file beside it; nothing is saved unless that copy is
-/// there and equal. A file of a newer format is never replaced.
+/// Git conflict) or is another model to a file beside it; nothing is saved
+/// unless that copy is there and equal. A file of a newer format is never
+/// replaced.
 pub fn save_model(dir: &Path, model: &DataModel) -> StoreResult<PathBuf> {
     let path = model_path(dir, &model.id)?;
     let base = base_of(dir);
@@ -265,16 +266,19 @@ pub fn save_model(dir: &Path, model: &DataModel) -> StoreResult<PathBuf> {
         let old = read_bytes(&path)?;
         match parse_model(&old) {
             Err(e @ StoreError::TooNew(_)) => return Err(e),
-            // Not a name that is listed as a model.
-            Err(_) => {
+            Ok(m) if m.id == model.id => {
+                if m.format_version < 2 && model.format_version >= 2 {
+                    let name = format!("{BEFORE_FORMAT_2}{}{EXTENSION}", stamp());
+                    keep_copy(base, &history_dir(dir, &model.id)?.join(name), &old)?;
+                }
+            }
+            // Unreadable, or another model under this name (its id may not
+            // be allowed, or differ only in case where the system ignores
+            // that). The copy has no name that is listed as a model.
+            _ => {
                 let name = format!("{}.unreadable-{}.json", model.id, stamp());
                 keep_copy(base, &dir.join(name), &old)?;
             }
-            Ok(m) if m.format_version < 2 && model.format_version >= 2 => {
-                let name = format!("{BEFORE_FORMAT_2}{}{EXTENSION}", stamp());
-                keep_copy(base, &history_dir(dir, &model.id)?.join(name), &old)?;
-            }
-            Ok(_) => {}
         }
     }
     write_atomic(base, &path, &bytes)?;
@@ -723,6 +727,13 @@ mod tests {
         let m = load_model(&path).expect("load");
         let text = String::from_utf8(VERSION_1.to_vec()).expect("text");
         let conflict = format!("<<<<<<< HEAD\n{text}=======\n{text}>>>>>>> theirs\n");
+        let other = |id: &str| {
+            let of_other = DataModel {
+                id: id.into(),
+                ..m.clone()
+            };
+            serde_json::to_vec(&of_other).expect("json")
+        };
         let kept = || -> Vec<Vec<u8>> {
             let files = fs::read_dir(&models).expect("ls").flatten();
             files
@@ -735,6 +746,9 @@ mod tests {
             b"{\"format_version\": 1}".to_vec(),
             text.replace("\"sqlite\"", "\"later\"").into_bytes(),
             vec![0xff, 0xfe, 0],
+            // Readable, but of another model, or refused for its id.
+            other("m2"),
+            other("../m1"),
         ]
         .into_iter()
         .enumerate()
