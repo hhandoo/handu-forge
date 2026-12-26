@@ -78,7 +78,6 @@ The Python in an AppImage is in a folder that exists only while the app runs, an
 
 - Packages come from wheel files only. There is no package index.
 - When pip fails while it replaces a package, new files it wrote into the same folder can stay unnoticed.
-- Which notebooks use an environment is found by opening them one after the other.
 - Windows and macOS: compiled, not run.
 
 ## Tests
