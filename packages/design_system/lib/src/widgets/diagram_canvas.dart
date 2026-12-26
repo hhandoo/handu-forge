@@ -40,6 +40,8 @@ class DiagramIndex {
   final Map<(int, int), List<int>> _cells = <(int, int), List<int>>{};
 
   int get length => _rects.length;
+
+  /// The boxes as they are now; a later [move] does not change the list.
   List<Rect> get rects => List<Rect>.unmodifiable(_rects);
   Rect operator [](int i) => _rects[i];
 

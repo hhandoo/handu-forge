@@ -1,20 +1,25 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../app/app_controller.dart' show describeError, describeTime;
+import '../app/app_controller.dart' show describeTime;
 import '../app/save_problem.dart';
 import '../app/scope.dart';
 import '../connections/connection_dialogs.dart';
 import '../engine/engine.dart';
 import '../shell/actions.dart';
+import 'export_dialog.dart';
+import 'import_dialog.dart';
 import 'model_canvas.dart';
 import 'model_doc.dart';
 import 'model_inspector.dart';
 import 'modeler_controller.dart';
 import 'modeler_dialogs.dart';
+import 'suggestions_dialog.dart';
+import 'table_list.dart';
 
 /// Data Modeler workspace: the project's models, or the open model's
 /// canvas, inspector and issues.
@@ -113,7 +118,7 @@ class _ModelList extends StatelessWidget {
       ToolbarIconButton(
         icon: Icons.settings_backup_restore,
         tooltip: 'Import from database',
-        onPressed: ctl.busy ? null : () => reverseEngineerFlow(context, ctl),
+        onPressed: ctl.busy ? null : () => importFromDatabaseFlow(context, ctl),
       ),
       ToolbarIconButton(icon: Icons.refresh, tooltip: 'Refresh', onPressed: ctl.loadingList ? null : ctl.refresh),
     ];
@@ -137,7 +142,7 @@ class _ModelList extends StatelessWidget {
                         child: const Text('New model'),
                       ),
                       OutlinedButton(
-                        onPressed: ctl.busy ? null : () => reverseEngineerFlow(context, ctl),
+                        onPressed: ctl.busy ? null : () => importFromDatabaseFlow(context, ctl),
                         child: const Text('Import from database'),
                       ),
                       OutlinedButton(onPressed: ctl.busy ? null : () => _importModel(context, ctl), child: const Text('Import file')),
@@ -237,7 +242,16 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
   final TransformationController _transform = TransformationController();
   final TextEditingController _search = TextEditingController();
   final FocusNode _canvasFocus = FocusNode(debugLabel: 'model-canvas');
+  final GlobalKey _main = GlobalKey(debugLabel: 'model-canvas-and-inspector');
   bool _issuesOpen = false;
+
+  /// Null: shown when the model has many tables and there is room.
+  bool? _tablesOpen;
+  double _tablesWidth = 230;
+
+  /// How many relationships away from the selection tables are still shown
+  /// clearly; 0 shows all.
+  int _relatedSteps = 0;
   Size _viewport = Size.zero;
   String? _fittedModel;
 
@@ -251,16 +265,22 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
     super.dispose();
   }
 
+  Set<String> _found = const <String>{};
+  (Object?, String)? _foundFor;
+
+  /// The tables that match the search, in the order of the model.
   Set<String> get _matches {
     final q = _search.text.trim().toLowerCase();
-    final m = _ctl.model;
-    if (q.isEmpty || m == null) {
-      return const <String>{};
+    final wanted = (_ctl.state, q);
+    if (wanted != _foundFor) {
+      _foundFor = wanted;
+      _found = <String>{
+        if (q.isNotEmpty)
+          for (final e in _ctl.model?.entities ?? const <EntityDoc>[])
+            if (e.name.toLowerCase().contains(q) || e.columns.any((ColumnDoc c) => c.name.toLowerCase().contains(q))) e.id,
+      };
     }
-    return <String>{
-      for (final e in m.entities)
-        if (e.name.toLowerCase().contains(q) || e.columns.any((ColumnDoc c) => c.name.toLowerCase().contains(q))) e.id,
-    };
+    return _found;
   }
 
   void _fit() {
@@ -272,37 +292,42 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
 
   void _zoom(double factor) {
     final current = _transform.value.getMaxScaleOnAxis();
-    final next = (current * factor).clamp(0.2, 2.5);
+    final next = (current * factor).clamp(ModelCanvas.minScale, ModelCanvas.maxScale);
     final centre = _transform.toScene(Offset(_viewport.width / 2, _viewport.height / 2));
     _transform.value = centreOn(Rect.fromCenter(center: centre, width: 0, height: 0), _viewport, next);
   }
 
+  /// Bring a table into the middle, near enough to read it.
+  void _show(EntityDoc e) =>
+      _transform.value = centreOn(CardMetrics.rect(e), _viewport, math.max(0.5, _transform.value.getMaxScaleOnAxis()));
+
+  /// Go to the match after the selected table, and from the last to the first.
   void _jumpToMatch() {
-    final m = _ctl.model;
-    final ids = _matches;
-    if (m == null || ids.isEmpty) {
+    final ids = _matches.toList();
+    if (ids.isEmpty) {
       return;
     }
-    final e = m.entity(ids.first)!;
-    _ctl.selectEntity(e.id);
-    _transform.value = centreOn(CardMetrics.rect(e), _viewport, _transform.value.getMaxScaleOnAxis());
+    final at = ids.indexOf(_ctl.selectedEntities.firstOrNull ?? '');
+    final id = ids[(at + 1) % ids.length];
+    _ctl.selectEntity(id);
+    _show(_ctl.index.entity(id)!);
   }
 
   void _focusIssue(ModelIssueDto i) {
-    final m = _ctl.model;
-    if (m == null) {
+    if (_ctl.model == null) {
       return;
     }
-    if (i.relationshipId != null && m.relationship(i.relationshipId!) != null) {
-      _ctl.selectRelationship(i.relationshipId!);
-      final r = m.relationship(i.relationshipId!)!;
-      final e = m.entity(r.child) ?? m.entity(r.parent);
-      if (e != null) {
-        _transform.value = centreOn(CardMetrics.rect(e), _viewport, _transform.value.getMaxScaleOnAxis());
-      }
-    } else if (i.entityId != null && m.entity(i.entityId!) != null) {
-      _ctl.selectEntity(i.entityId!);
-      _transform.value = centreOn(CardMetrics.rect(m.entity(i.entityId!)!), _viewport, _transform.value.getMaxScaleOnAxis());
+    final r = i.relationshipId == null ? null : _ctl.index.relationship(i.relationshipId!);
+    final e = r == null
+        ? (i.entityId == null ? null : _ctl.index.entity(i.entityId!))
+        : _ctl.index.entity(r.child) ?? _ctl.index.entity(r.parent);
+    if (r != null) {
+      _ctl.selectRelationship(r.id);
+    } else if (e != null) {
+      _ctl.selectEntity(e.id);
+    }
+    if (e != null) {
+      _show(e);
     }
   }
 
@@ -331,25 +356,6 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
     // The choice was made for the tables of that model.
     if (r != null && identical(_ctl.model, m)) {
       _ctl.addRelationship(r.$1, r.$2, r.$3);
-    }
-  }
-
-  Future<void> _suggest() async {
-    final app = AppScope.of(context).app;
-    final m = _ctl.model;
-    final List<RelationshipSuggestionDto> list;
-    try {
-      list = await _ctl.suggestions();
-    } catch (e) {
-      app.notify('Could not suggest relationships: ${describeError(e)}', isError: true);
-      return;
-    }
-    if (!mounted || m == null || !identical(_ctl.model, m)) {
-      return;
-    }
-    final chosen = await chooseSuggestions(context, m, list);
-    if (chosen != null && identical(_ctl.model, m)) {
-      _ctl.acceptSuggestions(chosen);
     }
   }
 
@@ -404,17 +410,30 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
   };
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (BuildContext context, BoxConstraints box) =>
+        _editor(context, showTables: _tablesOpen ?? (_ctl.model!.entities.length > _manyTables && box.maxWidth >= _mediumToolbar)),
+  );
+
+  /// Above this many tables the list of them is shown at first.
+  static const int _manyTables = 50;
+
+  /// The selection and what is related to it, when only that is to be seen.
+  Set<String>? get _focused =>
+      _relatedSteps == 0 || _ctl.selectedEntities.isEmpty ? null : _ctl.index.related(_ctl.selectedEntities, _relatedSteps);
+
+  Widget _editor(BuildContext context, {required bool showTables}) {
     final c = context.hds;
     final m = _ctl.model!;
     final matches = _matches;
+    final focused = _focused;
     final app = AppScope.of(context).app;
     return Material(
       color: c.canvas,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          _toolbar(context, m, matches),
+          _toolbar(context, m, matches, showTables),
           if (_ctl.busy) const HdsActivityBar(),
           if (_ctl.saveError case final String error)
             SaveProblem(
@@ -427,63 +446,75 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
             ),
           Expanded(
             child: ResizableSplit(
-              axis: Axis.horizontal,
-              sizedPane: SplitPane.second,
-              initialExtent: app.layout.modelerInspectorWidth,
-              onExtentChanged: (double w) => app.updateLayout(app.layout.copyWith(modelerInspectorWidth: w)),
-              minFirst: 240,
-              minSecond: 260,
-              first: CallbackShortcuts(
-                bindings: _shortcuts,
-                child: Focus(
-                  focusNode: _canvasFocus,
-                  child: Listener(
-                    onPointerDown: (_) => _canvasFocus.requestFocus(),
-                    child: LayoutBuilder(
-                      builder: (BuildContext context, BoxConstraints box) {
-                        _viewport = box.biggest;
-                        if (_fittedModel != m.id && m.entities.isNotEmpty) {
-                          _fittedModel = m.id;
-                          WidgetsBinding.instance.addPostFrameCallback((_) {
-                            if (mounted) {
-                              _fit();
-                            }
-                          });
-                        }
-                        return Stack(
-                          children: <Widget>[
-                            Positioned.fill(
-                              child: ModelCanvas(controller: _ctl, transform: _transform, highlight: matches),
-                            ),
-                            if (m.entities.isEmpty)
-                              Center(
-                                child: IgnorePointer(
-                                  child: Text(
-                                    'Double-click to add a table, or use "Add table" in the toolbar.',
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(color: c.textMuted),
+              initialExtent: _tablesWidth,
+              onExtentChanged: (double w) => _tablesWidth = w,
+              collapsedFirst: !showTables,
+              minFirst: 160,
+              minSecond: 505,
+              first: ModelTableList(controller: _ctl, onOpen: _show, onClose: () => setState(() => _tablesOpen = false)),
+              // The key keeps the canvas and the inspector as they are when
+              // the list comes and goes.
+              second: ResizableSplit(
+                key: _main,
+                sizedPane: SplitPane.second,
+                initialExtent: app.layout.modelerInspectorWidth,
+                onExtentChanged: (double w) => app.updateLayout(app.layout.copyWith(modelerInspectorWidth: w)),
+                minFirst: 240,
+                minSecond: 260,
+                first: CallbackShortcuts(
+                  bindings: _shortcuts,
+                  child: Focus(
+                    focusNode: _canvasFocus,
+                    child: Listener(
+                      onPointerDown: (_) => _canvasFocus.requestFocus(),
+                      child: LayoutBuilder(
+                        builder: (BuildContext context, BoxConstraints box) {
+                          _viewport = box.biggest;
+                          if (_fittedModel != m.id && m.entities.isNotEmpty) {
+                            _fittedModel = m.id;
+                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                              if (mounted) {
+                                _fit();
+                              }
+                            });
+                          }
+                          return Stack(
+                            children: <Widget>[
+                              Positioned.fill(
+                                child: ModelCanvas(controller: _ctl, transform: _transform, highlight: matches, focus: focused),
+                              ),
+                              if (m.entities.isEmpty)
+                                Center(
+                                  child: IgnorePointer(
+                                    child: Text(
+                                      'Double-click to add a table, or use "Add table" in the toolbar.',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(color: c.textMuted),
+                                    ),
                                   ),
                                 ),
-                              ),
-                            // In a small pane it would hide the tables themselves.
-                            if (box.maxWidth >= ModelMinimap.size.width * 2 && box.maxHeight >= ModelMinimap.size.height * 2)
-                              Positioned(
-                                right: HdsSpace.lg,
-                                bottom: HdsSpace.lg,
-                                child: ModelMinimap(model: m, transform: _transform, viewport: _viewport),
-                              ),
-                          ],
-                        );
-                      },
+                              if (_relatedSteps > 0)
+                                Positioned(left: HdsSpace.lg, top: HdsSpace.lg, right: HdsSpace.lg, child: _relatedBar(context, focused)),
+                              // In a small pane it would hide the tables themselves.
+                              if (box.maxWidth >= ModelMinimap.size.width * 2 && box.maxHeight >= ModelMinimap.size.height * 2)
+                                Positioned(
+                                  right: HdsSpace.lg,
+                                  bottom: HdsSpace.lg,
+                                  child: ModelMinimap(controller: _ctl, transform: _transform, viewport: _viewport),
+                                ),
+                            ],
+                          );
+                        },
+                      ),
                     ),
                   ),
                 ),
-              ),
-              second: DecoratedBox(
-                decoration: BoxDecoration(
-                  border: Border(left: BorderSide(color: c.border)),
+                second: DecoratedBox(
+                  decoration: BoxDecoration(
+                    border: Border(left: BorderSide(color: c.border)),
+                  ),
+                  child: ModelInspector(controller: _ctl),
                 ),
-                child: ModelInspector(controller: _ctl),
               ),
             ),
           ),
@@ -515,11 +546,55 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
                   ? Center(
                       child: Text('No issues', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
                     )
-                  : ListView(
-                      children: <Widget>[for (final i in _ctl.issues) IssueTile(issue: i, onTap: () => _focusIssue(i))],
+                  : ListView.builder(
+                      itemCount: _ctl.issues.length,
+                      itemBuilder: (BuildContext context, int i) =>
+                          IssueTile(issue: _ctl.issues[i], onTap: () => _focusIssue(_ctl.issues[i])),
                     ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// How far the view of related tables reaches, above the canvas.
+  Widget _relatedBar(BuildContext context, Set<String>? shown) {
+    final c = context.hds;
+    return Align(
+      alignment: Alignment.topLeft,
+      child: Material(
+        color: c.panel,
+        shape: RoundedRectangleBorder(
+          side: BorderSide(color: c.border),
+          borderRadius: BorderRadius.circular(HdsRadius.md),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.only(left: HdsSpace.lg),
+          child: Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              Text(
+                shown == null ? 'Select a table to see what is related to it' : '${countOf(shown.length, 'table')} within',
+                style: context.text.bodySmall,
+              ),
+              const SizedBox(width: HdsSpace.md),
+              for (final n in const <int>[1, 2, 3])
+                HdsPressable(
+                  key: ValueKey<String>('related-$n'),
+                  selected: _relatedSteps == n,
+                  toggled: _relatedSteps == n,
+                  tooltip: 'Up to ${countOf(n, 'relationship')} away',
+                  onPressed: () => setState(() => _relatedSteps = n),
+                  child: SizedBox.square(
+                    dimension: HdsSize.iconButton,
+                    child: Center(child: Text('$n', style: context.text.bodySmall)),
+                  ),
+                ),
+              Text(' ${_relatedSteps == 1 ? 'step' : 'steps'}', style: context.text.bodySmall),
+              ToolbarIconButton(icon: Icons.close, tooltip: 'Show all tables', onPressed: () => setState(() => _relatedSteps = 0)),
+            ],
+          ),
         ),
       ),
     );
@@ -532,10 +607,10 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
   /// Below this one only what changes the model stays in the toolbar.
   static const double _mediumToolbar = 960;
 
-  Widget _toolbar(BuildContext context, ModelDoc m, Set<String> matches) =>
-      LayoutBuilder(builder: (BuildContext context, BoxConstraints box) => _toolbarRow(context, m, matches, box.maxWidth));
+  Widget _toolbar(BuildContext context, ModelDoc m, Set<String> matches, bool showTables) =>
+      LayoutBuilder(builder: (BuildContext context, BoxConstraints box) => _toolbarRow(context, m, matches, showTables, box.maxWidth));
 
-  Widget _toolbarRow(BuildContext context, ModelDoc m, Set<String> matches, double width) {
+  Widget _toolbarRow(BuildContext context, ModelDoc m, Set<String> matches, bool showTables, double width) {
     final c = context.hds;
     final ctl = _ctl;
     final busy = ctl.busy;
@@ -557,8 +632,22 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
 
     final arrange = <_Command>[
       (icon: Icons.account_tree_outlined, label: 'Auto layout', run: busy || empty ? null : _autoLayout),
-      (icon: Icons.auto_fix_high_outlined, label: 'Suggest relationships', run: busy || m.entities.length < 2 ? null : _suggest),
+      (
+        icon: Icons.auto_fix_high_outlined,
+        label: 'Suggest relationships',
+        run: busy || m.entities.length < 2 ? null : () => suggestRelationshipsFlow(context, ctl),
+      ),
     ];
+    final tables = (
+      icon: Icons.view_list_outlined,
+      label: showTables ? 'Hide the list of tables' : 'List of tables',
+      run: () => setState(() => _tablesOpen = !showTables),
+    );
+    final related = (
+      icon: Icons.hub_outlined,
+      label: _relatedSteps > 0 ? 'Show all tables' : 'Show related tables',
+      run: _relatedSteps == 0 && ctl.selectedEntities.isEmpty ? null : () => setState(() => _relatedSteps = _relatedSteps > 0 ? 0 : 1),
+    );
     final fit = (icon: Icons.fit_screen_outlined, label: 'Fit to screen', run: _fit);
     final zoom = <_Command>[
       (icon: Icons.zoom_in, label: 'Zoom in', run: () => _zoom(1.25)),
@@ -571,7 +660,7 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
     final versions = (icon: Icons.history, label: 'Versions', run: busy ? null : () => showVersions(context, ctl));
     final menu = <_Command>[
       if (narrow) ...<_Command>[...database, ...arrange, fit],
-      if (!wide) ...<_Command>[...zoom, versions],
+      if (!wide) ...<_Command>[...zoom, related, tables, versions],
     ];
     Widget button(_Command a) => ToolbarIconButton(icon: a.icon, tooltip: a.label, onPressed: a.run);
 
@@ -617,7 +706,7 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
                 const ToolbarSeparator(),
                 button(fit),
                 if (wide)
-                  for (final a in zoom) button(a),
+                  for (final a in <_Command>[...zoom, related, tables]) button(a),
               ],
             ],
           ),
@@ -676,6 +765,12 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
             itemBuilder: (_) => <PopupMenuEntry<VoidCallback>>[
               for (final a in menu) PopupMenuItem<VoidCallback>(value: a.run, enabled: a.run != null, child: Text(a.label)),
               if (menu.isNotEmpty) const PopupMenuDivider(),
+              PopupMenuItem<VoidCallback>(
+                value: () => refreshModelFlow(context, ctl),
+                enabled: !busy,
+                child: const Text('Refresh from database…'),
+              ),
+              PopupMenuItem<VoidCallback>(value: () => showExportText(context, ctl), enabled: !empty, child: const Text('Export as text…')),
               PopupMenuItem<VoidCallback>(value: _export, child: const Text('Export model file…')),
               PopupMenuItem<VoidCallback>(value: _delete, child: const Text('Delete model…')),
             ],

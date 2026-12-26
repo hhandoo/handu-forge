@@ -826,16 +826,22 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Warehouse').last);
     await tester.pumpAndSettle();
-    expect(find.text('Schema'), findsOneWidget, reason: 'PostgreSQL has schemas');
-    await tester.tap(find.text('Import'));
+    // The only connection is chosen, with the tables of its current schema;
+    // views and functions are not offered.
+    expect(find.text('1 of 1'), findsOneWidget);
+    expect(find.text('users'), findsOneWidget);
+    expect(find.text('active_users'), findsNothing);
+    await tester.tap(find.text('Import 1 table'));
     await tester.pumpAndSettle();
-    expect(engine.calls, contains('reverseEngineerModel:${profile.id}:app:public'));
-    expect(scope.modeler.model?.entities.single.name, 'customers');
+    expect(engine.calls, contains('importModel:${profile.id}:app:public.users:into=false'));
+    expect(scope.modeler.model?.name, 'Warehouse app.public');
+    expect(scope.modeler.model?.entities.single.name, 'users');
     // What was left out is listed with the reason.
-    expect(find.text('1 table left out'), findsOneWidget);
+    expect(find.text('Left out'), findsOneWidget);
     expect(find.text('audit: permission denied'), findsOneWidget);
-    await tester.tap(find.text('Close'));
+    await tester.tap(find.byKey(const ValueKey<String>('import-done')));
     await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
   });
 
   testWidgets('importing a model file opens the imported model', (WidgetTester tester) async {
@@ -1414,7 +1420,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Suggest relationships'));
     await tester.pumpAndSettle();
-    expect(find.text('customers.(id, name) → orders.(id, total)'), findsOneWidget);
+    expect(find.text('orders.(id, total) → customers.(id, name)'), findsOneWidget);
     expect(find.text('The names are the same. It is a unique key.'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey<String>('suggestion-0')));
     await tester.pumpAndSettle();

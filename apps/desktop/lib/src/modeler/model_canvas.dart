@@ -5,209 +5,32 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../engine/engine.dart';
 import 'alignment.dart';
 import 'model_doc.dart';
+import 'model_index.dart';
+import 'model_routes.dart';
 import 'modeler_controller.dart';
 
-/// Card geometry; matches `hds_modeler::layout` so engine auto layout and
-/// the canvas agree on sizes.
-abstract final class CardMetrics {
-  static const double width = 240;
-  static const double header = 36;
-  static const double row = 24;
-  static const double padding = 8;
-
-  static double height(int columns) => header + row * math.max(columns, 1) + padding;
-
-  static Rect rect(EntityDoc e) => Rect.fromLTWH(e.x, e.y, width, height(e.columns.length));
-
-  /// Vertical centre of a column row, or of the header when [columnId] is
-  /// not on the entity.
-  static double rowCentre(EntityDoc e, String? columnId) {
-    final i = columnId == null ? -1 : e.columns.indexWhere((ColumnDoc c) => c.id == columnId);
-    return i < 0 ? e.y + header / 2 : e.y + header + row * i + row / 2;
-  }
-}
-
-/// Bounds of all entity cards, or null for an empty model.
-Rect? modelBounds(ModelDoc m) {
-  Rect? r;
-  for (final e in m.entities) {
-    final c = CardMetrics.rect(e);
-    r = r == null ? c : r.expandToInclude(c);
-  }
-  return r;
-}
-
-/// Top-left position for a new one-column card, as close to [preferred] as
-/// possible without covering (or touching) an existing card.
-Offset freeSpot(ModelDoc m, Offset preferred) {
-  const gap = 32.0;
-  final size = Size(CardMetrics.width, CardMetrics.height(1));
-  final taken = <Rect>[for (final e in m.entities) CardMetrics.rect(e).inflate(gap)];
-  bool free(Offset o) => !taken.any((Rect r) => r.overlaps(o & size));
-  final steps = <Offset>[
-    for (var i = -8; i <= 8; i++)
-      for (var j = -8; j <= 8; j++) Offset(i * (CardMetrics.width + gap) / 2, j * (CardMetrics.header + CardMetrics.row * 2)),
-  ]..sort((Offset a, Offset b) => a.distanceSquared.compareTo(b.distanceSquared));
-  for (final s in steps) {
-    if (free(preferred + s)) {
-      return preferred + s;
-    }
-  }
-  final bounds = modelBounds(m);
-  return bounds == null ? preferred : Offset(bounds.right + gap * 2, bounds.top);
-}
-
-/// Room kept between a relationship line and a card it passes.
-const double _clearance = 12;
-
-/// The polyline drawn for a relationship, from the parent end to the child
-/// end. Lines leave and enter cards horizontally, and run around other cards
-/// rather than behind them.
-///
-/// Each end may use the left or right edge of its card. For each choice the
-/// candidates are a "Z" with one vertical channel, and a detour with one
-/// horizontal channel; channels are tried in the gap between the cards and
-/// beside every card near the line. The shortest candidate that crosses no
-/// card wins, with a cost per bend so simple lines are preferred. When every
-/// candidate crosses a card, the one crossing fewest is used.
-List<Offset> relationshipRoute(ModelDoc m, RelationshipDoc r) {
-  final p = m.entity(r.parent);
-  final c = m.entity(r.child);
-  if (p == null || c == null) {
-    return const <Offset>[];
-  }
-  final pr = CardMetrics.rect(p);
-  final cr = CardMetrics.rect(c);
-  final pair = r.columns.isEmpty ? null : r.columns.first;
-  final py = CardMetrics.rowCentre(p, pair?.parent);
-  final cy = CardMetrics.rowCentre(c, pair?.child);
-  const stub = 24.0;
-  if (identical(p, c)) {
-    final x = pr.right + stub * 1.5;
-    return <Offset>[Offset(pr.right, py), Offset(x, py), Offset(x, cy + CardMetrics.row), Offset(pr.right, cy + CardMetrics.row)];
-  }
-
-  // Only cards near the two ends can be in the way.
-  final near = pr.expandToInclude(cr).inflate(CardMetrics.width);
-  final others = <Rect>[
-    for (final e in m.entities)
-      if (e.id != p.id && e.id != c.id && CardMetrics.rect(e).overlaps(near)) CardMetrics.rect(e).inflate(_clearance),
-  ];
-  // The line may touch its own cards only where it leaves and enters them.
-  final own = <Rect>[pr.deflate(1), cr.deflate(1)];
-
-  List<Offset> best = const <Offset>[];
-  var bestCost = double.infinity;
-  void consider(List<Offset> points) {
-    final route = _simplify(points);
-    var cost = (route.length - 2) * 24.0;
-    for (var i = 0; i + 1 < route.length && cost < bestCost; i++) {
-      final seg = Rect.fromPoints(route[i], route[i + 1]);
-      cost += (route[i + 1] - route[i]).distance;
-      for (final o in others) {
-        if (seg.overlaps(o)) {
-          cost += 100000;
-        }
-      }
-      for (final o in own) {
-        if (seg.overlaps(o)) {
-          cost += 100000;
-        }
-      }
-    }
-    if (cost < bestCost) {
-      bestCost = cost;
-      best = route;
-    }
-  }
-
-  final channelsX = <double>{
-    for (final o in others) ...<double>[o.left, o.right],
-  };
-  final channelsY = <double>{
-    py,
-    cy,
-    pr.top - _clearance,
-    pr.bottom + _clearance,
-    cr.top - _clearance,
-    cr.bottom + _clearance,
-    for (final o in others) ...<double>[o.top, o.bottom],
-  };
-  for (final parentRight in <bool>[true, false]) {
-    for (final childRight in <bool>[false, true]) {
-      final s = Offset(parentRight ? pr.right : pr.left, py);
-      final s1 = Offset(s.dx + (parentRight ? stub : -stub), py);
-      final e = Offset(childRight ? cr.right : cr.left, cy);
-      final e1 = Offset(e.dx + (childRight ? stub : -stub), cy);
-      bool fits(double x) => (parentRight ? x >= s1.dx : x <= s1.dx) && (childRight ? x >= e1.dx : x <= e1.dx);
-      for (final x in <double>{(s1.dx + e1.dx) / 2, s1.dx, e1.dx, ...channelsX}) {
-        if (fits(x)) {
-          consider(<Offset>[s, Offset(x, py), Offset(x, cy), e]);
-        }
-      }
-      for (final y in channelsY) {
-        consider(<Offset>[s, s1, Offset(s1.dx, y), Offset(e1.dx, y), e1, e]);
-      }
-    }
-  }
-  return best;
-}
-
-/// Drops repeated points and points in the middle of a straight run.
-List<Offset> _simplify(List<Offset> points) {
-  final out = <Offset>[];
-  for (final p in points) {
-    if (out.isNotEmpty && out.last == p) {
-      continue;
-    }
-    if (out.length >= 2) {
-      final a = out[out.length - 2];
-      final b = out.last;
-      if ((a.dx == b.dx && b.dx == p.dx) || (a.dy == b.dy && b.dy == p.dy)) {
-        out.removeLast();
-      }
-    }
-    out.add(p);
-  }
-  return out;
-}
-
-double _distanceToSegment(Offset p, Offset a, Offset b) {
-  final ab = b - a;
-  final len2 = ab.dx * ab.dx + ab.dy * ab.dy;
-  if (len2 == 0) {
-    return (p - a).distance;
-  }
-  final t = (((p - a).dx * ab.dx + (p - a).dy * ab.dy) / len2).clamp(0.0, 1.0);
-  return (p - (a + ab * t)).distance;
-}
-
-/// The relationship whose line passes within [tolerance] of [point].
-String? relationshipAt(ModelDoc m, Offset point, {double tolerance = 6}) {
-  for (final r in m.relationships.reversed) {
-    final route = relationshipRoute(m, r);
-    for (var i = 0; i + 1 < route.length; i++) {
-      if (_distanceToSegment(point, route[i], route[i + 1]) <= tolerance) {
-        return r.id;
-      }
-    }
-  }
-  return null;
-}
+export 'model_routes.dart' show CardMetrics, freeSpot, modelBounds, relationshipAt, relationshipRoute;
 
 /// Pan/zoom canvas with draggable entity cards and crow's-foot
-/// relationship lines.
+/// relationship lines. Only the cards in view are built.
 class ModelCanvas extends StatefulWidget {
-  const ModelCanvas({super.key, required this.controller, required this.transform, this.highlight = const <String>{}});
+  const ModelCanvas({super.key, required this.controller, required this.transform, this.highlight = const <String>{}, this.focus});
 
   final ModelerController controller;
   final TransformationController transform;
 
   /// Entities matching the current search.
   final Set<String> highlight;
+
+  /// When set, all other entities are dimmed.
+  final Set<String>? focus;
+
+  /// How far a model can be zoomed out and in. A thousand tables need more
+  /// room than a pipeline.
+  static const double minScale = 0.03;
+  static const double maxScale = 2.5;
 
   @override
   State<ModelCanvas> createState() => _ModelCanvasState();
@@ -241,62 +64,114 @@ class _ModelCanvasState extends State<ModelCanvas> {
     _ctl.endDrag();
   }
 
+  void _select(String id) => _ctl.selectEntity(id, additive: HardwareKeyboard.instance.isShiftPressed);
+
+  void _tapBackground(Offset at) {
+    final scale = widget.transform.value.getMaxScaleOnAxis();
+    final rel = _ctl.routes.at(
+      _ctl.index,
+      at,
+      // A line far away is as easy to hit as one near by.
+      tolerance: 6 / math.min(1, scale),
+      straight: DiagramDetail.at(scale) == DiagramDetail.outline,
+    );
+    if (rel != null) {
+      _ctl.selectRelationship(rel);
+    } else {
+      _ctl.clearSelection();
+    }
+  }
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (BuildContext context, BoxConstraints box) =>
+        ListenableBuilder(listenable: _ctl.moves, builder: (BuildContext context, _) => _canvas(context, box.biggest)),
+  );
+
+  Widget _canvas(BuildContext context, Size viewport) {
     final c = context.hds;
-    final m = _ctl.model;
-    if (m == null) {
+    if (_ctl.model == null) {
       return const SizedBox.shrink();
     }
-    final bounds = modelBounds(m);
+    final index = _ctl.index;
+    final entities = index.model.entities;
+    final bounds = diagramBounds(index.cards.rects);
     final size = Size(math.max(3000, (bounds?.right ?? 0) + 1200), math.max(2000, (bounds?.bottom ?? 0) + 1200));
+    bool dim(String id) => !(widget.focus?.contains(id) ?? true);
     return DiagramCanvas(
       viewerKey: _viewerKey,
       transform: widget.transform,
       sceneSize: size,
       gridStep: ModelerController.grid * 4,
-      onBackgroundTap: (Offset at) {
-        final rel = relationshipAt(m, at);
-        if (rel != null) {
-          _ctl.selectRelationship(rel);
-        } else {
-          _ctl.clearSelection();
-        }
-      },
+      minScale: ModelCanvas.minScale,
+      maxScale: ModelCanvas.maxScale,
+      onBackgroundTap: _tapBackground,
       onBackgroundDoubleTap: _ctl.addEntity,
       edges: _ModelPainter(
-        model: m,
+        index: index,
+        routes: _ctl.routes,
+        transform: widget.transform,
+        viewport: viewport,
         selectedRelationship: _ctl.selectedRelationship,
-        selectedEntities: _ctl.selectedEntities,
+        selectedEntities: Set<String>.of(_ctl.selectedEntities),
+        moving: _ctl.dragged.toSet(),
+        focus: widget.focus,
         line: c.textMuted,
         accent: c.accent,
         warning: c.warning,
         guides: _ctl.guides,
       ),
-      children: <Widget>[
-        for (final e in m.entities)
-          Positioned(
-            left: e.x,
-            top: e.y,
-            width: CardMetrics.width,
-            height: CardMetrics.height(e.columns.length),
-            child: GestureDetector(
-              onTap: () => _ctl.selectEntity(e.id, additive: HardwareKeyboard.instance.isShiftPressed),
-              onPanStart: (DragStartDetails d) => _panStart(e.id, d),
-              onPanUpdate: _panUpdate,
-              onPanEnd: (_) => _panEnd(),
-              onPanCancel: _panEnd,
+      nodes: DiagramNodes(
+        index: index.cards,
+        alwaysBuild: <int>{for (final id in _ctl.dragged) ?index.numberOf(id)},
+        onTap: (int i) => _select(entities[i].id),
+        onDragStart: (int i) => _ctl.beginDrag(entities[i].id),
+        onDragUpdate: _ctl.dragBy,
+        onDragEnd: _ctl.endDrag,
+        outline: (int i) {
+          final e = entities[i];
+          final selected = _ctl.selectedEntities.contains(e.id);
+          final faint = dim(e.id) ? 0.25 : 1.0;
+          return DiagramOutline(
+            label: e.name,
+            fill: c.panel.withValues(alpha: faint),
+            text: c.text.withValues(alpha: faint),
+            border:
+                (selected
+                        ? c.accent
+                        : _ctl.issuesOf(e.id)?.error ?? false
+                        ? c.danger
+                        : widget.highlight.contains(e.id)
+                        ? c.text
+                        : c.borderStrong)
+                    .withValues(alpha: faint),
+            strong: selected || widget.highlight.contains(e.id),
+          );
+        },
+        builder: (BuildContext context, int i, DiagramDetail detail) {
+          final e = entities[i];
+          final issues = _ctl.issuesOf(e.id);
+          return GestureDetector(
+            onTap: () => _select(e.id),
+            onPanStart: (DragStartDetails d) => _panStart(e.id, d),
+            onPanUpdate: _panUpdate,
+            onPanEnd: (_) => _panEnd(),
+            onPanCancel: _panEnd,
+            child: Opacity(
+              opacity: dim(e.id) ? 0.25 : 1,
               child: EntityCard(
                 entity: e,
-                model: m,
+                foreignKeys: index.foreignKeysOf(e.id),
+                compact: detail != DiagramDetail.full,
                 selected: _ctl.selectedEntities.contains(e.id),
                 highlighted: widget.highlight.contains(e.id),
-                issues: _ctl.issues.where((ModelIssueDto i) => i.entityId == e.id).length,
-                hasError: _ctl.issues.any((ModelIssueDto i) => i.entityId == e.id && i.severity == 'error'),
+                issues: issues?.count ?? 0,
+                hasError: issues?.error ?? false,
               ),
             ),
-          ),
-      ],
+          );
+        },
+      ),
     );
   }
 }
@@ -305,7 +180,8 @@ class EntityCard extends StatelessWidget {
   const EntityCard({
     super.key,
     required this.entity,
-    required this.model,
+    this.foreignKeys = const <String>{},
+    this.compact = false,
     this.selected = false,
     this.highlighted = false,
     this.issues = 0,
@@ -313,7 +189,12 @@ class EntityCard extends StatelessWidget {
   });
 
   final EntityDoc entity;
-  final ModelDoc model;
+
+  /// Ids of the columns that refer to another table.
+  final Set<String> foreignKeys;
+
+  /// For a small zoom: a larger name, and of the columns only the keys.
+  final bool compact;
   final bool selected;
   final bool highlighted;
   final int issues;
@@ -331,10 +212,6 @@ class EntityCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.hds;
-    final fkColumns = <String>{
-      for (final r in model.relationships)
-        if (r.child == entity.id) ...r.columns.map((ColumnPairDoc p) => p.child),
-    };
     final borderColor = selected
         ? c.accent
         : highlighted
@@ -361,13 +238,18 @@ class EntityCard extends StatelessWidget {
               ),
               child: Row(
                 children: <Widget>[
-                  Icon(roleIcon(entity.role), size: HdsSize.iconSm, color: c.textMuted),
+                  if (!compact) Icon(roleIcon(entity.role), size: HdsSize.iconSm, color: c.textMuted),
                   const SizedBox(width: HdsSpace.sm),
                   Expanded(
                     child: Text(
-                      entity.qualifiedName,
+                      compact ? entity.name : entity.qualifiedName,
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: context.text.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                      style: context.text.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        fontSize: compact ? 22 : null,
+                        height: compact ? 1.2 : null,
+                      ),
                     ),
                   ),
                   if (issues > 0)
@@ -385,38 +267,47 @@ class EntityCard extends StatelessWidget {
             for (final col in entity.columns)
               SizedBox(
                 height: CardMetrics.row,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md),
-                  child: Row(
-                    children: <Widget>[
-                      SizedBox(
-                        width: 18,
-                        child: col.primaryKey
-                            ? Icon(Icons.key, size: HdsSize.iconSm, color: c.accent)
-                            : fkColumns.contains(col.id)
-                            ? Icon(Icons.link, size: HdsSize.iconSm, color: c.textMuted)
-                            : col.expression != null
-                            ? Icon(Icons.functions, size: HdsSize.iconSm, color: c.textMuted)
-                            : null,
-                      ),
-                      Expanded(
-                        child: Text(
-                          col.name,
-                          overflow: TextOverflow.ellipsis,
-                          style: context.text.bodySmall?.copyWith(fontWeight: col.nullable ? FontWeight.normal : FontWeight.w600),
+                // The others keep their place: lines lead to it.
+                child: compact && !col.primaryKey && !foreignKeys.contains(col.id)
+                    ? null
+                    : Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md),
+                        child: Row(
+                          children: <Widget>[
+                            SizedBox(
+                              width: 18,
+                              child: col.primaryKey
+                                  ? Icon(Icons.key, size: HdsSize.iconSm, color: c.accent)
+                                  : foreignKeys.contains(col.id)
+                                  ? Icon(Icons.link, size: HdsSize.iconSm, color: c.textMuted)
+                                  : col.expression != null
+                                  ? Icon(Icons.functions, size: HdsSize.iconSm, color: c.textMuted)
+                                  : null,
+                            ),
+                            Expanded(
+                              child: Text(
+                                col.name,
+                                overflow: TextOverflow.ellipsis,
+                                maxLines: 1,
+                                style: context.text.bodySmall?.copyWith(
+                                  fontWeight: col.nullable ? FontWeight.normal : FontWeight.w600,
+                                  fontSize: compact ? 16 : null,
+                                  height: compact ? 1.2 : null,
+                                ),
+                              ),
+                            ),
+                            if (!compact) const SizedBox(width: HdsSpace.sm),
+                            if (!compact)
+                              Flexible(
+                                child: Text(
+                                  col.dataType,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: context.mono.copyWith(fontSize: HdsType.caption, color: c.textMuted),
+                                ),
+                              ),
+                          ],
                         ),
                       ),
-                      const SizedBox(width: HdsSpace.sm),
-                      Flexible(
-                        child: Text(
-                          col.dataType,
-                          overflow: TextOverflow.ellipsis,
-                          style: context.mono.copyWith(fontSize: HdsType.caption, color: c.textMuted),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
               ),
           ],
         ),
@@ -427,41 +318,72 @@ class EntityCard extends StatelessWidget {
 
 class _ModelPainter extends CustomPainter {
   _ModelPainter({
-    required this.model,
+    required this.index,
+    required this.routes,
+    required this.transform,
+    required this.viewport,
     required this.selectedRelationship,
     required this.selectedEntities,
+    required this.moving,
+    required this.focus,
     required this.line,
     required this.accent,
     required this.warning,
     this.guides = const <AlignmentGuide>[],
-  }) : _signature = model.toJson();
+  }) : _stamp = index.stamp,
+       super(repaint: transform);
 
-  final ModelDoc model;
+  final ModelIndex index;
+  final ModelRoutes routes;
+  final TransformationController transform;
+  final Size viewport;
   final String? selectedRelationship;
   final Set<String> selectedEntities;
+
+  /// Tables being dragged: only their lines are worked out anew until the
+  /// drag ends.
+  final Set<String> moving;
+  final Set<String>? focus;
   final Color line;
   final Color accent;
   final Color warning;
   final List<AlignmentGuide> guides;
-  final String _signature;
-  late final String _selection = '${selectedRelationship ?? ''}|${(selectedEntities.toList()..sort()).join(',')}';
+  final int _stamp;
 
   @override
   void paint(Canvas canvas, Size size) {
-    for (final r in model.relationships) {
-      final route = relationshipRoute(model, r);
-      if (route.length < 2) {
-        continue;
-      }
+    final scale = transform.value.getMaxScaleOnAxis();
+    final visible = visibleScene(transform.value, viewport);
+    final outline = DiagramDetail.at(scale) == DiagramDetail.outline;
+    for (final r in index.model.relationships) {
       final selected = r.id == selectedRelationship || selectedEntities.contains(r.parent) || selectedEntities.contains(r.child);
+      final faint = focus != null && !(focus!.contains(r.parent) && focus!.contains(r.child));
       final paint = Paint()
-        ..color = r.cardinality == 'many_to_many'
-            ? warning
-            : selected
-            ? accent
-            : line
+        ..color =
+            (r.cardinality == 'many_to_many'
+                    ? warning
+                    : selected
+                    ? accent
+                    : line)
+                .withValues(alpha: faint ? 0.15 : 1)
         ..strokeWidth = r.id == selectedRelationship ? 2.5 : 1.4
         ..style = PaintingStyle.stroke;
+      if (outline) {
+        final ends = straightLine(index, r);
+        if (ends != null && Rect.fromPoints(ends[0], ends[1]).inflate(1).overlaps(visible)) {
+          canvas.drawLine(ends[0], ends[1], paint..strokeWidth = (r.id == selectedRelationship ? 2.5 : 1) / scale);
+        }
+        continue;
+      }
+      final route = routes.line(
+        index,
+        r,
+        visible: visible,
+        keep: moving.isNotEmpty && !moving.contains(r.parent) && !moving.contains(r.child),
+      );
+      if (route == null || route.length < 2) {
+        continue;
+      }
       final path = Path()..moveTo(route.first.dx, route.first.dy);
       for (final p in route.skip(1)) {
         path.lineTo(p.dx, p.dy);
@@ -474,7 +396,7 @@ class _ModelPainter extends CustomPainter {
     }
     final guide = Paint()
       ..color = accent
-      ..strokeWidth = 1;
+      ..strokeWidth = 1 / math.min(1, scale);
     for (final g in guides) {
       // Dashed, 6 on and 4 off, a little past the tables it joins.
       for (var t = g.start - 12; t < g.end + 12; t += 10) {
@@ -513,8 +435,12 @@ class _ModelPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_ModelPainter old) =>
-      old._signature != _signature ||
-      old._selection != _selection ||
+      old._stamp != _stamp ||
+      old.viewport != viewport ||
+      old.selectedRelationship != selectedRelationship ||
+      !setEquals(old.selectedEntities, selectedEntities) ||
+      !setEquals(old.moving, moving) ||
+      !setEquals(old.focus, focus) ||
       old.line != line ||
       old.accent != accent ||
       !listEquals(old.guides, guides);
@@ -523,25 +449,29 @@ class _ModelPainter extends CustomPainter {
 /// Overview of the whole model with the visible area; tapping or dragging
 /// moves the view.
 class ModelMinimap extends StatelessWidget {
-  const ModelMinimap({super.key, required this.model, required this.transform, required this.viewport});
+  const ModelMinimap({super.key, required this.controller, required this.transform, required this.viewport});
 
-  final ModelDoc model;
+  final ModelerController controller;
   final TransformationController transform;
   final Size viewport;
 
   static const Size size = DiagramMinimap.size;
 
   @override
-  Widget build(BuildContext context) => DiagramMinimap(
-    label: 'Model overview',
-    boxes: <Rect>[for (final e in model.entities) CardMetrics.rect(e)],
-    transform: transform,
-    viewport: viewport,
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: controller.moves,
+    builder: (BuildContext context, _) => DiagramMinimap(
+      label: 'Model overview',
+      boxes: controller.model == null ? const <Rect>[] : controller.index.cards.rects,
+      transform: transform,
+      viewport: viewport,
+    ),
   );
 }
 
 /// A transform that shows all of [m] inside [viewport].
-Matrix4 fitTransform(ModelDoc m, Size viewport) => fitDiagram(<Rect>[for (final e in m.entities) CardMetrics.rect(e)], viewport);
+Matrix4 fitTransform(ModelDoc m, Size viewport) =>
+    fitDiagram(<Rect>[for (final e in m.entities) CardMetrics.rect(e)], viewport, minScale: ModelCanvas.minScale);
 
 /// A transform that centres [r] at the current zoom.
 Matrix4 centreOn(Rect r, Size viewport, double zoom) => centreDiagramOn(r, viewport, zoom);

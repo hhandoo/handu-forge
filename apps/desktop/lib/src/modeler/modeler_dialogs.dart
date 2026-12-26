@@ -11,6 +11,7 @@ import '../connections/database_location_dialog.dart';
 import '../engine/engine.dart';
 import 'model_doc.dart';
 import 'modeler_controller.dart';
+import 'table_list.dart';
 
 /// Wide enough for a line of SQL; the other dialogs use [HdsSize]'s widths.
 const double _sqlDialogWidth = 760;
@@ -105,13 +106,6 @@ class _RelationshipDialogState extends State<_RelationshipDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final items = <DropdownMenuItem<String>>[
-      for (final e in widget.model.entities)
-        DropdownMenuItem<String>(
-          value: e.id,
-          child: Text(e.qualifiedName, overflow: TextOverflow.ellipsis),
-        ),
-    ];
     final parent = _parent == null ? null : widget.model.entity(_parent!);
     final noKey = parent != null && parent.primaryKey.isEmpty && _cardinality != 'many_to_many';
     return HdsDialog(
@@ -123,24 +117,24 @@ class _RelationshipDialogState extends State<_RelationshipDialog> {
           HdsField(
             label: 'Parent',
             helper: 'The table referred to, on the "one" side',
-            child: DropdownButtonFormField<String>(
+            child: TablePickerField(
               key: const ValueKey<String>('rel-parent'),
-              initialValue: _parent,
-              isExpanded: true,
-              items: items,
-              onChanged: (String? v) => setState(() => _parent = v),
+              model: widget.model,
+              value: _parent,
+              title: 'Parent table',
+              onChanged: (String v) => setState(() => _parent = v),
             ),
           ),
           const SizedBox(height: HdsSpace.lg),
           HdsField(
             label: 'Child',
             helper: 'The table that holds the foreign key',
-            child: DropdownButtonFormField<String>(
+            child: TablePickerField(
               key: const ValueKey<String>('rel-child'),
-              initialValue: _child,
-              isExpanded: true,
-              items: items,
-              onChanged: (String? v) => setState(() => _child = v),
+              model: widget.model,
+              value: _child,
+              title: 'Child table',
+              onChanged: (String v) => setState(() => _child = v),
             ),
           ),
           const SizedBox(height: HdsSpace.lg),
@@ -172,91 +166,6 @@ class _RelationshipDialogState extends State<_RelationshipDialog> {
       ],
     );
   }
-}
-
-/// Show suggested relationships; returns the ones the user ticked.
-Future<List<RelationshipSuggestionDto>?> chooseSuggestions(
-  BuildContext context,
-  ModelDoc model,
-  List<RelationshipSuggestionDto> suggestions,
-) => showDialog<List<RelationshipSuggestionDto>>(
-  context: context,
-  builder: (BuildContext context) => _SuggestionsDialog(model: model, suggestions: suggestions),
-);
-
-class _SuggestionsDialog extends StatefulWidget {
-  const _SuggestionsDialog({required this.model, required this.suggestions});
-
-  final ModelDoc model;
-  final List<RelationshipSuggestionDto> suggestions;
-
-  @override
-  State<_SuggestionsDialog> createState() => _SuggestionsDialogState();
-}
-
-class _SuggestionsDialogState extends State<_SuggestionsDialog> {
-  final Set<int> _chosen = <int>{};
-
-  String _describe(RelationshipSuggestionDto s) {
-    final p = widget.model.entity(s.parentId);
-    final c = widget.model.entity(s.childId);
-    String names(EntityDoc? e, Iterable<String> ids) {
-      final all = <String>[for (final id in ids) e?.column(id)?.name ?? '?'];
-      return '${e?.name ?? '?'}.${all.length == 1 ? all.single : '(${all.join(', ')})'}';
-    }
-
-    return '${names(p, s.columns.map((ColumnPairDto x) => x.parent))} → ${names(c, s.columns.map((ColumnPairDto x) => x.child))}';
-  }
-
-  @override
-  Widget build(BuildContext context) => HdsDialog(
-    title: 'Suggested relationships',
-    width: HdsSize.dialogLg,
-    scrollable: false,
-    content: widget.suggestions.isEmpty
-        ? const Text('No likely relationships were found from column names and types.')
-        : Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Text(
-                'Suggestions are guesses from column names and types. Nothing is added until you choose.',
-                style: context.text.bodySmall?.copyWith(color: context.hds.textMuted),
-              ),
-              const SizedBox(height: HdsSpace.md),
-              Flexible(
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  itemCount: widget.suggestions.length,
-                  itemBuilder: (BuildContext context, int i) => CheckboxListTile(
-                    key: ValueKey<String>('suggestion-$i'),
-                    contentPadding: EdgeInsets.zero,
-                    controlAffinity: ListTileControlAffinity.leading,
-                    value: _chosen.contains(i),
-                    title: Text(_describe(widget.suggestions[i])),
-                    subtitle: Text(widget.suggestions[i].evidence.join(' ')),
-                    secondary: Text(
-                      RelationshipDoc.cardinalityLabel(widget.suggestions[i].cardinality),
-                      style: context.text.bodySmall?.copyWith(color: context.hds.textMuted),
-                    ),
-                    onChanged: (bool? v) => setState(() => v == true ? _chosen.add(i) : _chosen.remove(i)),
-                  ),
-                ),
-              ),
-            ],
-          ),
-    actions: <Widget>[
-      TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(widget.suggestions.isEmpty ? 'Close' : 'Cancel')),
-      if (widget.suggestions.isNotEmpty)
-        FilledButton(
-          onPressed: _chosen.isEmpty
-              ? null
-              : () =>
-                    Navigator.of(context).pop(<RelationshipSuggestionDto>[for (final i in _chosen.toList()..sort()) widget.suggestions[i]]),
-          child: Text(_chosen.isEmpty ? 'Add' : 'Add ${_chosen.length}'),
-        ),
-    ],
-  );
 }
 
 /// Show generated DDL with its warnings, or the errors that block it.
@@ -642,61 +551,103 @@ class _PlanRow extends StatelessWidget {
   );
 }
 
-/// Pick an open connection and database, then import its schema.
-Future<void> reverseEngineerFlow(BuildContext context, ModelerController ctl) async {
-  final scope = AppScope.of(context);
-  final project = scope.app.project?.path;
-  final target = await showDialog<DatabaseLocation>(
-    context: context,
-    builder: (BuildContext context) => DatabaseLocationDialog(
-      connections: scope.connections,
-      engine: scope.engine,
-      title: 'Import a model from a database',
-      confirm: 'Import',
-      writable: false,
-      askSchema: true,
-    ),
-  );
-  if (target == null || !context.mounted) {
-    return;
-  }
-  final DatabaseLocation(connectionId: id, database: db, :schema) = target;
-  final database = db;
-  final name = scope.connections.profile(id)?.name ?? database;
-  final r = await ctl.reverseEngineer(
-    id,
-    database,
-    schema,
-    schema == null ? '$name $database' : '$name $database.$schema',
-    project: project,
-  );
+/// Turn the open model into one for [dialect], after showing what that
+/// changes.
+Future<void> convertModelFlow(BuildContext context, ModelerController ctl, String dialect) async {
+  final before = ctl.state;
+  final r = await ctl.convertTo(dialect);
   if (r == null) {
     return;
   }
-  final notes = <String>[
-    if (r.unresolvedForeignKeys.isNotEmpty)
-      r.unresolvedForeignKeys.length == 1
-          ? '1 foreign key points outside the import'
-          : '${r.unresolvedForeignKeys.length} foreign keys point outside the import',
-  ];
-  scope.app.notify('Imported "${ctl.model?.name}"${notes.isEmpty ? '' : '. ${notes.join('; ')}.'}');
-  // What the model lacks is not only counted.
-  final missing = <String>[for (final t in r.skipped) '${t.table}: ${t.reason}', ...r.warnings];
-  if (missing.isNotEmpty && context.mounted) {
-    await showDialog<void>(
-      context: context,
-      builder: (BuildContext context) => HdsDialog(
-        title: r.skipped.isEmpty ? 'Notes on the import' : '${countOf(r.skipped.length, 'table')} left out',
-        width: HdsSize.dialogLg,
-        content: Column(
-          key: const ValueKey<String>('import-notes'),
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          spacing: HdsSpace.md,
-          children: <Widget>[for (final m in missing) Text(m)],
-        ),
-        actions: <Widget>[TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Close'))],
+  if (r.changes.isEmpty && r.notes.isEmpty) {
+    ctl.apply(r.modelJson, before);
+    return;
+  }
+  if (!context.mounted) {
+    return;
+  }
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (BuildContext context) => _ConvertDialog(controller: ctl, dialect: dialect, result: r),
+  );
+  if (ok ?? false) {
+    ctl.apply(r.modelJson, before);
+  }
+}
+
+class _ConvertDialog extends StatelessWidget {
+  const _ConvertDialog({required this.controller, required this.dialect, required this.result});
+
+  final ModelerController controller;
+  final String dialect;
+  final ConvertResultDto result;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.hds;
+    final label = controller.dialect(dialect)?.label ?? ModelDoc.dialectLabel(dialect);
+    // Those that lose something come first.
+    final changes = <TypeChangeDto>[
+      ...result.changes.where((TypeChangeDto t) => t.loss != null),
+      ...result.changes.where((TypeChangeDto t) => t.loss == null),
+    ];
+    final losses = result.changes.where((TypeChangeDto t) => t.loss != null).length;
+    String name(TypeChangeDto t) {
+      final e = controller.index.entity(t.entityId);
+      return '${e?.qualifiedName ?? t.entityId}.${e?.column(t.columnId)?.name ?? t.columnId}';
+    }
+
+    final rows = <Widget Function()>[
+      if (result.notes.isNotEmpty) ...<Widget Function()>[
+        () => const HdsSectionLabel('To look at'),
+        for (final n in result.notes) () => _PlanRow(icon: Icons.info_outline, color: c.info, title: n),
+      ],
+      if (changes.isNotEmpty) ...<Widget Function()>[
+        () => HdsSectionLabel('Types', count: changes.length),
+        for (final t in changes)
+          () => _PlanRow(
+            icon: t.loss == null ? Icons.swap_horiz : Icons.warning_amber_outlined,
+            color: t.loss == null ? c.textMuted : c.warning,
+            title: t.loss == null ? name(t) : '${name(t)}: ${t.loss}',
+            sql: t.from == t.to ? t.to : '${t.from} → ${t.to}',
+          ),
+      ],
+    ];
+    return HdsDialog(
+      title: 'Convert the model to $label?',
+      width: 640,
+      scrollable: false,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: HdsSpace.md,
+        children: <Widget>[
+          Text(
+            '${losses == 0
+                ? 'No type loses anything.'
+                : losses == 1
+                ? '1 type cannot hold everything the old one could.'
+                : '$losses types cannot hold everything the old ones could.'} '
+            'Only the model changes, no database. Undo brings the old one back.',
+          ),
+          Flexible(
+            child: ListView.builder(
+              key: const ValueKey<String>('convert-changes'),
+              shrinkWrap: rows.length < 30,
+              itemCount: rows.length,
+              itemBuilder: (BuildContext context, int i) => rows[i](),
+            ),
+          ),
+        ],
       ),
+      actions: <Widget>[
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
+        FilledButton(
+          key: const ValueKey<String>('convert-apply'),
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('Convert'),
+        ),
+      ],
     );
   }
 }
