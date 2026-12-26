@@ -36,6 +36,7 @@ if want quick; then
   step version; scripts/check_version.sh && ok version PASS || ok version FAIL
   step names; scripts/ci/check-identity.sh && ok names PASS || ok names FAIL
   step icons; python3 scripts/brand/test_make_icons.py && ok icons PASS || ok icons FAIL
+  step deb-upgrade; scripts/ci/test-deb-upgrade.sh && ok deb-upgrade PASS || ok deb-upgrade FAIL
   step fmt; cargo fmt --all -- --check && ok fmt PASS || ok fmt FAIL
   step clippy; cargo clippy --workspace --all-targets --locked -- -D warnings && ok clippy PASS || ok clippy FAIL
   step rust-tests; cargo test --workspace --locked --no-fail-fast && ok rust-tests PASS || ok rust-tests FAIL

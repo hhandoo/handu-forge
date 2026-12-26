@@ -13,7 +13,7 @@ name: CI
 # counts for a release.
 #
 # Four jobs, one after the other (a failure skips the jobs after it):
-#   rust: version, former names, format, clippy, tests, connectors against
+#   rust: version, former names, .deb upgrade, format, clippy, tests, connectors against
 #         real database servers, MSRV.
 #   app:  Dart format, analyze and tests; licence policy; the end-to-end tests
 #         through the release-built engine; the release build of the app and
@@ -59,7 +59,8 @@ jobs:
   rust:
     name: Rust
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    # 67 minutes without a cache before 0.3.0, which adds a crate and tests.
+    timeout-minutes: 120
     services:
       mysql:
         image: mysql:8.4
@@ -90,6 +91,8 @@ jobs:
       - name: Icons
         # Without Pillow the comparison with freshly made icons is skipped.
         run: python3 scripts/brand/test_make_icons.py
+      - name: Upgrade of the .deb while the background runtime runs
+        run: scripts/ci/test-deb-upgrade.sh
       - name: Free disk space
         run: scripts/ci/free-disk.sh
       - name: System packages
@@ -247,7 +250,8 @@ jobs:
     name: Windows (tests, installer)
     needs: app
     runs-on: windows-latest
-    timeout-minutes: 120
+    # Up to 117 minutes without a cache before 0.3.0.
+    timeout-minutes: 180
     defaults:
       run:
         shell: bash

@@ -70,6 +70,11 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "the modeler's default dialect",
     ),
     (
+        "apps/desktop/lib/src/modeler/model_inspector.dart",
+        1,
+        "a field only the MySQL dialect has",
+    ),
+    (
         "apps/desktop/lib/src/shell/actions.dart",
         2,
         "file extensions",
