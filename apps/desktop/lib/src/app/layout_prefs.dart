@@ -19,6 +19,7 @@ class LayoutPrefs {
     this.prepStepsWidth = defaultPrepStepsWidth,
     this.workspace = Workspace.home,
     this.neutraliseCsvFormulas = true,
+    this.notebookLineNumbers = true,
   });
 
   static const double defaultMessagesHeight = 180;
@@ -65,6 +66,9 @@ class LayoutPrefs {
   /// user turned it off in an export menu.
   final bool neutraliseCsvFormulas;
 
+  /// Notebook cells show line numbers beside their text.
+  final bool notebookLineNumbers;
+
   factory LayoutPrefs.fromJson(String json) {
     final decoded = _decode(json);
     if (decoded is! Map<String, Object?>) {
@@ -82,6 +86,7 @@ class LayoutPrefs {
       prepStepsWidth: size(decoded['prepStepsWidth'], defaultPrepStepsWidth, 160, 2000),
       workspace: ws.isEmpty ? Workspace.home : ws.first,
       neutraliseCsvFormulas: decoded['neutraliseCsvFormulas'] != false,
+      notebookLineNumbers: decoded['notebookLineNumbers'] != false,
     );
   }
 
@@ -103,6 +108,7 @@ class LayoutPrefs {
     'prepStepsWidth': prepStepsWidth,
     'workspace': workspace.name,
     'neutraliseCsvFormulas': neutraliseCsvFormulas,
+    'notebookLineNumbers': notebookLineNumbers,
   });
 
   LayoutPrefs copyWith({
@@ -115,6 +121,7 @@ class LayoutPrefs {
     double? prepStepsWidth,
     Workspace? workspace,
     bool? neutraliseCsvFormulas,
+    bool? notebookLineNumbers,
   }) {
     return LayoutPrefs(
       navCollapsed: navCollapsed ?? this.navCollapsed,
@@ -126,6 +133,7 @@ class LayoutPrefs {
       prepStepsWidth: prepStepsWidth ?? this.prepStepsWidth,
       workspace: workspace ?? this.workspace,
       neutraliseCsvFormulas: neutraliseCsvFormulas ?? this.neutraliseCsvFormulas,
+      notebookLineNumbers: notebookLineNumbers ?? this.notebookLineNumbers,
     );
   }
 
@@ -140,7 +148,8 @@ class LayoutPrefs {
       modelerInspectorWidth == other.modelerInspectorWidth &&
       prepStepsWidth == other.prepStepsWidth &&
       workspace == other.workspace &&
-      neutraliseCsvFormulas == other.neutraliseCsvFormulas;
+      neutraliseCsvFormulas == other.neutraliseCsvFormulas &&
+      notebookLineNumbers == other.notebookLineNumbers;
 
   @override
   int get hashCode => Object.hash(
@@ -153,5 +162,6 @@ class LayoutPrefs {
     prepStepsWidth,
     workspace,
     neutraliseCsvFormulas,
+    notebookLineNumbers,
   );
 }
