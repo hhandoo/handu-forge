@@ -2545,4 +2545,476 @@ void main() {
     expect(find.text('two'), findsOneWidget);
     expect(watch.elapsedMilliseconds, lessThan(2000));
   });
+
+  // ---- running and shortcuts ----------------------------------------------------------
+
+  List<String> ids(AppScope scope) => <String>[for (final c in scope.notebooks.cells) c.id];
+  List<String> ran(FakeEngine engine) => engine.calls.where((String c) => c.startsWith('kernelExecute')).toList();
+
+  /// D twice, as fast as a person presses it.
+  Future<void> pressDD(WidgetTester tester) async {
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
+    await settle(tester);
+  }
+
+  /// Opens the notebook and leaves the editor of cell [id] with Escape.
+  Future<AppScope> commands(WidgetTester tester, FakeEngine engine, {String id = 'a'}) async {
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    await tester.tap(find.byKey(key('nb-editor-$id')));
+    await settle(tester);
+    await press(tester, LogicalKeyboardKey.escape);
+    return scope;
+  }
+
+  testWidgets('Alt+Enter runs the cell and goes on in a new one below, also when it is held', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('a', '1'), code('b', '2')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    await tester.tap(find.byKey(key('nb-editor-a')));
+    await settle(tester);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.alt);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyRepeatEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.alt);
+    await settle(tester);
+    expect(ran(engine), hasLength(1));
+    expect(countOf(tester, 'a'), '[1]');
+    expect(ids(scope), hasLength(3));
+    expect((ids(scope).first, ids(scope).last), ('a', 'b'));
+    expect(scope.notebooks.cells[1].type, 'code');
+    expect(editing(tester, ids(scope)[1]), isTrue);
+    expect(scope.notebooks.cell('a')!.source, '1');
+  });
+
+  testWidgets('after Escape keys are commands: select, insert, change the type, edit', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('a', '1'), code('m', '# Title', type: 'markdown'), code('b', '2')]);
+    final scope = await commands(tester, engine);
+    final nb = scope.notebooks;
+    await press(tester, LogicalKeyboardKey.arrowUp);
+    expect(nb.selectedId, 'a', reason: 'there is none above');
+    await press(tester, LogicalKeyboardKey.arrowDown);
+    expect(nb.selectedId, 'm');
+    expect(find.byKey(key('nb-editor-m')), findsNothing, reason: 'a note stays as it reads');
+    await press(tester, LogicalKeyboardKey.arrowDown);
+    expect(nb.selectedId, 'b');
+    expect(editing(tester, 'b'), isFalse);
+
+    await press(tester, LogicalKeyboardKey.keyA);
+    final above = nb.selectedId!;
+    expect(ids(scope), <String>['a', 'm', above, 'b']);
+    await press(tester, LogicalKeyboardKey.keyB);
+    final below = nb.selectedId!;
+    expect(ids(scope), <String>['a', 'm', above, below, 'b']);
+    expect(editing(tester, below), isFalse);
+    expect(nb.cell(below)!.source, isEmpty);
+
+    await press(tester, LogicalKeyboardKey.keyM);
+    expect(nb.cell(below)!.type, 'markdown');
+    await press(tester, LogicalKeyboardKey.keyY);
+    expect(nb.cell(below)!.type, 'code');
+    await press(tester, LogicalKeyboardKey.enter);
+    expect(editing(tester, below), isTrue);
+
+    // In the text the same keys are text.
+    await press(tester, LogicalKeyboardKey.keyA);
+    await pressDD(tester);
+    expect(ids(scope), hasLength(5));
+  });
+
+  testWidgets('a notebook that was just opened takes commands, also an empty one', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('a', '')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    await press(tester, LogicalKeyboardKey.keyB);
+    expect(ids(scope), hasLength(2));
+    for (var i = 0; i < 2; i++) {
+      await pressDD(tester);
+    }
+    expect(ids(scope), isEmpty);
+    expect(find.byKey(key('nb-deleted')), findsNothing, reason: 'empty cells hold nothing');
+    await press(tester, LogicalKeyboardKey.keyA);
+    expect(ids(scope), hasLength(1));
+    await press(tester, LogicalKeyboardKey.enter);
+    expect(editing(tester, ids(scope).single), isTrue);
+  });
+
+  testWidgets('D twice deletes, and Undo brings the cell back with its output and history', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('a', '1'), code('b', 'print("kept")'), code('c', '3')]);
+    final scope = await commands(tester, engine, id: 'b');
+    final nb = scope.notebooks;
+    await tester.enterText(find.byKey(key('nb-editor-b')), 'print("kept") # new');
+    await nb.runCell('b');
+    await settle(tester);
+    await press(tester, LogicalKeyboardKey.escape);
+
+    await press(tester, LogicalKeyboardKey.keyD);
+    await tester.pump(const Duration(seconds: 2));
+    await press(tester, LogicalKeyboardKey.keyD);
+    expect(ids(scope), hasLength(3), reason: 'too late for the first D');
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    // Before the focus could follow: for the selected cell all the same.
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
+    await settle(tester);
+    expect(ids(scope), <String>['a', 'c']);
+    expect(nb.selectedId, 'c');
+    expect(engine.notebookFiles['notebooks/analysis.ipynb']!.cells, hasLength(2), reason: 'saved without it');
+    expect(find.text('Cell deleted'), findsOneWidget);
+
+    // Another one, from the focus the first left.
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
+    await settle(tester);
+    expect(ids(scope), <String>['a']);
+    expect(find.text('2 cells deleted'), findsOneWidget);
+
+    await tapKey(tester, 'nb-undo-delete');
+    expect(ids(scope), <String>['a', 'c']);
+    await press(tester, LogicalKeyboardKey.keyZ);
+    expect(ids(scope), <String>['a', 'b', 'c']);
+    expect(find.byKey(key('nb-deleted')), findsNothing);
+    expect(nb.selectedId, 'b');
+    expect(find.text('kept'), findsOneWidget);
+    expect(countOf(tester, 'b'), '[1]');
+    expect(find.byKey(key('nb-edited-b')), findsNothing);
+    final saved = engine.notebookFiles['notebooks/analysis.ipynb']!.cells[1];
+    expect((saved.id, saved.outputsJson.contains('kept')), ('b', true));
+    // Still typed in, saved and undone as before.
+    await press(tester, LogicalKeyboardKey.enter);
+    await press(tester, LogicalKeyboardKey.keyZ, hold: LogicalKeyboardKey.control);
+    expect(nb.cell('b')!.source, 'print("kept")');
+    await settle(tester);
+    expect(engine.notebookFiles['notebooks/analysis.ipynb']!.cells[1].source, 'print("kept")');
+  });
+
+  testWidgets('a deleted cell that waited to run does not run, also when it is brought back', (WidgetTester tester) async {
+    final gate = Completer<void>();
+    final engine = withNotebook(<NotebookCellDto>[code('a', '1'), code('b', '2')])..kernelGate = gate;
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    unawaited(nb.runAll());
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(nb.cell('b')!.queued, isTrue);
+    nb
+      ..deleteCell('a')
+      ..deleteCell('b');
+    expect(ids(scope), <String>['a'], reason: 'a running cell stays');
+    nb.undoDelete();
+    expect(nb.cell('b')!.queued, isFalse);
+    gate.complete();
+    await settle(tester);
+    expect(ran(engine), hasLength(1));
+  });
+
+  testWidgets('trusting a notebook gives up cells that were deleted unread', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('a', '1'), code('bad', 'steal()')], trusted: false);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks..deleteCell('bad');
+    await settle(tester);
+    expect(find.byKey(key('nb-deleted')), findsOneWidget);
+    await nb.trust();
+    await settle(tester);
+    expect(nb.trusted, isTrue);
+    expect(find.byKey(key('nb-deleted')), findsNothing);
+    nb.undoDelete();
+    expect(ids(scope), <String>['a']);
+  });
+
+  testWidgets('deleting a note with attached images asks first', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('m', '![x](attachment:x.png)', type: 'markdown'), code('a', '1')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    await tapKey(tester, 'nb-delete-cell-m');
+    expect(find.textContaining('not the images attached'), findsOneWidget);
+    // Keys are for the dialog.
+    await press(tester, LogicalKeyboardKey.keyB);
+    expect(ids(scope), hasLength(2));
+    await tester.tap(find.text('Cancel'));
+    await settle(tester);
+    expect(ids(scope), hasLength(2));
+    await tapKey(tester, 'nb-delete-cell-m');
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await settle(tester);
+    expect(ids(scope), <String>['a']);
+  });
+
+  testWidgets('a cell that becomes a note and code again has its output back', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('a', 'print("kept")')]);
+    final scope = await commands(tester, engine);
+    await scope.notebooks.runCell('a');
+    await settle(tester);
+    await press(tester, LogicalKeyboardKey.keyM);
+    expect(find.text('kept'), findsNothing);
+    expect(engine.notebookFiles['notebooks/analysis.ipynb']!.cells.single.outputsJson, '[]');
+    await press(tester, LogicalKeyboardKey.keyY);
+    expect(find.text('kept'), findsOneWidget);
+    expect(countOf(tester, 'a'), '[1]');
+    expect(find.byKey(key('nb-edited-a')), findsNothing);
+  });
+
+  testWidgets('no command runs from a button, a menu or a dialog, nor with another key held', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('a', '1'), code('b', '2')]);
+    final scope = await commands(tester, engine);
+    Future<void> tryAll() async {
+      for (final k in <LogicalKeyboardKey>[LogicalKeyboardKey.keyA, LogicalKeyboardKey.keyB, LogicalKeyboardKey.keyM]) {
+        await press(tester, k);
+      }
+      await pressDD(tester);
+      expect(ids(scope), <String>['a', 'b']);
+      expect(scope.notebooks.cell('a')!.type, 'code');
+    }
+
+    for (final hold in <LogicalKeyboardKey>[LogicalKeyboardKey.alt, LogicalKeyboardKey.shift]) {
+      await tester.sendKeyDownEvent(hold);
+      await pressDD(tester);
+      await tester.sendKeyUpEvent(hold);
+    }
+    expect(ids(scope), <String>['a', 'b']);
+
+    await tapKey(tester, 'nb-more-a');
+    await press(tester, LogicalKeyboardKey.arrowDown);
+    await tryAll();
+    await tapKey(tester, 'nb-more-a');
+
+    await tapKey(tester, 'nb-params');
+    await tryAll();
+    await tester.tap(find.text('Cancel'));
+    await settle(tester);
+
+    Focus.of(tester.element(find.descendant(of: find.byKey(key('nb-delete-cell-a')), matching: find.byType(Icon)))).requestFocus();
+    await settle(tester);
+    await tryAll();
+  });
+
+  testWidgets('Alt+Enter and find belong to an input method that composes', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('a', '')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    await tester.tap(find.byKey(key('nb-editor-a')));
+    await settle(tester);
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(text: 'ni', selection: TextSelection.collapsed(offset: 2), composing: TextRange(start: 0, end: 2)),
+    );
+    await tester.pump();
+    await press(tester, LogicalKeyboardKey.enter, hold: LogicalKeyboardKey.alt);
+    await press(tester, LogicalKeyboardKey.keyF, hold: LogicalKeyboardKey.control);
+    await press(tester, LogicalKeyboardKey.escape);
+    await pressDD(tester);
+    expect(ran(engine), isEmpty);
+    expect(ids(scope), <String>['a']);
+    expect(find.byKey(key('nb-find-query')), findsNothing);
+    expect(editing(tester, 'a'), isTrue);
+  });
+
+  testWidgets('the cells above run, or the cell and those below', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('a', '1'), code('m', 'x', type: 'markdown'), code('b', '2'), code('c', '3')]);
+    await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    await tapKey(tester, 'nb-more-a');
+    expect(tester.widget<MenuItemButton>(find.byKey(key('nb-run-above-a'))).onPressed, isNull);
+    await tapKey(tester, 'nb-more-a');
+    await tapKey(tester, 'nb-more-b');
+    await tapKey(tester, 'nb-run-above-b');
+    expect(
+      <String>[
+        for (final id in <String>['a', 'b', 'c']) countOf(tester, id),
+      ],
+      <String>['[1]', '[ ]', '[ ]'],
+    );
+    await tapKey(tester, 'nb-more-b');
+    await tapKey(tester, 'nb-run-below-b');
+    expect(
+      <String>[
+        for (final id in <String>['a', 'b', 'c']) countOf(tester, id),
+      ],
+      <String>['[1]', '[2]', '[3]'],
+    );
+  });
+
+  testWidgets('restart and run all asks, then runs every cell in the new kernel, also one that was running', (WidgetTester tester) async {
+    final gate = Completer<void>();
+    final engine = RefusingEngine()..addNotebook('analysis', <NotebookCellDto>[code('a', '1'), code('b', '2')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    // Without a kernel nothing is lost.
+    await tapKey(tester, 'nb-restart-run-all');
+    expect(ran(engine), <String>['kernelExecute:1:null', 'kernelExecute:1:null']);
+
+    engine.kernelGate = gate;
+    unawaited(scope.notebooks.runCell('a'));
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(find.byKey(key('nb-restart-run-all')));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.widgetWithText(FilledButton, 'Restart and run all'));
+    await tester.pump(const Duration(seconds: 1));
+    expect(engine.calls, contains('kernelRestart:1'));
+    expect(ran(engine), hasLength(3), reason: 'the stopped cell has not ended');
+    engine.kernelGate = null;
+    gate.complete();
+    await settle(tester);
+    expect(ran(engine).skip(3), <String>['kernelExecute:2:null', 'kernelExecute:2:null']);
+    expect((countOf(tester, 'a'), countOf(tester, 'b')), ('[1]', '[2]'));
+
+    // Stop during the restart holds the cells back.
+    final slow = engine.restartGate = Completer<void>();
+    unawaited(scope.notebooks.restartAndRunAll());
+    await tester.pump();
+    await scope.notebooks.interrupt();
+    slow.complete();
+    await settle(tester);
+    expect(ran(engine), hasLength(5));
+  });
+
+  testWidgets('a running cell counts the seconds by itself', (WidgetTester tester) async {
+    final gate = Completer<void>();
+    final engine = withNotebook(<NotebookCellDto>[code('a', '1')])..kernelGate = gate;
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final start = tester.binding.clock.now();
+    scope.notebooks.clock = () => tester.binding.clock.now().difference(start);
+    unawaited(scope.notebooks.runCell('a'));
+    await tester.pump(const Duration(milliseconds: 10));
+    await tester.pump();
+    var rebuilt = 0;
+    void count() => rebuilt++;
+    scope.notebooks.addListener(count);
+    scope.notebooks.cell('a')!.addListener(count);
+    expect(find.text('Running 0 s'), findsOneWidget);
+    for (var i = 0; i < 12; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(find.text('Running 12 s'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 60));
+    expect(find.text('Running 1 min 12 s'), findsOneWidget);
+    expect(rebuilt, 0);
+    scope.notebooks.removeListener(count);
+    scope.notebooks.cell('a')!.removeListener(count);
+    gate.complete();
+    await settle(tester);
+    expect(find.byKey(key('nb-running-a')), findsNothing);
+    expect(find.text('12 ms'), findsOneWidget);
+  });
+
+  testWidgets('an environment that is removed stops the kernel; the notebook keeps its name', (WidgetTester tester) async {
+    final gate = Completer<void>();
+    final engine = withNotebook(<NotebookCellDto>[code('a', '1'), code('b', '2')])..addPythonEnv('etl');
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    await nb.setEnvironment('etl');
+    engine.kernelGate = gate;
+    unawaited(nb.runAll());
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(nb.kernelState, KernelState.busy);
+
+    // The way the Python page removes it, and tells the notebooks.
+    scope.app.setWorkspace(Workspace.python);
+    await settle(tester);
+    await scope.python.retire('etl');
+    await settle(tester);
+    expect(engine.calls, contains('kernelShutdown:1'));
+    expect(noticed(scope, 'The environment "etl" is no longer on this computer'), isTrue);
+    expect(noticed(scope, 'its kernel was stopped'), isTrue);
+    gate.complete();
+    await settle(tester);
+    expect(ran(engine), hasLength(1), reason: 'the queue was dropped');
+    expect((nb.kernel, nb.kernelState), (null, KernelState.none));
+    expect(nb.environment, 'etl');
+
+    scope.app.setWorkspace(Workspace.notebooks);
+    await settle(tester);
+    expect(find.text('etl (not found)'), findsOneWidget);
+    expect(notices(scope).where((String n) => n.contains('no longer on this computer')), hasLength(1));
+    await nb.flush();
+    expect(engine.notebookFiles['notebooks/analysis.ipynb']!.environment, 'etl');
+
+    // Brought back, it is found again.
+    await scope.python.restore((await engine.pythonEnvsDeleted()).single);
+    await settle(tester);
+    expect(find.text('etl (not found)'), findsNothing);
+    expect(find.text('etl'), findsOneWidget);
+  });
+
+  testWidgets('a kernel still starting in a removed environment is not used', (WidgetTester tester) async {
+    final gate = Completer<void>();
+    final engine = twoNotebooks()
+      ..addPythonEnv('etl')
+      ..startGate = gate;
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks;
+    await nb.setEnvironment('etl');
+    unawaited(nb.runCell('a'));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(nb.kernelState, KernelState.starting);
+    engine.pythonEnvsByName.remove('etl');
+    await nb.refreshEnvironments();
+    gate.complete();
+    await settle(tester);
+    expect(engine.kernels, isEmpty);
+    expect((nb.kernel, nb.kernelState), (null, KernelState.none));
+    expect(ran(engine), isEmpty);
+  });
+
+  testWidgets('an environment the project knows by another name counts as found until it is removed', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('a', '1')])
+      ..addPythonEnv('mine')
+      ..projectEnvs = const <PythonProjectEnvDto>[
+        PythonProjectEnvDto(
+          name: 'shared',
+          local: 'mine',
+          exists: true,
+          described: true,
+          python: '',
+          inherit: true,
+          requirements: <String>[],
+          locked: false,
+        ),
+      ];
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    await scope.notebooks.setEnvironment('shared');
+    await settle(tester);
+    expect(find.text('shared'), findsOneWidget);
+    engine.pythonEnvsByName.remove('mine');
+    await scope.notebooks.refreshEnvironments();
+    await settle(tester);
+    expect(find.text('shared (not found)'), findsOneWidget);
+    expect(noticed(scope, 'The environment "shared" is no longer'), isTrue);
+  });
+
+  testWidgets('the bar about deleted cells and the shortcuts fit a small window with large text', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('a', 'x = "${'long ' * 40}"'), code('b', '2')]);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final scope = await pumpNotebooks(tester, engine, size: const Size(800, 560));
+    await openAnalysis(tester);
+    scope.notebooks.deleteCell('a');
+    await settle(tester);
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(key('nb-undo-delete')).hitTestable(), findsOneWidget);
+    await tapKey(tester, 'nb-deleted-close');
+    expect(find.byKey(key('nb-deleted')), findsNothing);
+    expect(scope.notebooks.deletedCount, 1);
+  });
+
+  testWidgets('a command goes to a cell far away and shows its start', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[for (var i = 0; i < 60; i++) code('c$i', 'x = $i')]);
+    final scope = await commands(tester, engine, id: 'c0');
+    for (var i = 0; i < 40; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.pump();
+    }
+    await settle(tester);
+    expect(scope.notebooks.selectedId, 'c40');
+    expect(find.byKey(key('nb-count-c40')).hitTestable(), findsOneWidget);
+  });
 }

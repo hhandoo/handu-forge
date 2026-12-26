@@ -14,6 +14,7 @@ import 'notebook_cell.dart';
 import 'notebook_conflict.dart';
 import 'notebook_controller.dart';
 import 'notebook_find.dart';
+import 'notebook_keys.dart';
 
 /// Notebooks workspace: Jupyter notebooks in the project, run by a local
 /// Python kernel, with SQL cells run in a warehouse.
@@ -61,7 +62,8 @@ class _NotebookPageState extends State<NotebookPage> {
       _ctl?.removeListener(_onNotebook);
       _ctl = ctl..addListener(_onNotebook);
       _onNotebook();
-      unawaited(ctl.ensureLoaded());
+      // Another page may have changed the environments since.
+      unawaited(ctl.loaded ? ctl.refreshEnvironments() : ctl.ensureLoaded());
     }
   }
 
@@ -372,6 +374,7 @@ class _Editor extends StatefulWidget {
 
 class _EditorState extends State<_Editor> {
   late NotebookFind _find = NotebookFind(widget.controller);
+  late NotebookKeys _cellKeys = NotebookKeys(widget.controller, onDelete: _delete);
 
   /// Has the focus when nothing in the editor has it, so that its keys work.
   final FocusNode _area = FocusNode(debugLabel: 'notebook', skipTraversal: true);
@@ -392,6 +395,8 @@ class _EditorState extends State<_Editor> {
     if (!identical(old.controller, controller)) {
       _find.dispose();
       _find = NotebookFind(controller);
+      _cellKeys.dispose();
+      _cellKeys = NotebookKeys(controller, onDelete: _delete);
     }
     if (_path != controller.path) {
       _path = controller.path;
@@ -413,8 +418,62 @@ class _EditorState extends State<_Editor> {
   @override
   void dispose() {
     _find.dispose();
+    _cellKeys.dispose();
     _area.dispose();
     super.dispose();
+  }
+
+  /// Deletes a cell and goes on at the one in its place. It can be brought
+  /// back, but not the images attached to a note, which only the file has.
+  Future<void> _delete(String id) async {
+    final ctl = controller;
+    final cell = ctl.cell(id);
+    if (cell == null) {
+      return;
+    }
+    if (cell.running) {
+      ctl.app.notify('A running cell cannot be deleted. Stop it first.', isError: true);
+      return;
+    }
+    if (!cell.runs && cell.source.contains('attachment:')) {
+      final ok = await confirmAction(
+        context,
+        title: 'Delete this cell with its images?',
+        message: 'The text of the cell can be brought back, but not the images attached to it.',
+        confirm: 'Delete',
+        destructive: true,
+      );
+      if (!ok || !mounted || !identical(ctl.cell(id), cell)) {
+        return;
+      }
+    }
+    final selected = ctl.selectedId == id;
+    ctl.deleteCell(id);
+    if (selected) {
+      if (ctl.selectedId case final String next) {
+        ctl.focusOutside(next);
+      } else {
+        _area.requestFocus();
+      }
+    }
+  }
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    for (final MapEntry<ShortcutActivator, VoidCallback>(key: activator, value: action) in _keys().entries) {
+      if (activator.accepts(event, HardwareKeyboard.instance)) {
+        if (composingNow) {
+          return KeyEventResult.skipRemainingHandlers;
+        }
+        action();
+        return KeyEventResult.handled;
+      }
+    }
+    if (!node.hasPrimaryFocus) {
+      return KeyEventResult.ignored;
+    }
+    final cell = controller.cell(controller.selectedId ?? '');
+    final ran = cell == null ? KeyEventResult.ignored : _cellKeys.run(cell, event);
+    return ran == KeyEventResult.ignored ? _cellKeys.command(event) : ran;
   }
 
   Map<ShortcutActivator, VoidCallback> _keys() {
@@ -521,6 +580,12 @@ class _EditorState extends State<_Editor> {
         onPressed: kernelLive && ctl.kernelState != KernelState.starting ? () => _restart(context) : null,
       ),
       ToolbarIconButton(
+        key: const ValueKey<String>('nb-restart-run-all'),
+        icon: Icons.replay_circle_filled,
+        tooltip: 'Restart kernel and run all cells',
+        onPressed: canRun && ctl.kernelState != KernelState.starting ? () => _restartAndRunAll(context) : null,
+      ),
+      ToolbarIconButton(
         key: const ValueKey<String>('nb-stop'),
         icon: Icons.power_settings_new,
         tooltip: 'Shut down kernel',
@@ -535,6 +600,7 @@ class _EditorState extends State<_Editor> {
         none: 'Base Python',
         value: ctl.environment,
         values: <String>[for (final e in ctl.envs) e.name],
+        missing: ctl.environmentMissing,
         onChanged: ctl.running ? null : (String? v) => unawaited(ctl.setEnvironment(v)),
       ),
       const SizedBox(width: HdsSpace.md),
@@ -545,6 +611,7 @@ class _EditorState extends State<_Editor> {
         none: 'No warehouse',
         value: ctl.warehouse,
         values: ctl.warehouses,
+        missing: ctl.warehouse != null && !ctl.warehouses.contains(ctl.warehouse),
         onChanged: ctl.setWarehouse,
       ),
     ];
@@ -661,21 +728,20 @@ class _EditorState extends State<_Editor> {
           ),
         NotebookFindBar(find: _find),
         Expanded(
-          child: NotebookCells(controller: ctl, find: _find, lineNumbers: numbers),
+          child: NotebookCells(controller: ctl, find: _find, keys: _cellKeys, lineNumbers: numbers),
         ),
+        if (ctl.deletedShown) _DeletedBar(controller: ctl),
       ],
     );
     return AbsorbPointer(
       absorbing: ctl.locked,
       child: ExcludeFocus(
         excluding: ctl.locked,
-        child: CallbackShortcuts(
-          bindings: _keys(),
-          child: Focus(
-            focusNode: _area,
-            includeSemantics: false,
-            child: LayoutBuilder(builder: (BuildContext context, BoxConstraints box) => editor(box.maxWidth)),
-          ),
+        child: Focus(
+          focusNode: _area,
+          includeSemantics: false,
+          onKeyEvent: _onKey,
+          child: LayoutBuilder(builder: (BuildContext context, BoxConstraints box) => editor(box.maxWidth)),
         ),
       ),
     );
@@ -690,6 +756,21 @@ class _EditorState extends State<_Editor> {
     );
     if (ok) {
       await controller.restart();
+    }
+  }
+
+  Future<void> _restartAndRunAll(BuildContext context) async {
+    final live = controller.kernel != null && controller.kernelState != KernelState.dead;
+    final ok =
+        !live ||
+        await confirmAction(
+          context,
+          title: 'Restart the kernel and run all cells?',
+          message: 'Every variable and import is lost. A cell that is running is stopped, and then every cell runs again in order.',
+          confirm: 'Restart and run all',
+        );
+    if (ok) {
+      await controller.restartAndRunAll();
     }
   }
 
@@ -708,6 +789,7 @@ class _BarChoice extends StatelessWidget {
     required this.none,
     required this.value,
     required this.values,
+    required this.missing,
     required this.onChanged,
   });
 
@@ -718,6 +800,9 @@ class _BarChoice extends StatelessWidget {
   final String none;
   final String? value;
   final List<String> values;
+
+  /// Whether [value] names something that is not there.
+  final bool missing;
   final ValueChanged<String?>? onChanged;
 
   @override
@@ -735,7 +820,7 @@ class _BarChoice extends StatelessWidget {
           if (value != null && !values.contains(value))
             DropdownMenuItem<String?>(
               value: value,
-              child: Text('$value (not found)', overflow: TextOverflow.ellipsis),
+              child: Text(missing ? '$value (not found)' : value!, overflow: TextOverflow.ellipsis),
             ),
           for (final v in values)
             DropdownMenuItem<String?>(
@@ -886,6 +971,59 @@ class _ConflictBanner extends StatelessWidget {
             key: const ValueKey<String>('nb-conflict-choose'),
             onPressed: () => unawaited(showNotebookConflict(context, ctl)),
             child: const Text('Choose…'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Says that a cell was deleted, and brings it back.
+class _DeletedBar extends StatelessWidget {
+  const _DeletedBar({required this.controller});
+
+  final NotebookController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final ctl = controller;
+    final c = context.hds;
+    final n = ctl.deletedCount;
+    final first = ctl.lastDeleted!.source.trim().split('\n').first;
+    return Container(
+      key: const ValueKey<String>('nb-deleted'),
+      decoration: BoxDecoration(
+        color: c.panelAlt,
+        border: Border(top: BorderSide(color: c.border)),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.xs),
+      child: Row(
+        children: <Widget>[
+          Flexible(
+            child: Semantics(
+              liveRegion: true,
+              child: Text(n == 1 ? 'Cell deleted' : '$n cells deleted', maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+          ),
+          const SizedBox(width: HdsSpace.md),
+          Expanded(
+            child: Text(
+              first,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: context.mono.copyWith(color: c.textMuted),
+            ),
+          ),
+          const SizedBox(width: HdsSpace.md),
+          Tooltip(
+            message: n == 1 ? 'Bring the cell back' : 'Bring back the cell deleted last',
+            child: TextButton(key: const ValueKey<String>('nb-undo-delete'), onPressed: ctl.undoDelete, child: const Text('Undo')),
+          ),
+          ToolbarIconButton(
+            key: const ValueKey<String>('nb-deleted-close'),
+            icon: Icons.close,
+            tooltip: 'Dismiss',
+            onPressed: ctl.dismissDeleted,
           ),
         ],
       ),

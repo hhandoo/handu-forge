@@ -120,6 +120,10 @@ class NbCell extends ChangeNotifier {
   bool queued = false;
   bool running = false;
 
+  /// When its code began to run, by [NotebookController.clock]; null while
+  /// it does not run, or still waits for the kernel to start.
+  Duration? runningSince;
+
   /// How the last run ended: `ok`, `error` or `aborted`.
   String? status;
   int? elapsedMs;
@@ -137,6 +141,9 @@ class NbCell extends ChangeNotifier {
   int? kernelRun;
 
   bool _retired = false;
+
+  /// Puts back the run that was set aside when the cell became a note.
+  VoidCallback? _runBeforeNote;
 
   bool get runs => type == 'code' || type == 'sql';
 
@@ -259,8 +266,22 @@ class NbCell extends ChangeNotifier {
     };
   }
 
+  /// The cell changed its type: a note has no run, but gets it back when it
+  /// becomes code again.
+  void _followType() {
+    if (runs) {
+      _runBeforeNote?.call();
+      _runBeforeNote = null;
+    } else if (_runBeforeNote == null) {
+      final back = keepRun();
+      clearRun();
+      _runBeforeNote = back;
+    }
+  }
+
   /// Forget the last run, together with its outputs.
   void clearRun() {
+    _runBeforeNote = null;
     outputs = <Map<String, Object?>>[];
     executionCount = null;
     status = null;
@@ -393,6 +414,9 @@ String _newCellId() {
   return List<String>.generate(12, (_) => r.nextInt(16).toRadixString(16)).join();
 }
 
+/// A deleted cell, and where it was: its place, and the cells around it.
+typedef _Deleted = ({NbCell cell, int index, String? before, String? after});
+
 /// Why a save did not replace a file that something else changed; what the
 /// editor holds stays unsaved.
 const String _changedOnDisk = 'the file changed on disk since it was opened, so it was not replaced';
@@ -429,12 +453,27 @@ class NotebookController extends ChangeNotifier {
   /// How long after a failed save the next one is tried on its own.
   static const Duration retryDelay = Duration(seconds: 10);
 
+  /// How many deleted cells are kept to be brought back.
+  static const int maxDeleted = 50;
+
+  static final Stopwatch _watch = Stopwatch()..start();
+
+  /// A clock that only goes forward, for how long a cell has been running.
+  Duration Function() clock = () => _watch.elapsed;
+
   PythonStatusDto? python;
   List<PythonEnvDto> envs = <PythonEnvDto>[];
   List<NotebookSummaryDto> notebooks = <NotebookSummaryDto>[];
   List<String> warehouses = <String>[];
   bool loaded = false;
   bool loading = false;
+
+  /// The environments the open project chose under a name of its own: the
+  /// one on this computer, by the project's name.
+  Map<String, String> _bindings = const <String, String>{};
+
+  /// Counts the times the environments were read; only the last one counts.
+  int _envReads = 0;
 
   /// The open notebook (project-relative path), if any.
   String? path;
@@ -485,8 +524,16 @@ class NotebookController extends ChangeNotifier {
   /// The running operation ("Creating environment…"), if any.
   String? busy;
 
+  /// Cells that were deleted since the notebook was opened, the last one at
+  /// the end. They keep their outputs and what can be undone in them.
+  final List<_Deleted> _deleted = <_Deleted>[];
+  bool _deletedShown = false;
+
   final List<String> _queue = <String>[];
   bool _draining = false;
+
+  /// Ends when the queue was worked off.
+  Future<void>? _drained;
 
   /// Counts how often the queue was dropped: a cell taken from it that has
   /// not started yet does not start then.
@@ -520,11 +567,16 @@ class NotebookController extends ChangeNotifier {
   /// What was read for that, held back while the project may change.
   NotebookDocDto? _reread;
 
-  /// The cell whose editor is to get the keyboard focus.
-  String? _focusId;
+  /// The cell that is to get the keyboard focus: its editor, or the cell
+  /// itself, where keys are commands and not text.
+  ({String id, bool outside})? _focus;
 
   /// Counts the kernel starts, to tell in which one a cell ran.
   int _kernelRun = 0;
+
+  /// Counts how often the kernel was shut down: one that was still starting
+  /// then is not used.
+  int _kernelStops = 0;
 
   /// The warehouse of the SQL cell that runs now.
   String? _sqlWarehouse;
@@ -584,11 +636,29 @@ class NotebookController extends ChangeNotifier {
   /// Whether the choices after a failed save can be used now.
   bool get canResolve => !_resolving && !(saving && _ask == null);
 
-  /// The cell whose editor waits for the focus, for the view of the cells.
-  String? get focusRequest => _focusId;
+  /// The cell that waits for the focus, for the view of the cells.
+  ({String id, bool outside})? get focusRequest => _focus;
 
   /// The view gave the focus, or cannot.
-  void focusDone() => _focusId = null;
+  void focusDone() => _focus = null;
+
+  /// How many deleted cells can be brought back.
+  int get deletedCount => _deleted.length;
+
+  /// The cell [undoDelete] brings back.
+  NbCell? get lastDeleted => _deleted.lastOrNull?.cell;
+
+  /// Whether to say that cells were deleted.
+  bool get deletedShown => _deletedShown && _deleted.isNotEmpty;
+
+  /// Whether the notebook's environment is not on this computer, as far as
+  /// is known.
+  bool get environmentMissing => loaded && environment != null && !_onThisComputer(environment!);
+
+  bool _onThisComputer(String name) {
+    final local = _bindings[name] ?? name;
+    return envs.any((PythonEnvDto e) => e.name == local);
+  }
 
   /// Whether the variables of [c]'s last run are still in the kernel.
   bool ranInThisKernel(NbCell c) =>
@@ -625,6 +695,7 @@ class NotebookController extends ChangeNotifier {
       _clear();
       unawaited(_stopKernel());
       notebooks = <NotebookSummaryDto>[];
+      _bindings = const <String, String>{};
       loaded = false;
       _notify();
       if (p != null) {
@@ -664,14 +735,13 @@ class NotebookController extends ChangeNotifier {
     _notify();
     try {
       final py = await engine.pythonStatus();
-      final e = await engine.pythonEnvs();
+      await _readEnvironments();
       final w = await engine.warehouseList();
       final n = hasProject ? await engine.notebooksList() : <NotebookSummaryDto>[];
       if (_disposed) {
         return;
       }
       python = py;
-      envs = e;
       warehouses = <String>[for (final x in w) x.name];
       notebooks = n;
       loaded = true;
@@ -680,6 +750,59 @@ class NotebookController extends ChangeNotifier {
     } finally {
       loading = false;
       _notify();
+    }
+  }
+
+  /// Reads the environments again: other pages and programs change them.
+  Future<void> refreshEnvironments() async {
+    try {
+      await _readEnvironments();
+      _notify();
+    } catch (e) {
+      if (!_disposed) {
+        app.notify(describeError(e), isError: true);
+      }
+    }
+  }
+
+  Future<void> _readEnvironments() async {
+    final turn = ++_envReads;
+    final project = _projectPath;
+    final found = await engine.pythonEnvs();
+    var bindings = const <String, String>{};
+    if (project != null && !_disposed && project == _projectPath) {
+      try {
+        bindings = <String, String>{for (final p in await engine.pythonProjectEnvs()) p.name: p.local};
+      } catch (_) {
+        // The Python page says what is wrong with them.
+        bindings = _bindings;
+      }
+    }
+    if (_disposed || turn != _envReads) {
+      return;
+    }
+    final had = environment != null && _onThisComputer(environment!);
+    envs = found;
+    if (project == _projectPath) {
+      _bindings = bindings;
+    }
+    if (had && !_onThisComputer(environment!)) {
+      unawaited(_environmentGone());
+    }
+  }
+
+  /// The open notebook's environment was removed. The notebook keeps the
+  /// name: the environment can be brought back, or made again.
+  Future<void> _environmentGone() async {
+    final live = kernel != null || kernelState == KernelState.starting;
+    app.notify(
+      'The environment "$environment" is no longer on this computer. The open notebook still names it'
+      '${live ? ', and its kernel was stopped' : ''}. Restore the environment or choose another one to run Python cells.',
+      isError: true,
+    );
+    if (live) {
+      _clearQueue();
+      await _stopKernel();
     }
   }
 
@@ -767,6 +890,7 @@ class NotebookController extends ChangeNotifier {
     for (final c in cells) {
       c.dispose();
     }
+    _forgetDeleted();
     path = null;
     cells = <NbCell>[];
     selectedId = null;
@@ -776,7 +900,7 @@ class NotebookController extends ChangeNotifier {
     saveError = null;
     conflict = false;
     _reread = null;
-    _focusId = null;
+    _focus = null;
     _sqlWarehouse = null;
     // The next notebook has a kernel of its own.
     _restarting = null;
@@ -1350,6 +1474,8 @@ class NotebookController extends ChangeNotifier {
     // replace them unasked (HDS-153).
     if (ok && s == _session) {
       trusted = true;
+      // Nobody reviewed the cells that were deleted before.
+      _forgetDeleted();
       _notify();
     }
   }
@@ -1369,7 +1495,18 @@ class NotebookController extends ChangeNotifier {
     final c = cell(id);
     if (!_locked && c != null) {
       c.previewed = false;
-      _focusId = id;
+      _focus = (id: id, outside: false);
+      select(id);
+    }
+  }
+
+  /// Select a cell and put the keyboard focus on it but not in its editor,
+  /// where keys are commands. A note is shown as it reads.
+  void focusOutside(String id) {
+    final c = cell(id);
+    if (!_locked && c != null) {
+      c.previewed = c.type == 'markdown' && c.source.isNotEmpty;
+      _focus = (id: id, outside: true);
       select(id);
     }
   }
@@ -1386,7 +1523,7 @@ class NotebookController extends ChangeNotifier {
     }
     select(id);
     c.previewed = true;
-    _focusId = id;
+    _focus = (id: id, outside: true);
     _notify();
   }
 
@@ -1412,27 +1549,81 @@ class NotebookController extends ChangeNotifier {
     }
   }
 
-  /// A new cell of [type] after the selected one (or at the end).
-  String addCell(String type, {String? after}) {
+  /// A new cell of [type] after the selected one (or at the end), or
+  /// [after] or [before] another one.
+  String addCell(String type, {String? after, String? before}) {
     final anchor = after ?? selectedId;
-    final at = anchor == null ? cells.length : cells.indexWhere((NbCell c) => c.id == anchor) + 1;
+    final at = before != null
+        ? cells.indexWhere((NbCell c) => c.id == before)
+        : anchor == null
+        ? cells.length
+        : cells.indexWhere((NbCell c) => c.id == anchor) + 1;
     final c = _own(NbCell(id: _newCellId(), type: type, source: '', metadataJson: type == 'sql' ? '{"hds":{"language":"sql"}}' : '{}'));
-    cells.insert(at <= 0 ? cells.length : at, c);
+    cells.insert(at < 0 || (at == 0 && before == null) ? cells.length : at, c);
     selectedId = c.id;
     _edited();
     return c.id;
   }
 
+  /// Deletes a cell. One that holds something can be brought back with
+  /// [undoDelete], as long as the notebook is open.
   void deleteCell(String id) {
     final i = cells.indexWhere((NbCell c) => c.id == id);
     if (i < 0 || cells[i].running) {
       return;
     }
-    cells.removeAt(i).dispose();
+    final c = cells.removeAt(i);
+    c.queued = false;
+    _queue.remove(id);
+    if (c.source.trim().isEmpty && c.outputs.isEmpty) {
+      c.dispose();
+    } else {
+      c.onEdited = null;
+      _deleted.add((cell: c, index: i, before: i == 0 ? null : cells[i - 1].id, after: i < cells.length ? cells[i].id : null));
+      if (_deleted.length > maxDeleted) {
+        _deleted.removeAt(0).cell.dispose();
+      }
+      _deletedShown = true;
+    }
     if (selectedId == id) {
       selectedId = cells.isEmpty ? null : cells[i.clamp(0, cells.length - 1)].id;
     }
     _edited();
+  }
+
+  /// Brings back the cell that was deleted last, with its outputs.
+  void undoDelete() {
+    if (_locked || _deleted.isEmpty) {
+      return;
+    }
+    final d = _deleted.removeLast();
+    final before = cells.indexWhere((NbCell c) => c.id == d.before);
+    final after = cells.indexWhere((NbCell c) => c.id == d.after);
+    cells.insert(
+      before >= 0
+          ? before + 1
+          : after >= 0
+          ? after
+          : min(d.index, cells.length),
+      // What find marked in it may be over.
+      _own(d.cell)..code.setMatches(const <TextRange>[]),
+    );
+    _edited();
+    focusOutside(d.cell.id);
+  }
+
+  /// Do not say any more that cells were deleted. They can still be brought back.
+  void dismissDeleted() {
+    _deletedShown = false;
+    _notify();
+  }
+
+  void _forgetDeleted() {
+    for (final d in _deleted) {
+      d.cell.dispose();
+    }
+    _deleted.clear();
+    _deletedShown = false;
   }
 
   void moveCell(String id, int delta) {
@@ -1453,9 +1644,11 @@ class NotebookController extends ChangeNotifier {
     }
     c
       ..type = type
-      ..previewed = false;
+      ..previewed = false
+      .._followType();
     if (!c.runs) {
-      c.clearRun();
+      c.queued = false;
+      _queue.remove(id);
     }
     _edited();
   }
@@ -1535,6 +1728,7 @@ class NotebookController extends ChangeNotifier {
 
   Future<void> _stopKernel() async {
     final k = kernel;
+    _kernelStops++;
     kernel = null;
     kernelState = KernelState.none;
     _asked = null;
@@ -1571,11 +1765,12 @@ class NotebookController extends ChangeNotifier {
         return false;
       }
     }
+    final stops = _kernelStops;
     kernelState = KernelState.starting;
     _notify();
     try {
       final k = await engine.kernelStart(p, environment: environment);
-      if (_disposed || s != _session) {
+      if (_disposed || s != _session || stops != _kernelStops) {
         await engine.kernelShutdown(k.id);
         return false;
       }
@@ -1585,7 +1780,7 @@ class NotebookController extends ChangeNotifier {
       _notify();
       return true;
     } catch (e) {
-      if (s != _session) {
+      if (s != _session || stops != _kernelStops) {
         return false;
       }
       kernelState = KernelState.none;
@@ -1604,9 +1799,56 @@ class NotebookController extends ChangeNotifier {
       if (c.runs) c.id,
   ]);
 
+  /// Whether a cell above [id] runs.
+  bool runsAbove(String id) => cells.takeWhile((NbCell c) => c.id != id).any((NbCell c) => c.runs);
+
+  /// Whether [id] or a cell below it runs.
+  bool runsBelow(String id) => cells.skipWhile((NbCell c) => c.id != id).any((NbCell c) => c.runs);
+
+  /// Run every cell above [id], in order.
+  Future<void> runAbove(String id) => _enqueue(<String>[
+    for (final c in cells.takeWhile((NbCell c) => c.id != id))
+      if (c.runs) c.id,
+  ]);
+
+  /// Run [id] and every cell below it, in order.
+  Future<void> runBelow(String id) => _enqueue(<String>[
+    for (final c in cells.skipWhile((NbCell c) => c.id != id))
+      if (c.runs) c.id,
+  ]);
+
+  /// Run every cell in a kernel without variables of earlier runs. A cell
+  /// that runs now is stopped.
+  Future<void> restartAndRunAll() async {
+    final s = _session;
+    if (!trusted || _locked) {
+      return runAll(); // says why not
+    }
+    if (runningSql) {
+      await interrupt();
+      if (_disposed || s != _session) {
+        return;
+      }
+    }
+    var drops = _drops;
+    if (kernel != null && kernelState != KernelState.dead) {
+      final restarted = restart();
+      drops = _drops;
+      if (!await restarted) {
+        return;
+      }
+    }
+    // The stopped cell is still to say how it ended.
+    await _drained;
+    if (!_disposed && s == _session && !_locked && drops == _drops) {
+      await runAll();
+    }
+  }
+
   /// Run the selected cell, if it runs, and go on writing in the next one;
-  /// after the last cell that is a new Python cell, as in Jupyter.
-  Future<void> runSelectedAndAdvance() async {
+  /// after the last cell, or to [insert] one, that is a new Python cell, as
+  /// in Jupyter.
+  Future<void> runSelectedAndAdvance({bool insert = false}) async {
     final id = selectedId;
     final c = id == null ? null : cell(id);
     if (c == null || _locked) {
@@ -1614,7 +1856,7 @@ class NotebookController extends ChangeNotifier {
     }
     if (!c.runs || trusted) {
       final next = cells.indexOf(c) + 1;
-      focusCell(next < cells.length ? cells[next].id : addCell('code', after: c.id));
+      focusCell(!insert && next < cells.length ? cells[next].id : addCell('code', after: c.id));
     }
     if (c.runs) {
       await runCell(c.id);
@@ -1646,9 +1888,12 @@ class NotebookController extends ChangeNotifier {
   }
 
   Future<void> _drain() async {
-    if (_draining) {
-      return;
+    if (!_draining) {
+      await (_drained = _work());
     }
+  }
+
+  Future<void> _work() async {
     _draining = true;
     try {
       while (_queue.isNotEmpty && !_disposed) {
@@ -1684,12 +1929,19 @@ class NotebookController extends ChangeNotifier {
     if (gone() || _locked || !trusted || drops != _drops) {
       return false;
     }
+    if (!identical(cell(c.id), c) || !c.runs) {
+      // Deleted, or made a note, while the notebook was saved.
+      return true;
+    }
     final undo = c.keepRun();
     var ran = false;
     // Whether the cell got as far as to touch its last result.
     var begun = true;
     c.running = true;
     c.status = null;
+    if (c.type == 'sql') {
+      c.runningSince = clock();
+    }
     _notify();
     try {
       if (c.type == 'sql') {
@@ -1719,6 +1971,7 @@ class NotebookController extends ChangeNotifier {
       final source = c.source;
       kernelState = KernelState.busy;
       c.clearRun();
+      c.runningSince = clock();
       _notify();
       var ok = false;
       await for (final ev in engine.kernelExecute(k.id, source, warehouse: warehouse, paramsJson: parametersJson)) {
@@ -1750,7 +2003,8 @@ class NotebookController extends ChangeNotifier {
             } on FormatException {
               // Not produced by the bridge; ignored.
             }
-            if (ev.message != null) {
+            // A kernel that was shut down on purpose is not reported.
+            if (ev.message != null && identical(kernel, k)) {
               kernelState = KernelState.dead;
               app.notify(ev.message!, isError: true);
             }
@@ -1780,6 +2034,7 @@ class NotebookController extends ChangeNotifier {
       return false;
     } finally {
       c.running = false;
+      c.runningSince = null;
       if (!gone()) {
         if (kernelState == KernelState.busy) {
           kernelState = KernelState.idle;
@@ -1842,11 +2097,11 @@ class NotebookController extends ChangeNotifier {
     }
   }
 
-  /// Restart the kernel: every variable is lost.
-  Future<void> restart() async {
+  /// Restart the kernel: every variable is lost. True when it runs again.
+  Future<bool> restart() async {
     final k = kernel;
     if (k == null) {
-      return;
+      return false;
     }
     _clearQueue();
     _asked = null;
@@ -1859,17 +2114,19 @@ class NotebookController extends ChangeNotifier {
       if (_disposed || !identical(kernel, k)) {
         // Shut down, or its notebook left, meanwhile.
         await engine.kernelShutdown(fresh.id);
-        return;
+        return false;
       }
       kernel = fresh;
       _kernelRun++;
       kernelState = KernelState.idle;
       app.notify('Kernel restarted');
+      return true;
     } catch (e) {
       if (!_disposed && identical(kernel, k)) {
         kernelState = KernelState.dead;
         app.notify(describeError(e), isError: true);
       }
+      return false;
     } finally {
       if (identical(_restarting, done.future)) {
         _restarting = null;
@@ -1894,6 +2151,7 @@ class NotebookController extends ChangeNotifier {
     // or follows the one still running.
     unawaited(_saveAll());
     _answer(_Leave.stay);
+    _forgetDeleted();
     for (final c in cells) {
       c.dispose();
     }

@@ -3,7 +3,6 @@ import 'dart:math';
 
 import 'package:code_editor/code_editor.dart';
 import 'package:design_system/design_system.dart';
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart' show kDoubleTapSlop, kDoubleTapTimeout;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -11,11 +10,16 @@ import 'package:material_ui/material_ui.dart';
 
 import 'notebook_controller.dart';
 import 'notebook_find.dart';
+import 'notebook_keys.dart';
 import 'notebook_outputs.dart';
 
+/// What gets the keyboard focus: nothing, the editor of a cell, or the cell
+/// itself, where keys are commands.
+enum _Give { nothing, editor, cell }
+
 /// What the list has to bring into sight: a cell, a place in its text, and
-/// whether its editor gets the keyboard focus.
-typedef _Target = ({String id, TextRange? range, bool focus});
+/// what of it gets the keyboard focus.
+typedef _Target = ({String id, TextRange? range, _Give focus});
 
 /// The cells of the open notebook.
 ///
@@ -23,10 +27,11 @@ typedef _Target = ({String id, TextRange? range, bool focus});
 /// starts anew at that cell, with the cells before it growing upwards, so
 /// none of those in between is built or measured.
 class NotebookCells extends StatefulWidget {
-  const NotebookCells({super.key, required this.controller, required this.find, required this.lineNumbers});
+  const NotebookCells({super.key, required this.controller, required this.find, required this.keys, required this.lineNumbers});
 
   final NotebookController controller;
   final NotebookFind find;
+  final NotebookKeys keys;
   final bool lineNumbers;
 
   @override
@@ -73,7 +78,7 @@ class _NotebookCellsState extends State<NotebookCells> {
     super.dispose();
   }
 
-  void _onMatch(FindMatch m) => _show((id: m.cell.id, range: m.range, focus: false));
+  void _onMatch(FindMatch m) => _show((id: m.cell.id, range: m.range, focus: _Give.nothing));
 
   void _show(_Target target) {
     _target = target;
@@ -179,6 +184,7 @@ class _NotebookCellsState extends State<NotebookCells> {
           list: this,
           controller: widget.controller,
           find: widget.find,
+          keys: widget.keys,
           lineNumbers: widget.lineNumbers,
           cell: cell,
           index: index,
@@ -196,9 +202,9 @@ class _NotebookCellsState extends State<NotebookCells> {
   @override
   Widget build(BuildContext context) {
     final ctl = widget.controller;
-    if (ctl.focusRequest case final String id) {
+    if (ctl.focusRequest case (:final String id, :final bool outside)) {
       ctl.focusDone();
-      _show((id: id, range: null, focus: true));
+      _show((id: id, range: null, focus: outside ? _Give.cell : _Give.editor));
     }
     final cells = ctl.cells;
     var start = _anchor == null ? 0 : cells.indexWhere((NbCell c) => c.id == _anchor);
@@ -239,6 +245,7 @@ class _CellView extends StatefulWidget {
     required this.list,
     required this.controller,
     required this.find,
+    required this.keys,
     required this.lineNumbers,
     required this.cell,
     required this.index,
@@ -247,6 +254,7 @@ class _CellView extends StatefulWidget {
   final _NotebookCellsState list;
   final NotebookController controller;
   final NotebookFind find;
+  final NotebookKeys keys;
   final bool lineNumbers;
   final NbCell cell;
   final int index;
@@ -262,6 +270,9 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
   /// Of what stands in place of the editor: the collapsed code, or the
   /// Markdown as it reads.
   final FocusNode _rest = FocusNode(debugLabel: 'cell-closed');
+
+  /// Around the editor or what stands in its place.
+  final FocusNode _around = FocusNode(debugLabel: 'cell-body', canRequestFocus: false, skipTraversal: true);
   late final TextEditingController _answer = TextEditingController(text: widget.cell.answer);
 
   /// What was built for the outputs, and said of them in one line. Both can
@@ -272,11 +283,11 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
   /// The last click on what stands in place of the editor.
   (Duration, Offset)? _click;
 
-  /// The editor that has the focus stays when it is scrolled away: what is
+  /// The cell that has the focus stays when it is scrolled away: what is
   /// typed goes there. So does the field that waits for input. All else is
   /// kept by the cell itself.
   @override
-  bool get wantKeepAlive => _focus.hasFocus || widget.controller.pendingInput?.cellId == widget.cell.id;
+  bool get wantKeepAlive => _around.hasFocus || widget.controller.pendingInput?.cellId == widget.cell.id;
 
   /// Whether this is one of the cells the list shows, not one kept aside.
   bool get inList {
@@ -292,6 +303,8 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
     super.initState();
     _attach();
     _focus.addListener(_onFocus);
+    _rest.addListener(_onRest);
+    _around.addListener(updateKeepAlive);
     _answer.addListener(() => widget.cell.answer = _answer.text);
   }
 
@@ -327,6 +340,16 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
     }
   }
 
+  /// Reached with Tab: keys are for this cell, so it is the selected one.
+  void _onRest() {
+    final ctl = widget.controller;
+    final cell = widget.cell;
+    if (_rest.hasPrimaryFocus && ctl.selectedId != cell.id && ctl.cell(cell.id) != null) {
+      cell.previewed = cell.type == 'markdown';
+      ctl.select(cell.id);
+    }
+  }
+
   void _onCell() {
     if (mounted) {
       setState(() {});
@@ -352,6 +375,7 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
     _detach(widget);
     _focus.dispose();
     _rest.dispose();
+    _around.dispose();
     _answer.dispose();
     super.dispose();
   }
@@ -375,13 +399,21 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
     if (closed ? _rest.context == null : editor == null) {
       return false;
     }
-    if (target.focus) {
-      (closed ? _rest : _focus).requestFocus();
-      if (closed) {
-        unawaited(Scrollable.ensureVisible(_rest.context!, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd));
-        unawaited(Scrollable.ensureVisible(_rest.context!, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart));
-        return true;
-      }
+    void reveal(BuildContext what) {
+      // Its start, when it is taller than the view.
+      unawaited(Scrollable.ensureVisible(what, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd));
+      unawaited(Scrollable.ensureVisible(what, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart));
+    }
+
+    if (target.focus != _Give.nothing && closed) {
+      _rest.requestFocus();
+      reveal(target.focus == _Give.cell ? context : _rest.context!);
+    } else if (target.focus == _Give.cell) {
+      editor!.leave();
+      reveal(context);
+      return true;
+    } else if (target.focus == _Give.editor) {
+      _focus.requestFocus();
     }
     if (closed) {
       return true;
@@ -410,38 +442,15 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
     }
   }
 
-  /// Shift+Enter runs and goes on, Ctrl+Enter runs and stays. While an input
-  /// method composes, the keys are its own.
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    final enter = event.logicalKey == LogicalKeyboardKey.enter || event.logicalKey == LogicalKeyboardKey.numpadEnter;
-    if (event is KeyUpEvent || !enter) {
-      return KeyEventResult.ignored;
+    final ran = widget.keys.run(widget.cell, event);
+    if (ran != KeyEventResult.ignored) {
+      return ran;
     }
-    final keys = HardwareKeyboard.instance;
-    final ctl = widget.controller;
-    final id = widget.cell.id;
-    final primary = keys.isControlPressed || (defaultTargetPlatform == TargetPlatform.macOS && keys.isMetaPressed);
-    final composing = widget.cell.code.value.composing;
-    if ((keys.isShiftPressed || primary) && composing.isValid && !composing.isCollapsed) {
-      return KeyEventResult.skipRemainingHandlers;
-    }
-    if (keys.isAltPressed) {
-      return KeyEventResult.ignored;
-    }
-    if (keys.isShiftPressed != primary && event is KeyRepeatEvent) {
-      // Held: it ran already, and is not a new line in the text either.
-      return KeyEventResult.handled;
-    }
-    if (keys.isShiftPressed && !primary) {
-      ctl.select(id);
-      unawaited(ctl.runSelectedAndAdvance());
-      return KeyEventResult.handled;
-    }
-    if (primary && !keys.isShiftPressed) {
-      unawaited(ctl.runCell(id));
-      return KeyEventResult.handled;
-    }
-    return KeyEventResult.ignored;
+    // On what stands in place of the editor, or on the editor after Escape
+    // left it; not in the text, nor in a menu.
+    final on = FocusManager.instance.primaryFocus;
+    return _rest.hasPrimaryFocus || (on != null && identical(on.parent, _around)) ? widget.keys.command(event) : ran;
   }
 
   @override
@@ -479,13 +488,7 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
                 builder: (BuildContext context, BoxConstraints box) =>
                     _header(context, edited, narrow: box.maxWidth < MediaQuery.textScalerOf(context).scale(360)),
               ),
-              Focus(
-                canRequestFocus: false,
-                skipTraversal: true,
-                includeSemantics: false,
-                onKeyEvent: _onKey,
-                child: _body(context, numbers),
-              ),
+              Focus(focusNode: _around, includeSemantics: false, onKeyEvent: _onKey, child: _body(context, numbers)),
               if (cell.outputs.isNotEmpty)
                 Padding(
                   key: ValueKey<String>('nb-output-$id'),
@@ -528,7 +531,7 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
     return <(String, IconData, String, VoidCallback?)>[
       ('nb-up', Icons.arrow_upward, 'Move up', widget.index > 0 ? () => _move(-1) : null),
       ('nb-down', Icons.arrow_downward, 'Move down', widget.index < widget.controller.cells.length - 1 ? () => _move(1) : null),
-      ('nb-delete-cell', Icons.delete_outline, 'Delete cell', cell.running ? null : () => widget.controller.deleteCell(cell.id)),
+      ('nb-delete-cell', Icons.delete_outline, 'Delete cell', cell.running ? null : () => widget.keys.onDelete(cell.id)),
     ];
   }
 
@@ -599,7 +602,7 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
                 ),
                 ConstrainedBox(
                   constraints: BoxConstraints(maxWidth: box.maxWidth / 2),
-                  child: _RunFacts(cell: cell),
+                  child: _RunFacts(cell: cell, clock: ctl.clock),
                 ),
               ],
             ),
@@ -631,6 +634,8 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
           cell.source.isEmpty && !cell.codeHidden ? null : () => ctl.hide(id, code: !cell.codeHidden),
         ),
         if (cell.runs) ...<Widget>[
+          item('run-above', 'Run the cells above', ctl.trusted && ctl.runsAbove(id) ? () => unawaited(ctl.runAbove(id)) : null),
+          item('run-below', 'Run this cell and those below', ctl.trusted ? () => unawaited(ctl.runBelow(id)) : null),
           item(
             'hide-output',
             cell.outputsHidden ? 'Show the output' : 'Collapse the output',
@@ -825,9 +830,10 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
 
 /// How the last run went: that it was stopped, and how long it took.
 class _RunFacts extends StatelessWidget {
-  const _RunFacts({required this.cell});
+  const _RunFacts({required this.cell, required this.clock});
 
   final NbCell cell;
+  final Duration Function() clock;
 
   @override
   Widget build(BuildContext context) {
@@ -847,12 +853,80 @@ class _RunFacts extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
+        if (cell.runningSince case final Duration since)
+          Flexible(
+            child: Padding(
+              padding: const EdgeInsets.only(left: HdsSpace.sm, right: HdsSpace.xxs),
+              child: _RunTimer(key: ValueKey<String>('nb-running-${cell.id}'), since: since, clock: clock),
+            ),
+          ),
         if (cell.status == 'aborted') fact('nb-aborted', 'Stopped', c.warning),
         if (cell.elapsedMs != null && !cell.running) fact('nb-elapsed', '${cell.elapsedMs} ms', c.textMuted),
       ],
     );
   }
 }
+
+/// How long a cell has been running. It counts by itself, so nothing else is
+/// built each second.
+class _RunTimer extends StatefulWidget {
+  const _RunTimer({super.key, required this.since, required this.clock});
+
+  final Duration since;
+  final Duration Function() clock;
+
+  @override
+  State<_RunTimer> createState() => _RunTimerState();
+}
+
+class _RunTimerState extends State<_RunTimer> {
+  Timer? _next;
+
+  @override
+  void initState() {
+    super.initState();
+    _wait();
+  }
+
+  /// Until the next full second of the run.
+  void _wait() {
+    final ran = widget.clock() - widget.since;
+    _next = Timer(Duration(milliseconds: 1000 - ran.inMilliseconds % 1000), () {
+      setState(() {});
+      _wait();
+    });
+  }
+
+  @override
+  void didUpdateWidget(_RunTimer old) {
+    super.didUpdateWidget(old);
+    if (old.since != widget.since) {
+      _next?.cancel();
+      _wait();
+    }
+  }
+
+  @override
+  void dispose() {
+    _next?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Text(
+    'Running ${runTime(widget.clock() - widget.since)}',
+    maxLines: 1,
+    overflow: TextOverflow.ellipsis,
+    style: context.text.bodySmall?.copyWith(color: context.hds.textMuted),
+  );
+}
+
+/// "12 s", "2 min 5 s" or "1 h 2 min".
+String runTime(Duration d) => d.inMinutes < 1
+    ? '${d.inSeconds} s'
+    : d.inHours < 1
+    ? '${d.inMinutes} min ${d.inSeconds % 60} s'
+    : '${d.inHours} h ${d.inMinutes % 60} min';
 
 /// Says that a cell is not what ran last.
 class _EditedMarker extends StatelessWidget {
