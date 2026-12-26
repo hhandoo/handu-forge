@@ -2712,6 +2712,33 @@ void main() {
     expect(ran(engine), hasLength(1));
   });
 
+  testWidgets('a cell that is deleted, or made a note, while the notebook is saved for it does not run', (WidgetTester tester) async {
+    final engine = SaveEngine()..addNotebook('analysis', <NotebookCellDto>[code('a', '1'), code('b', '2'), code('c', '3')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final nb = scope.notebooks..setSource('a', '10');
+    final gate = engine.saveGate = Completer<void>();
+    unawaited(nb.runAll());
+    await tester.pump();
+    nb.deleteCell('a');
+    engine.saveGate = null;
+    gate.complete();
+    await settle(tester);
+    expect(ids(scope), <String>['b', 'c']);
+    expect(ran(engine), hasLength(2), reason: 'the others run');
+    expect((countOf(tester, 'b'), countOf(tester, 'c')), ('[1]', '[2]'));
+
+    nb.setSource('b', '20');
+    final second = engine.saveGate = Completer<void>();
+    unawaited(nb.runCell('b'));
+    await tester.pump();
+    nb.setCellType('b', 'markdown');
+    engine.saveGate = null;
+    second.complete();
+    await settle(tester);
+    expect(ran(engine), hasLength(2));
+  });
+
   testWidgets('trusting a notebook gives up cells that were deleted unread', (WidgetTester tester) async {
     final engine = withNotebook(<NotebookCellDto>[code('a', '1'), code('bad', 'steal()')], trusted: false);
     final scope = await pumpNotebooks(tester, engine);

@@ -1109,7 +1109,14 @@ class NotebookController extends ChangeNotifier {
         notebooks = <NotebookSummaryDto>[
           for (final n in notebooks)
             n.path == doc.path
-                ? NotebookSummaryDto(path: n.path, name: n.name, cells: doc.cells.length, modified: n.modified, error: n.error)
+                ? NotebookSummaryDto(
+                    path: n.path,
+                    name: n.name,
+                    cells: doc.cells.length,
+                    modified: n.modified,
+                    environment: doc.environment,
+                    error: n.error,
+                  )
                 : n,
         ];
       }
