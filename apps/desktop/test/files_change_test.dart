@@ -181,6 +181,39 @@ void main() {
     expect(scope.prep.recipe?.name, 'Pulled');
   });
 
+  testWidgets('the Python page waits for Git and then reads the project again', (WidgetTester tester) async {
+    final engine = _GitEngine()..addPythonEnv('etl');
+    final (scope, _) = await _withRecipe(tester, engine);
+    final python = scope.python;
+    await python.refresh();
+    expect(python.projectNames.map((p) => p.name), isNot(contains('reports')));
+    engine
+      ..gate = Completer<void>()
+      ..onFiles = () => engine.projectEnvs = const <PythonProjectEnvDto>[
+        PythonProjectEnvDto(
+          name: 'reports',
+          local: 'reports',
+          exists: false,
+          described: true,
+          python: '',
+          inherit: true,
+          requirements: <String>[],
+          locked: false,
+        ),
+      ];
+    final op = scope.sourceControl.pull('origin');
+    await tester.pump();
+    expect(await python.bind('reports', 'etl', project: scope.app.project!.path), isFalse);
+    expect(engine.calls.where((String c) => c.startsWith('pythonEnvBind')), isEmpty);
+    final said = scope.app.notifications.records.map((n) => n.notice.message).toList();
+    expect(said, contains(contains('files of the project are being changed')));
+    expect(said, isNot(contains(contains('another project'))));
+    engine.gate!.complete();
+    await op;
+    await settle(tester);
+    expect(python.projectNames.map((p) => p.name), contains('reports'));
+  });
+
   testWidgets('a backup holds the latest edits, or names what it lacks', (WidgetTester tester) async {
     final engine = _GitEngine();
     final (scope, id) = await _withRecipe(tester, engine);

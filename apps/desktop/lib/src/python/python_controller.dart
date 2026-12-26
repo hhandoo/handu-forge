@@ -419,12 +419,23 @@ class PythonController extends ChangeNotifier {
   Map<String, List<String>> uses = <String, List<String>>{};
   int _scans = 0;
 
+  /// The [AppController.filesVersion] the project was read at.
+  int _files = 0;
+
   void _onApp() {
     final now = app.project?.path;
     if (now == _project) {
+      if (_files != app.filesVersion && !app.changingProject) {
+        // Git may have brought other environments, notebooks and pipelines.
+        _files = app.filesVersion;
+        if (loaded) {
+          unawaited(refreshProject());
+        }
+      }
       return;
     }
     _project = now;
+    _files = app.filesVersion;
     _scans++;
     _described = <PythonProjectEnvDto>[];
     uses = <String, List<String>>{};
@@ -548,13 +559,18 @@ class PythonController extends ChangeNotifier {
   }
 
   /// Whether [project], which the person was asked about, is no longer the
-  /// open one. Says so: an answer never goes to another project.
+  /// open one, or is being changed. Says so: an answer never goes to another
+  /// project.
   bool _left(String? project) {
-    if (project == app.project?.path && !app.changingProject) {
-      return false;
+    if (project != app.project?.path) {
+      app.notify('Nothing was done: another project was opened meanwhile.', isError: true);
+      return true;
     }
-    app.notify('Nothing was done: another project was opened meanwhile.', isError: true);
-    return true;
+    if (app.changingProject) {
+      app.notify('Nothing was done: the files of the project are being changed. Try again in a moment.', isError: true);
+      return true;
+    }
+    return false;
   }
 
   /// Uses the environment [local] where the open [project] says [declared];
