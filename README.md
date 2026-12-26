@@ -45,9 +45,10 @@ Working with data often means a database client, a notebook server, a modelling 
 | **Data Explorer** | Open CSV, Parquet, JSON, Excel, ODS, SQLite and DuckDB files. Sort, filter, search, profile and export them. |
 | **Connections** | Browse PostgreSQL, MySQL, MariaDB, SQLite and DuckDB. Passwords go to the system vault or an encrypted file. |
 | **SQL Studio** | Query local files or a connection in tabs, with completion, formatting, query plans, history and saved queries. |
-| **Notebooks** | Run Python and SQL cells in standard `.ipynb` files. A notebook from someone else runs nothing until you trust it. |
+| **Notebooks** | Write and run Python and SQL cells in standard `.ipynb` files, with a code editor and find and replace. A notebook from someone else runs nothing until you trust it. |
+| **Python** | Make and repair environments offline, from wheel files. Every change is shown before it is made. |
 | **Data Preparation** | Clean, reshape and join data with 21 kinds of step, and preview the result of each one. |
-| **Data Modeler** | Draw ER models, import them from a database, generate DDL for four databases, and compare a model with a live schema. |
+| **Data Modeler** | Draw ER models, import them from a database, refresh them, generate DDL for four databases, and compare a model with a live schema. |
 | **Pipelines** | Connect SQL, copy, recipe, notebook, Python and quality activities in a graph, with branches, loops and resume. |
 | **Schedules** | Start pipelines by time, cron, file arrival, another pipeline or a SQL condition, with a history that explains every run. |
 | **Source Control** | Use Git with a notebook-aware diff and a secret scanner. Push and pull happen only when you click them. |

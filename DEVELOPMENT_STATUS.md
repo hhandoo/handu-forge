@@ -1,6 +1,6 @@
 # Development status
 
-_Last updated: 2026-12-26 · version 0.2.1 (released), round A of the next version on `dev`_
+_Last updated: 2026-12-26 · version 0.2.1 (released), rounds A and B of the next version on `dev`_
 
 Legend: ✅ built and tested · 🟡 partial · ⏳ planned · ❌ not started
 
@@ -11,8 +11,24 @@ A new Claude session knows only what is in this repository. MASTER_PROMPT.md is 
 Where things stand (2026-12-26):
 - 0.2.0, the first stable release (Linux only), was published on 2026-12-24 from pull request #25; the published files were checked (TEST_REPORT.md, "Release 0.2.0").
 - 0.2.1 (Linux, Windows x64 and macOS Apple Silicon, ADR-0060) was published on 2026-12-25 from pull request #26, after its third CI run passed all four jobs; the published files were checked (TEST_REPORT.md, "Release 0.2.1"). Nobody has yet used the Windows or macOS app by hand.
-- After 0.2.1, `dev` holds round A (next section): one title bar, the new design, and edits that are kept. It is not pushed or released.
+- After 0.2.1, `dev` holds round A (one title bar, the new design, edits that are kept) and round B (own folders and the move of old data, the Python page, the code editor, the Data Modeler rework). Neither is pushed or released.
 - WSL builds the Linux version. `scripts/dev/windows-tests.sh` also runs the Rust tests on the PC's Windows. A Windows build needs native Windows, and a macOS build needs a Mac or GitHub's macOS runners.
+
+## Unreleased: round B (2026-12-26, ADR-0062, 0067, 0070, 0072)
+
+Built and tested on Linux; compiled, but not run, for Windows and macOS. The runs are in TEST_REPORT.md, "Round B". Nothing is pushed.
+
+| Item | Status |
+| --- | --- |
+| Own folders for settings, data, state, logs, cache and projects; folder for new projects can be chosen (`hds_core::AppPaths`) | ✅ ; Windows and macOS places as unit tests on Linux only |
+| Move of an earlier install's data (`hds-relocate`), offered at the start, with Settings > Storage | ✅ on made-up data, on a folder of the released 0.2.1 app, and on a private copy of real data; 0.2.1 opens the moved data. ❌ no move across two disks, none on Windows or macOS |
+| Python page: find, environments, package changes with review, repair, restore, environments of a project | ✅ with a real Python, through the page too; ❌ private copy in a real AppImage; ⏳ package index |
+| Code editor in notebooks and SQL Studio, find and replace, collapsing, command keys, undo of a deleted cell (`packages/code_editor`) | ✅ widget tests; ❌ real input methods and screen readers; ⏳ completion, signature help, hover |
+| Data Modeler: format 2, native types, import by schema, refresh, conversion, text export, data check, large models | ✅ on SQLite and DuckDB, PostgreSQL 16, MySQL 8.4 and MariaDB 11.4 in the engine; through the app on SQLite |
+| Data Preparation: exact decimals, no value changed without a word | ✅ |
+| Connection files of format 3 are written only for connections that format 2 cannot describe | ✅ |
+
+Next (round C): more databases, code help and icons.
 
 ## Unreleased: round A (2026-12-25 and 26, ADR-0061, 0063 to 0065)
 
@@ -24,12 +40,10 @@ Built and tested on Linux; not run on Windows or macOS. The runs are in TEST_REP
 | Splash drawn by the runner, failure screen, exit that saves before and after the schedules stop | ✅ widget tests and harness |
 | Design language v3 with handuLINK: tokens, widgets, `docs/DESIGN.md`, every workspace restyled, design guard test, new goldens | ✅ |
 | Edits are kept: notebooks, recipes, pipelines, data models and open tabs share one rule for saves that overlap or fail, for a project change and for exit (HDS-150 to 153, 169 to 173, 188, 200 to 202) | ✅ widget tests with the fake engine; the notebook conflict also with the real engine. A failed save was not tried with the real engine |
-| Notebooks: conflict choices, "Edited since last run", Stop for SQL cells, the engine's reason for a refused cell | ✅ ; ⏳ Alt+Enter, cell shortcuts outside an editor, undo for deleted cells, run above and below, live run timer |
+| Notebooks: conflict choices, "Edited since last run", Stop for SQL cells, the engine's reason for a refused cell | ✅ ; the rest came with round B |
 | Driver registry: PostgreSQL, MySQL, MariaDB, SQLite and DuckDB as descriptors; list of types and form drawn from them (ADR-0064) | ✅ ; ❌ MySQL and MariaDB over TLS, PostgreSQL client certificates; ⏳ further databases |
 | Bundled Python sealed and checked, kernels ignore the user's packages (ADR-0065) | ✅ on a sealed copy of the 0.2.1 runtime; ❌ `bundle_python.sh` was not run from start to end |
-| Data Modeler: import works, no `MODIFY COLUMN` on MySQL and MariaDB, no create or drop for tables not read (HDS-155 to 157) | ✅ ; ⏳ native types, generated and identity columns, foreign keys (HDS-158 to 161) |
-
-Next (round B): move the data folder, the environment manager, the code editor and the modeler rework. Round C: more databases, code help and icons.
+| Data Modeler: import works, no `MODIFY COLUMN` on MySQL and MariaDB, no create or drop for tables not read (HDS-155 to 157) | ✅ ; the rest came with round B |
 
 ## Next steps (handoff, 2026-12-24)
 
