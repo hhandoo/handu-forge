@@ -161,21 +161,24 @@ class PipelinesController extends ChangeNotifier {
     }
   }
 
-  late final OpenDocument _document = OpenDocument(save: _saveForCopy, reload: _reload);
+  late final OpenDocument _document = OpenDocument(save: _saveForCopy, read: _read, reload: _reload);
 
   Future<String?> _saveForCopy() async {
     endMove();
     return await flush() ? null : 'the pipeline "${pipeline?.name}"';
   }
 
+  Future<String?> _read() async => pipeline == null ? null : await engine.loadPipeline(pipeline!.id);
+
   /// Something else, such as a pull, changed the project's files. The page
   /// shows what the file holds now, and closes the pipeline if it is gone. When
   /// the file is the same, the steps for undo stay.
-  Future<void> _reload() async {
+  Future<void> _reload(String? before) async {
     if (pipeline case final open?) {
       try {
-        final doc = PipelineDoc.fromJson(await engine.loadPipeline(open.id));
-        if (doc.toJson() != _saver.saved) {
+        final text = await engine.loadPipeline(open.id);
+        final doc = PipelineDoc.fromJson(text);
+        if (text != before && doc.toJson() != _saver.saved) {
           _open(doc);
           app.notify('The pipeline "${doc.name}" was changed on disk and is shown as it is there now.');
         }

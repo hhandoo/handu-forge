@@ -1027,6 +1027,41 @@ void main() {
     await settle();
     expect(scm.log.map((GitCommitDto c) => c.summary), <String>['Add the report', 'Start the project']);
 
+    // Open documents follow what Git does to their files (HDS-245).
+    final csv = File('${tmp.path}/git-orders.csv')..writeAsStringSync('id,amount\n1,10\n1,10\n');
+    await scope.prep.create('Orders', await scope.engine.newRecipeSource(csv.path));
+    await scope.pipelines.create('Nightly');
+    await scope.modeler.create('Sales', 'sqlite');
+    await settle();
+    scope.pipelines
+      ..addActivity('wait')
+      ..addActivity('sql'); // The engine sorts what the app keeps in this order.
+    scope.modeler.edit((ModelDoc m) => m.name = 'Sales 2');
+    scope.prep.edit((r) => r.description = 'First');
+    expect(await scope.prep.flush() && await scope.pipelines.flush() && await scope.modeler.flush(), isTrue);
+    await scope.engine.gitStageAll();
+    await scope.engine.gitCommit('Add documents', acceptWarnings: true);
+    scope.prep.addStep('distinct');
+    await scm.stashSave('a step');
+    await settle();
+    Iterable<String> changed() =>
+        scope.app.notifications.records.map((r) => r.notice.message).where((String m) => m.contains('changed on disk'));
+    expect(scope.prep.recipe!.steps, isEmpty);
+    expect(scope.prep.recipe!.description, 'First');
+    expect(changed().single, contains('"Orders"'));
+    // Git left these two alone, so their steps for undo stay.
+    expect(scope.pipelines.canUndo, isTrue);
+    expect(scope.modeler.canUndo, isTrue);
+    await scm.stashApply(0, pop: true);
+    await settle();
+    expect(scope.prep.recipe!.steps, hasLength(1));
+    scope.prep.edit((r) => r.description = 'Second');
+    expect(await scope.prep.flush(), isTrue);
+    final kept = jsonDecode(await scope.engine.loadRecipe(scope.prep.recipe!.id)) as Map<String, Object?>;
+    expect(kept['steps'], hasLength(1));
+    expect(kept['description'], 'Second');
+    expect(changed(), hasLength(2));
+
     // Offline: an https remote is refused before any connection.
     expect(await scm.addRemote('hub', 'https://git.invalid/team/versioned.git'), isTrue);
     final net = await scope.engine.networkSettings();

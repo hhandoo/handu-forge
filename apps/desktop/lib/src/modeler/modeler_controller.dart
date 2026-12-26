@@ -176,21 +176,24 @@ class ModelerController extends ChangeNotifier {
     }
   }
 
-  late final OpenDocument _document = OpenDocument(save: _saveForCopy, reload: _reload);
+  late final OpenDocument _document = OpenDocument(save: _saveForCopy, read: _read, reload: _reload);
 
   Future<String?> _saveForCopy() async {
     endDrag();
     return await flush() ? null : 'the data model "${model?.name}"';
   }
 
+  Future<String?> _read() async => model == null ? null : await engine.loadModel(model!.id);
+
   /// Something else, such as a pull, changed the project's files. The page
   /// shows what the file holds now, and closes the data model if it is gone. When
   /// the file is the same, the steps for undo stay.
-  Future<void> _reload() async {
+  Future<void> _reload(String? before) async {
     if (model case final open?) {
       try {
-        final doc = ModelDoc.fromJson(await engine.loadModel(open.id));
-        if (ModelHistory(doc).json != _saver.saved) {
+        final text = await engine.loadModel(open.id);
+        final doc = ModelDoc.fromJson(text);
+        if (text != before && ModelHistory(doc).json != _saver.saved) {
           _open(doc);
           app.notify('The data model "${doc.name}" was changed on disk and is shown as it is there now.');
         }

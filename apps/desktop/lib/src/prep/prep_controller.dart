@@ -201,20 +201,23 @@ class PrepController extends ChangeNotifier {
     }
   }
 
-  late final OpenDocument _document = OpenDocument(save: _saveForCopy, reload: _reload);
+  late final OpenDocument _document = OpenDocument(save: _saveForCopy, read: _read, reload: _reload);
 
   Future<String?> _saveForCopy() async {
     return await flush() ? null : 'the recipe "${recipe?.name}"';
   }
 
+  Future<String?> _read() async => recipe == null ? null : await engine.loadRecipe(recipe!.id);
+
   /// Something else, such as a pull, changed the project's files. The page
   /// shows what the file holds now, and closes the recipe if it is gone. When
   /// the file is the same, the steps for undo stay.
-  Future<void> _reload() async {
+  Future<void> _reload(String? before) async {
     if (recipe case final open?) {
       try {
-        final doc = RecipeDoc.fromJson(await engine.loadRecipe(open.id));
-        if (doc.toJson() != _saver.saved) {
+        final text = await engine.loadRecipe(open.id);
+        final doc = RecipeDoc.fromJson(text);
+        if (text != before && doc.toJson() != _saver.saved) {
           _open(doc);
           app.notify('The recipe "${doc.name}" was changed on disk and is shown as it is there now.');
         }

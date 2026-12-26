@@ -54,16 +54,22 @@ class ProjectChangeCancelled implements Exception {
 
 /// A file of the project that may be open and edited in a page.
 class OpenDocument {
-  const OpenDocument({required this.save, this.reload});
+  const OpenDocument({required this.save, this.read, this.reload});
 
   /// Saves what is unsaved. Returns how the document is called, such as
   /// `the recipe "Orders"`, when that failed; null when nothing is unsaved.
   final Future<String?> Function() save;
 
+  /// What the engine reads from the file of the open document; null when none
+  /// is open. It is not the text of the page: the engine may order fields and
+  /// spell numbers and defaults in another way.
+  final Future<String?> Function()? read;
+
   /// Reads the document again after something else changed the project's
-  /// files, and closes it when that is not possible. Null for a document
-  /// that notices by itself that its file was changed.
-  final Future<void> Function()? reload;
+  /// files, and closes it when that is not possible. It stays as it is when
+  /// [read] still gives what it gave before. Null for a document that notices
+  /// by itself that its file was changed.
+  final Future<void> Function(String? before)? reload;
 }
 
 /// Application-wide state: engine status, theme, workspace, project.
@@ -529,6 +535,14 @@ class AppController extends ChangeNotifier {
       change.hold();
       _changing = true;
       notifyListeners();
+      final before = <OpenDocument, String?>{};
+      for (final d in documents) {
+        try {
+          before[d] = await d.read?.call();
+        } catch (_) {
+          // It cannot be read, so it counts as changed.
+        }
+      }
       try {
         return await op();
       } finally {
@@ -536,7 +550,7 @@ class AppController extends ChangeNotifier {
         _filesVersion++;
         for (final d in documents) {
           try {
-            await d.reload!();
+            await d.reload!(before[d]);
           } catch (e) {
             notify(describeError(e), isError: true);
           }

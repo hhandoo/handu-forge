@@ -49,7 +49,20 @@ class _GitEngine extends FakeEngine {
   Future<String> loadRecipe(String id) async {
     final text = await super.loadRecipe(id);
     await loadGate?.future;
-    return text;
+    return _spelled(text);
+  }
+
+  @override
+  Future<String> loadPipeline(String id) async => _spelled(await super.loadPipeline(id));
+
+  @override
+  Future<String> loadModel(String id) async => _spelled(await super.loadModel(id));
+
+  /// The real engine writes a document in its own way: another order of the
+  /// fields, and defaults that the app leaves out.
+  String _spelled(String json) {
+    final doc = jsonDecode(json) as Map<String, Object?>;
+    return jsonEncode(<String, Object?>{for (final k in doc.keys.toList().reversed) k: doc[k]});
   }
 
   @override
@@ -118,6 +131,23 @@ void main() {
     await settle(tester);
     expect(_name(engine.pipelineFiles[pipeline]), 'Pulled pipeline');
     expect(_name(engine.modelFiles[model]), 'Pulled model!');
+  });
+
+  testWidgets('what Git left alone stays as it is, without a word', (WidgetTester tester) async {
+    final engine = _GitEngine();
+    final (scope, _) = await _withRecipe(tester, engine);
+    await scope.pipelines.create('Nightly');
+    await scope.modeler.create('Sales', 'sqlite');
+    await settle(tester);
+    scope.prep.addStep('distinct');
+    scope.pipelines.addActivity('wait');
+    scope.modeler.edit((ModelDoc m) => m.name = 'Sales 2');
+    await scope.sourceControl.pull('origin');
+    await settle(tester);
+    expect(scope.app.notifications.records.map((n) => n.notice.message), isNot(contains(contains('changed on disk'))));
+    expect(scope.prep.canUndo, isTrue);
+    expect(scope.pipelines.canUndo, isTrue);
+    expect(scope.modeler.canUndo, isTrue);
   });
 
   testWidgets('nothing can be edited while Git works, also after a failure the file is read again', (WidgetTester tester) async {
