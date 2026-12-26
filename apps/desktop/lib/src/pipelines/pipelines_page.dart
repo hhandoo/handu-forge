@@ -1137,6 +1137,10 @@ class _ActivityInspectorState extends State<_ActivityInspector> {
   List<QualityRuleDto>? _rules;
   List<NotebookSummaryDto>? _notebooks;
   List<ScriptSummaryDto>? _scripts;
+
+  /// The environments a script can run in, by the name the project uses, and
+  /// the one of this computer that means; null when it is not there.
+  Map<String, String?>? _environments;
   List<String>? _warehouses;
   ScriptDocDto? _script;
   bool _trusting = false;
@@ -1158,6 +1162,7 @@ class _ActivityInspectorState extends State<_ActivityInspector> {
     }
     if (type == 'python' || type == 'spark') {
       unawaited(_loadScripts());
+      unawaited(_loadEnvironments());
     }
     if (type == 'warehouse_load') {
       unawaited(_loadWarehouses());
@@ -1193,6 +1198,24 @@ class _ActivityInspectorState extends State<_ActivityInspector> {
     final current = _ctl.pipeline?.activity(widget.id)?['script'] as String? ?? '';
     if (current.isNotEmpty) {
       await _openScript(current);
+    }
+  }
+
+  Future<void> _loadEnvironments() async {
+    try {
+      final local = await _ctl.engine.pythonEnvs();
+      final project = await _ctl.engine.pythonProjectEnvs();
+      final names = <String, String?>{for (final e in local) e.name: e.name, for (final p in project) p.name: p.exists ? p.local : null};
+      if (mounted) {
+        setState(() => _environments = <String, String?>{for (final n in names.keys.toList()..sort()) n: names[n]});
+      }
+    } catch (e) {
+      if (mounted) {
+        // Not known to be missing.
+        final current = _ctl.pipeline?.activity(widget.id)?['environment'];
+        setState(() => _environments = <String, String?>{if (current is String && current.isNotEmpty) current: current});
+      }
+      _ctl.app.notify('Could not list the Python environments: ${describeError(e)}', isError: true);
     }
   }
 
@@ -1783,13 +1806,7 @@ class _ActivityInspectorState extends State<_ActivityInspector> {
         onCommit: (String v) => _ctl.setField(id, 'warehouse', v.trim().isEmpty ? null : v.trim()),
       ),
       const SizedBox(height: HdsSpace.md),
-      CommitField(
-        key: k('environment'),
-        label: 'Python environment',
-        hint: 'Empty: the base Python',
-        value: a['environment'] as String? ?? '',
-        onCommit: (String v) => _ctl.setField(id, 'environment', v.trim().isEmpty ? null : v.trim()),
-      ),
+      _environment(a, k),
       const SizedBox(height: HdsSpace.md),
       _help(
         context,
@@ -1798,6 +1815,45 @@ class _ActivityInspectorState extends State<_ActivityInspector> {
         '${spark ? ' Spark starts first, in local mode on this computer only, and hds.spark() returns it. It needs a build that includes Spark, and does not run while Python is cut off from the network (offline mode).' : ''}',
       ),
     ];
+  }
+
+  /// The environments of this computer and those the project names. One that
+  /// is not here can stay: the pipeline may be meant for another computer.
+  Widget _environment(Map<String, Object?> a, Key Function(String) k) {
+    final names = _environments;
+    final current = a['environment'] as String? ?? '';
+    if (names == null) {
+      return const HdsActivityBar();
+    }
+    final missing = current.isNotEmpty && names[current] == null;
+    return HdsField(
+      key: ValueKey<Key>(k('environment')),
+      label: 'Python environment',
+      helper: names.isEmpty ? 'Environments are made on the Python page.' : null,
+      error: missing ? '"$current" is not on this computer. Make it on the Python page, or choose another.' : null,
+      child: DropdownButtonFormField<String>(
+        key: k('environment'),
+        initialValue: current,
+        isDense: true,
+        isExpanded: true,
+        items: <DropdownMenuItem<String>>[
+          const DropdownMenuItem<String>(value: '', child: Text('The Python for notebooks')),
+          for (final MapEntry<String, String?>(key: name, value: local) in <String, String?>{...names, if (missing) current: null}.entries)
+            DropdownMenuItem<String>(
+              value: name,
+              child: Text(
+                local == null
+                    ? '$name, not on this computer'
+                    : local == name
+                    ? name
+                    : '$name, uses $local',
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+        ],
+        onChanged: (String? v) => _ctl.setField(widget.id, 'environment', v == null || v.isEmpty ? null : v),
+      ),
+    );
   }
 
   Widget _help(BuildContext context, String text) => Text(text, style: context.text.bodySmall?.copyWith(color: context.hds.textMuted));

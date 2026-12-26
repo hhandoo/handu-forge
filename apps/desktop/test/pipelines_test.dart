@@ -362,6 +362,47 @@ void main() {
     expect(find.byKey(key('pipeline-issues')), findsNothing);
   });
 
+  testWidgets('a script runs in an environment chosen from a list, also one that is not here', (WidgetTester tester) async {
+    final engine = FakeEngine()
+      ..addPythonEnv('etl')
+      ..projectEnvs = const <PythonProjectEnvDto>[
+        PythonProjectEnvDto(
+          name: 'monthly',
+          local: 'etl',
+          exists: true,
+          described: false,
+          python: '',
+          inherit: true,
+          requirements: <String>[],
+          locked: false,
+        ),
+      ];
+    final scope = await pumpPipelines(tester, engine);
+    final id = await openPipeline(tester, scope, engine, <Map<String, Object?>>[
+      <String, Object?>{'id': 'p', 'name': 'Load', 'type': 'python', 'script': '', 'environment': 'elsewhere'},
+    ]);
+    scope.pipelines.select('p');
+    await settle(tester);
+    final field = find.byKey(key('field-p-environment'));
+    expect(find.textContaining('"elsewhere" is not on this computer'), findsOneWidget);
+    expect(activities(engine, id).single['environment'], 'elsewhere', reason: 'it is kept');
+
+    Future<void> choose(String label) async {
+      await tester.ensureVisible(field);
+      await tester.pumpAndSettle();
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label).last);
+      await settle(tester);
+    }
+
+    await choose('monthly, uses etl');
+    expect(activities(engine, id).single['environment'], 'monthly');
+    expect(find.textContaining('is not on this computer'), findsNothing);
+    await choose('The Python for notebooks');
+    expect(activities(engine, id).single.containsKey('environment'), isFalse);
+  });
+
   testWidgets('a Python script activity shows the script for review and trusts exactly what was shown', (WidgetTester tester) async {
     final engine = FakeEngine();
     final scope = await pumpPipelines(tester, engine);
