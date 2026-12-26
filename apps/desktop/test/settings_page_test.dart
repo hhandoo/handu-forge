@@ -78,14 +78,7 @@ void main() {
   testWidgets('a wide window shows the section index; choosing a section scrolls to it and marks it', (WidgetTester tester) async {
     await openSettings(tester, const Size(1440, 900));
     expect(find.byKey(key('settings-index')), findsOneWidget);
-    for (final label in <String>[
-      'Appearance',
-      'Privacy & network',
-      'Background runtime',
-      'Updates',
-      'Audit log',
-      'About & data locations',
-    ]) {
+    for (final label in <String>['Appearance', 'Privacy & network', 'Storage', 'Background runtime', 'Updates', 'Audit log', 'About']) {
       expect(find.descendant(of: find.byKey(key('settings-index')), matching: find.text(label)), findsOneWidget);
     }
     expect(selected(tester, 'appearance'), isTrue);
@@ -95,7 +88,7 @@ void main() {
     expect(selected(tester, 'about'), isTrue);
     expect(selected(tester, 'appearance'), isFalse);
     final list = tester.getRect(find.byKey(key('settings-sections')));
-    final about = tester.getRect(find.text('About & data locations').last);
+    final about = tester.getRect(find.text('About').last);
     expect(list.contains(about.center), isTrue, reason: 'the About section is scrolled into view');
 
     // Scrolling back to the top marks the first section again.
@@ -107,7 +100,7 @@ void main() {
   testWidgets('a chosen section stays marked although a tall window cannot scroll it to the top', (WidgetTester tester) async {
     for (final height in <double>[1300, 1600, 2000]) {
       await openSettings(tester, Size(1440, height));
-      for (final id in <String>['network', 'runtime', 'updates', 'audit', 'about']) {
+      for (final id in <String>['network', 'storage', 'runtime', 'updates', 'audit', 'about']) {
         await tester.tap(find.byKey(key('settings-index-$id')));
         await prep.settle(tester);
         expect(selected(tester, id), isTrue, reason: '$id at a height of $height');

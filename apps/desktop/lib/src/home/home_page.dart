@@ -10,6 +10,7 @@ import '../connections/connections_page.dart';
 import '../engine/engine.dart';
 import '../modeler/modeler_dialogs.dart';
 import '../prep/prep_page.dart';
+import '../settings/move_report.dart';
 import '../shell/actions.dart';
 
 /// Start page. Without a project: a welcome with the main actions and recent
@@ -64,6 +65,7 @@ class HomePage extends StatelessWidget {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: <Widget>[
+                            const _MovedCard(),
                             if (project != null) ...<Widget>[const _ProjectStats(), const SizedBox(height: HdsSpace.xxl)],
                             const _SectionTitle(title: 'Start', subtitle: 'Common tasks. Everything stays on this computer.'),
                             const SizedBox(height: HdsSpace.md),
@@ -103,6 +105,77 @@ class HomePage extends StatelessWidget {
       const _RecentProjects(),
     ],
   );
+}
+
+/// Says once where the data of an earlier version is now, until it is
+/// dismissed.
+class _MovedCard extends StatefulWidget {
+  const _MovedCard();
+
+  @override
+  State<_MovedCard> createState() => _MovedCardState();
+}
+
+class _MovedCardState extends State<_MovedCard> {
+  /// Being noted; the engine may first have to finish the move.
+  bool _dismissed = false;
+
+  Future<void> _dismiss(AppController app) async {
+    setState(() => _dismissed = true);
+    final ok = await app.acknowledgeRelocation();
+    if (!ok && mounted) {
+      setState(() => _dismissed = false);
+    }
+  }
+
+  // A const widget is not rebuilt with its parent, so it listens itself.
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context).app;
+    return ListenableBuilder(
+      listenable: app,
+      builder: (BuildContext context, _) {
+        final r = app.storage?.relocation;
+        if (r == null || r.seen || _dismissed) {
+          return const SizedBox.shrink();
+        }
+        return Padding(
+          key: const ValueKey<String>('home-moved'),
+          padding: const EdgeInsets.only(bottom: HdsSpace.xxl),
+          child: SectionCard(
+            framed: true,
+            title: 'Your data was moved',
+            icon: Icons.drive_file_move_outline,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                SelectableText('Your data is now in ${r.to}. The original is still in ${r.from}.'),
+                const SizedBox(height: HdsSpace.lg),
+                MoveReport(receipt: r, brief: true),
+                const SizedBox(height: HdsSpace.lg),
+                Wrap(
+                  spacing: HdsSpace.md,
+                  runSpacing: HdsSpace.md,
+                  children: <Widget>[
+                    OutlinedButton(
+                      key: const ValueKey<String>('home-moved-details'),
+                      onPressed: () => app.openSettings('storage'),
+                      child: const Text('Details'),
+                    ),
+                    OutlinedButton(
+                      key: const ValueKey<String>('home-moved-dismiss'),
+                      onPressed: () => unawaited(_dismiss(app)),
+                      child: const Text('Dismiss'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
 }
 
 class _SectionTitle extends StatelessWidget {

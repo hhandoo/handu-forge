@@ -13,6 +13,8 @@ import '../shell/window_frame.dart';
 import '../updates/update_dialog.dart';
 import 'audit_log.dart';
 import 'components.dart';
+import 'settings_card.dart';
+import 'storage_section.dart';
 
 /// One entry of the settings index (ADR-0058).
 class _SettingsSection {
@@ -27,10 +29,11 @@ class _SettingsSection {
 const List<_SettingsSection> _sections = <_SettingsSection>[
   _SettingsSection('appearance', 'Appearance', Icons.palette_outlined, _Appearance()),
   _SettingsSection('network', 'Privacy & network', Icons.shield_outlined, _Network()),
+  _SettingsSection('storage', 'Storage', Icons.folder_outlined, StorageSection()),
   _SettingsSection('runtime', 'Background runtime', Icons.dns_outlined, _BackgroundRuntime()),
   _SettingsSection('updates', 'Updates', Icons.system_update_alt, _Updates()),
   _SettingsSection('audit', 'Audit log', Icons.receipt_long_outlined, _AuditLogCard()),
-  _SettingsSection('about', 'About & data locations', Icons.info_outline, _About()),
+  _SettingsSection('about', 'About', Icons.info_outline, _About()),
 ];
 
 /// Settings: an index of sections at the left, as in desktop IDEs, and the
@@ -62,6 +65,20 @@ class _SettingsPageState extends State<SettingsPage> {
       ..removeListener(_track)
       ..dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final app = AppScope.of(context).app;
+    if (app.settingsSection case final String id when _keys.containsKey(id)) {
+      app.settingsSection = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          unawaited(_jump(id));
+        }
+      });
+    }
   }
 
   /// The section whose top is nearest above the top of the view is current.
@@ -119,7 +136,7 @@ class _SettingsPageState extends State<SettingsPage> {
           Expanded(
             child: LayoutBuilder(
               builder: (BuildContext context, BoxConstraints box) {
-                // Every section is built (there are six), so the index can
+                // Every section is built (there are few), so the index can
                 // jump to one that is not on screen yet.
                 final indexed = box.maxWidth >= 880;
                 final list = SingleChildScrollView(
@@ -218,42 +235,6 @@ class _SettingsIndex extends StatelessWidget {
   }
 }
 
-class _Card extends StatelessWidget {
-  const _Card({
-    required this.title,
-    this.titled = true,
-    required this.icon,
-    this.description,
-    this.trailing = const <Widget>[],
-    required this.children,
-  });
-
-  final String title;
-
-  /// False where the page already says [title].
-  final bool titled;
-  final IconData icon;
-  final String? description;
-  final List<Widget> trailing;
-  final List<Widget> children;
-
-  static const EdgeInsets _padding = EdgeInsets.symmetric(horizontal: HdsSpace.xl, vertical: HdsSpace.sm);
-
-  @override
-  Widget build(BuildContext context) {
-    final content = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children);
-    return Align(
-      alignment: Alignment.topLeft,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 900),
-        child: titled
-            ? SectionCard(title: title, icon: icon, description: description, trailing: trailing, padding: _padding, child: content)
-            : Padding(padding: _padding, child: content),
-      ),
-    );
-  }
-}
-
 /// A setting with a switch; the whole row toggles it.
 Widget _toggle(String title, String description, bool value, ValueChanged<bool>? onChanged, {bool divider = true}) => SettingRow(
   title: title,
@@ -278,7 +259,7 @@ class _Appearance extends StatelessWidget {
     final scope = AppScope.of(context);
     final app = scope.app;
     final frame = scope.window.canChooseFrame;
-    return _Card(
+    return SettingsCard(
       title: 'Appearance',
       titled: titled,
       icon: Icons.palette_outlined,
@@ -381,7 +362,7 @@ class _Network extends StatelessWidget {
       blockDatabaseConnections: blockDb ?? n.blockDatabaseConnections,
       updateChecksEnabled: updates ?? n.updateChecksEnabled,
     );
-    return _Card(
+    return SettingsCard(
       title: 'Privacy & network',
       icon: Icons.shield_outlined,
       description:
@@ -457,7 +438,7 @@ class _UpdatesState extends State<_Updates> {
     final p = u.preferences;
     final s = u.status;
     final offline = app.network.offlineMode;
-    return _Card(
+    return SettingsCard(
       title: 'Updates',
       icon: Icons.system_update_alt,
       description: 'Updates are never installed without your approval, and downloads are verified before they run.',
@@ -601,7 +582,7 @@ class _AuditLogCard extends StatelessWidget {
   const _AuditLogCard();
 
   @override
-  Widget build(BuildContext context) => _Card(
+  Widget build(BuildContext context) => SettingsCard(
     title: 'Audit log',
     icon: Icons.fact_check_outlined,
     description:
@@ -635,11 +616,9 @@ class _About extends StatelessWidget {
 
   Widget _build(BuildContext context) {
     final scope = AppScope.of(context);
-    final s = scope.app.status;
     final info = scope.engine.appInfo();
-    final c = context.hds;
-    return _Card(
-      title: 'About & data locations',
+    return SettingsCard(
+      title: 'About',
       icon: Icons.info_outline,
       children: <Widget>[
         const SizedBox(height: HdsSpace.sm),
@@ -649,16 +628,7 @@ class _About extends StatelessWidget {
             ('Product', info.name),
             ('Version', '${info.version} (${info.os}/${info.arch})'),
             ('Analytical engine', 'DuckDB ${info.duckdbVersion} (Parquet and JSON built in; no runtime extension downloads)'),
-            ('Application data', s?.dataDir ?? ''),
-            ('Logs (local only)', s?.logDir ?? ''),
-            ('Default projects folder', s?.defaultProjectsDir ?? ''),
           ],
-        ),
-        const SizedBox(height: HdsSpace.sm),
-        Text(
-          'Application data is stored outside the installation directory and is preserved across upgrades. '
-          'Database migrations take a backup first and never delete the original on failure.',
-          style: context.text.bodySmall?.copyWith(color: c.textMuted),
         ),
         const SizedBox(height: HdsSpace.md),
         const Divider(height: 1),
@@ -764,7 +734,7 @@ class _BackgroundRuntimeState extends State<_BackgroundRuntime> {
         s.binaryPath != null &&
         s.serviceManager != null &&
         (!s.serviceInstalled || (s.serviceOurs && s.startMode == 'manual'));
-    return _Card(
+    return SettingsCard(
       title: 'Background runtime',
       icon: Icons.dns_outlined,
       description:
