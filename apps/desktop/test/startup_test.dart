@@ -87,6 +87,15 @@ class ExitEngine extends SaveEngine {
 
   Completer<void>? stopGate;
 
+  /// Whether packages are being installed, which cannot be cancelled.
+  bool installing = false;
+
+  @override
+  Future<bool> pythonOpsStop(Duration timeout) async {
+    await super.pythonOpsStop(timeout);
+    return !installing;
+  }
+
   /// Each save of a recipe takes one of these and waits for it.
   final List<Completer<void>> recipeGates = <Completer<void>>[];
 
@@ -813,6 +822,59 @@ void main() {
       }
       expect(answer, AppExitResponse.exit);
       expect(engine.recipeFiles.values.single, contains('"Last"'));
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('stops package operations, and the kernel only when it is certain', (WidgetTester tester) async {
+      final engine = ExitEngine()..addNotebook('analysis', <NotebookCellDto>[code('a', 'saved')]);
+      final scope = await pumpNotebooks(tester, engine);
+      await openAnalysis(tester);
+      final kernel = scope.notebooks.kernel = await engine.kernelStart(scope.notebooks.path!);
+      final shut = 'kernelShutdown:${kernel.id}';
+      engine.installing = true;
+
+      AppExitResponse? answer;
+      Future<void> ask() async {
+        answer = null;
+        unawaited(tester.binding.handleRequestAppExit().then((AppExitResponse r) => answer = r));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+
+      await ask();
+      expect(engine.calls, contains('pythonOpsStop'));
+      expect(key('exit-installing'), findsOneWidget);
+      await tester.tap(key('exit-installing-stay'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(answer, AppExitResponse.cancel);
+      expect(engine.schedulerRunning, isTrue, reason: 'the app goes on, and so do its schedules');
+      expect(engine.calls, isNot(contains(shut)), reason: 'its variables are still wanted');
+
+      await ask();
+      await tester.tap(key('exit-installing-anyway'));
+      for (var i = 0; i < 20 && answer == null; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(answer, AppExitResponse.exit);
+      expect(engine.calls, contains(shut));
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('an installer waits until packages are installed, then ends the kernel', (WidgetTester tester) async {
+      final engine = ExitEngine()..addNotebook('analysis', <NotebookCellDto>[code('a', 'saved')]);
+      final scope = await pumpNotebooks(tester, engine);
+      await openAnalysis(tester);
+      final kernel = scope.notebooks.kernel = await engine.kernelStart(scope.notebooks.path!);
+      engine.installing = true;
+      expect(await prepareForExit(scope), isFalse);
+      await tester.pump();
+      expect(scope.app.project, isNotNull, reason: 'nothing was closed');
+      expect(scope.app.notifications.records.first.notice.message, contains('Packages of an environment are still being changed'));
+      expect(engine.schedulerRunning, isTrue);
+      engine.installing = false;
+      expect(await prepareForExit(scope), isTrue);
+      expect(engine.calls, contains('kernelShutdown:${kernel.id}'));
       await tester.pumpAndSettle();
     });
 

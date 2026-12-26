@@ -18,6 +18,7 @@ import '../pipelines/pipelines_controller.dart';
 import '../source_control/source_control_controller.dart';
 import '../prep/prep_controller.dart';
 import '../shell/brand.dart';
+import '../shell/relocation_panel.dart';
 import '../shell/shell.dart';
 import '../shell/splash.dart';
 import '../shell/window_frame.dart';
@@ -29,6 +30,7 @@ import '../warehouse/warehouse_controller.dart';
 import 'app_controller.dart';
 import 'document_saver.dart';
 import 'open_tabs.dart';
+import 'relocation_controller.dart';
 import 'scope.dart';
 import 'shutdown.dart';
 import 'startup_failure.dart';
@@ -209,7 +211,18 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
           }
       }
       stopped = _scheduler.stop();
+      final packages = stopPackageWork(widget.engine);
       await stopped.timeout(const Duration(seconds: 8), onTimeout: () {});
+      if (!await packages && !await _quitInstalling()) {
+        unawaited(stopped.then((_) => mounted ? _scheduler.start() : null));
+        return AppExitResponse.cancel;
+      }
+      if (!leaving && !_closing) {
+        await _freeze();
+      }
+    } else {
+      // A move of the data that is cut off would count as a failed one.
+      await _app.relocation.close().timeout(const Duration(seconds: 10), onTimeout: () {});
     }
     // The window's size, if it changed a moment ago.
     await _window.flush().timeout(const Duration(milliseconds: 250), onTimeout: () {});
@@ -226,6 +239,10 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
         case false:
           await _freeze();
       }
+    }
+    final context = _navigator.currentContext;
+    if (_app.ready && context != null && context.mounted) {
+      await endSessions(AppScope.of(context));
     }
     return AppExitResponse.exit;
   }
@@ -268,6 +285,45 @@ class _HanduForgeAppState extends State<HanduForgeApp> {
       context: context,
       barrierDismissible: false,
       builder: (BuildContext context) => _UnsavedDialog(unsaved: unsaved),
+    );
+    return quit ?? false;
+  }
+
+  /// Packages are still being installed, which cannot be cut short. True when
+  /// the person quits nevertheless.
+  Future<bool> _quitInstalling() async {
+    final context = _navigator.currentContext;
+    if (context == null || !context.mounted) {
+      return true;
+    }
+    if (_closing) {
+      setState(() => _closing = false);
+    }
+    final quit = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (BuildContext context) => HdsDialog(
+        key: const ValueKey<String>('exit-installing'),
+        title: 'Packages are still being changed',
+        width: HdsSize.dialogSm,
+        content: const Text(
+          'An environment is in the middle of a change that cannot be cancelled. If you quit now, the environment has to be '
+          'repaired in Python afterwards.',
+        ),
+        actions: <Widget>[
+          OutlinedButton(
+            key: const ValueKey<String>('exit-installing-anyway'),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Quit anyway'),
+          ),
+          FilledButton(
+            key: const ValueKey<String>('exit-installing-stay'),
+            autofocus: true,
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Keep open'),
+          ),
+        ],
+      ),
     );
     return quit ?? false;
   }
@@ -462,7 +518,17 @@ class _Splash extends StatelessWidget {
     body: Stack(
       fit: StackFit.expand,
       children: <Widget>[
-        SplashView(status: app.startupStatus, version: app.version),
+        ListenableBuilder(
+          listenable: app.relocation,
+          builder: (BuildContext context, _) => SplashView(
+            status: app.startupStatus,
+            version: app.version,
+            child: switch (app.relocation.step) {
+              RelocationStep.idle || RelocationStep.looking => null,
+              _ => RelocationPanel(controller: app.relocation),
+            },
+          ),
+        ),
         Positioned(
           top: 0,
           left: 0,

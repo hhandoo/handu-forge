@@ -115,7 +115,7 @@ class _SourceControlPageState extends State<SourceControlPage> {
 /// Clone a repository into a new folder and open it if it is a project.
 Future<void> cloneFlow(BuildContext context, SourceControlController ctl) async {
   final scope = AppScope.of(context);
-  final base = scope.app.status?.defaultProjectsDir ?? '';
+  final base = scope.app.projectsDir;
   final v = await askFields(
     context,
     title: 'Clone repository',

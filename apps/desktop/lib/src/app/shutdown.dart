@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../engine/engine.dart';
 import 'app_controller.dart';
 import 'document_saver.dart';
 import 'scope.dart';
@@ -48,15 +49,42 @@ Future<List<UnsavedWork>> saveOpenWork(AppScope scope, {Duration limit = const D
   ];
 }
 
+/// Stops the operations on Python environments. False when one is still at
+/// work after [limit]: packages that are being installed cannot be left half
+/// way, and an app that closes then leaves an environment to be repaired.
+Future<bool> stopPackageWork(Engine engine, {Duration limit = const Duration(seconds: 8)}) async {
+  try {
+    // The engine keeps to the limit itself; the rest is for the answer.
+    return await engine.pythonOpsStop(limit).timeout(limit + const Duration(seconds: 1), onTimeout: () => false);
+  } on Object {
+    return true; // It could not be asked, so it does no such work.
+  }
+}
+
+/// Ends the notebook's kernel, with its files, and what runs on a warehouse.
+/// For an app that closes for certain: their results are gone. Never throws.
+Future<void> endSessions(AppScope scope, {Duration limit = const Duration(seconds: 3)}) async {
+  final kernel = scope.notebooks.kernel;
+  final warehouse = scope.warehouse;
+  await Future.wait(
+    <Future<void>>[
+      if (scope.notebooks.runningSql) scope.notebooks.interrupt(),
+      if (kernel != null) scope.engine.kernelShutdown(kernel.id),
+      if (warehouse.sqlRunning || warehouse.busy != null) warehouse.cancel(),
+    ].map((Future<void> f) => f.catchError((Object _) {})),
+  ).timeout(limit, onTimeout: () => <void>[]);
+}
+
 /// Release native resources before the process exits (for example when an
 /// installer replaces the app): save what is open, stop running schedules
-/// (cancelling scheduled runs in progress), close the project, close Explorer
+/// (cancelling scheduled runs in progress) and operations on environments, close the project, close Explorer
 /// and SQL Studio tabs and their engine handles and disconnect database
 /// sessions. Failures are reported by the controllers and never block the
 /// exit; each step is bounded by [timeout].
 ///
-/// Only work that cannot be saved stops it: then nothing that holds edits is
+/// Work that cannot be saved stops it: then nothing that holds edits is
 /// closed, a notice says so and the answer is false. The app must not exit.
+/// Neither must it while packages are being installed.
 Future<bool> prepareForExit(AppScope scope, {Duration timeout = const Duration(seconds: 5)}) async {
   /// Whether all work is saved; else says what is not.
   Future<bool> saved() async {
@@ -77,6 +105,7 @@ Future<bool> prepareForExit(AppScope scope, {Duration timeout = const Duration(s
     return false;
   }
   final stopped = scope.scheduler.stop();
+  final packages = stopPackageWork(scope.engine, limit: timeout);
   var staying = false;
   bool stay() {
     staying = true;
@@ -85,6 +114,13 @@ Future<bool> prepareForExit(AppScope scope, {Duration timeout = const Duration(s
   }
 
   await stopped.timeout(timeout, onTimeout: () {});
+  if (!await packages) {
+    scope.app.notify(
+      'Packages of an environment are still being changed. The app stays open until that is done; then try again.',
+      isError: true,
+    );
+    return stay();
+  }
   // The window could still be used meanwhile.
   if (!await saved()) {
     return stay();
@@ -114,5 +150,9 @@ Future<bool> prepareForExit(AppScope scope, {Duration timeout = const Duration(s
   }
 
   await run().timeout(timeout, onTimeout: () {});
-  return await saved() || stay();
+  if (!await saved()) {
+    return stay();
+  }
+  await endSessions(scope);
+  return true;
 }

@@ -4,16 +4,16 @@ import 'dart:io';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../shell/brand.dart';
+import '../shell/folders.dart' as folders;
 import '../shell/window_frame.dart';
 import 'app_controller.dart';
 
 /// Shown instead of the workbench when the start failed: what went wrong,
 /// where the files are, and another try.
 class StartupFailure extends StatefulWidget {
-  const StartupFailure({super.key, required this.app, required this.window, this.onQuit, this.openFolder = _openFolder});
+  const StartupFailure({super.key, required this.app, required this.window, this.onQuit, this.openFolder = folders.openFolder});
 
   final AppController app;
   final WindowFrame window;
@@ -23,8 +23,6 @@ class StartupFailure extends StatefulWidget {
 
   /// Shows a folder in the desktop's file manager; false when it could not.
   final Future<bool> Function(String path) openFolder;
-
-  static Future<bool> _openFolder(String path) => launchUrl(Uri.directory(path));
 
   @override
   State<StartupFailure> createState() => _StartupFailureState();
@@ -79,12 +77,7 @@ class _StartupFailureState extends State<StartupFailure> {
   }
 
   Future<void> _openLogs() async {
-    var opened = false;
-    try {
-      opened = await widget.openFolder(widget.app.startupPaths!.logDir);
-    } on Object {
-      // Said below: no file manager answered.
-    }
+    final opened = await widget.openFolder(widget.app.startupPaths!.logDir);
     if (mounted) {
       setState(() => _note = opened ? '' : 'The folder could not be opened.');
     }

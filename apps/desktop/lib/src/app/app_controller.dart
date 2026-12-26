@@ -6,6 +6,7 @@ import '../engine/engine.dart';
 import 'document_saver.dart';
 import 'layout_prefs.dart';
 import 'notifications.dart';
+import 'relocation_controller.dart';
 import 'startup_trace.dart';
 
 enum Workspace {
@@ -85,6 +86,19 @@ class AppController extends ChangeNotifier {
   int _guarded = 0;
   LayoutPrefs layout = const LayoutPrefs();
 
+  /// The move of an earlier version's data, asked about before the engine
+  /// opens any.
+  late final RelocationController relocation = RelocationController(engine);
+
+  /// Where the data is; null when that could not be read.
+  StorageInfoDto? storage;
+
+  /// Where new projects go.
+  String get projectsDir => storage?.projectsDir ?? status?.defaultProjectsDir ?? '';
+
+  /// The section the Settings page opens at next.
+  String? settingsSection;
+
   Stream<Notice> get notices => _notices.stream;
   bool get ready => phase == StartPhase.ready;
 
@@ -100,6 +114,7 @@ class AppController extends ChangeNotifier {
   // ---- start-up --------------------------------------------------------
 
   static const String _startingText = 'Starting…';
+  static const String _lookingText = 'Looking for data of an earlier version…';
   static const Duration _progressInterval = Duration(milliseconds: 100);
   static const Duration _longStart = Duration(seconds: 10);
 
@@ -147,12 +162,24 @@ class AppController extends ChangeNotifier {
       trace?.mark('library_loaded');
       version = engine.appInfo().version;
       phase = StartPhase.starting;
-      _progress = Timer.periodic(_progressInterval, (_) => _readProgress());
       notifyListeners();
       dataDir = await _dataDir();
       if (_disposed) {
         return;
       }
+      if (dataDir == null) {
+        // A folder given from outside has nothing to move, and the engine
+        // does not know yet that it was given.
+        startupStatus = _lookingText;
+        if (!await relocation.beforeOpening() || _disposed) {
+          return;
+        }
+        startupStatus = _startingText;
+        if (relocation.plan != null) {
+          trace?.mark('move_answered');
+        }
+      }
+      _progress = Timer.periodic(_progressInterval, (_) => _readProgress());
       final started = await engine.init(dataDirOverride: dataDir);
       if (_disposed) {
         return;
@@ -168,6 +195,7 @@ class AppController extends ChangeNotifier {
       if (started.migrationSummary.isNotEmpty) {
         notify('${started.migrationSummary}. A backup was kept at ${started.migrationBackup ?? 'the backups folder'}.');
       }
+      _reportStorage();
     } on Object catch (e) {
       if (_disposed) {
         return;
@@ -194,6 +222,7 @@ class AppController extends ChangeNotifier {
     late NetworkSettingsDto net;
     late List<RecentProjectDto> recent;
     late LayoutPrefs prefs;
+    StorageInfoDto? folders;
     await Future.wait(<Future<void>>[
       () async {
         theme = await engine.themeMode();
@@ -207,12 +236,25 @@ class AppController extends ChangeNotifier {
       () async {
         prefs = await _loadLayout();
       }(),
+      () async {
+        folders = await _findStorage();
+      }(),
     ]);
     themeMode = _parseTheme(theme);
     network = net;
     recentProjects = recent;
     layout = prefs;
+    storage = folders;
     workspace = prefs.workspace;
+  }
+
+  /// Only shown, so a start does not fail for it.
+  Future<StorageInfoDto?> _findStorage() async {
+    try {
+      return await engine.storageInfo();
+    } on Object {
+      return null;
+    }
   }
 
   Future<StartupPathsDto?> _findPaths(String? dataDir) async {
@@ -311,6 +353,84 @@ class AppController extends ChangeNotifier {
       updateChecksEnabled: network.updateChecksEnabled,
     ),
   );
+
+  void openSettings(String section) {
+    settingsSection = section;
+    setWorkspace(Workspace.settings);
+  }
+
+  // ---- folders ---------------------------------------------------------
+
+  static const Duration _receiptInterval = Duration(seconds: 2);
+  static const int _receiptReads = 30;
+  Timer? _receipt;
+
+  /// What the start has to say about the folders.
+  void _reportStorage() {
+    final s = storage;
+    if (s == null) {
+      return;
+    }
+    if (relocation.moved && s.relocation != null) {
+      notify('Your data is now in ${s.relocation!.to}. The original is still in ${s.relocation!.from}.');
+    }
+    if (s.lastProblem != null && !s.usingOldFolder) {
+      notify(asSentence(s.lastProblem!), isError: true);
+    }
+    // The engine looks at moved environments beside the start.
+    var reads = 0;
+    bool unfinished() {
+      final r = storage?.relocation;
+      return r != null && !r.seen && (r.unit == 'pending' || r.environments.any((RelocationItemDto e) => e.state == 'unchecked'));
+    }
+
+    if (unfinished()) {
+      _receipt = Timer.periodic(_receiptInterval, (Timer t) async {
+        if (++reads >= _receiptReads) {
+          t.cancel();
+        }
+        await refreshStorage();
+        if (!unfinished()) {
+          t.cancel();
+        }
+      });
+    }
+  }
+
+  /// Reads the folders again; keeps what is known when that fails.
+  Future<void> refreshStorage() async {
+    final now = await _findStorage();
+    if (now != null && !_disposed) {
+      storage = now;
+      notifyListeners();
+    }
+  }
+
+  /// Chooses the folder for new projects; null goes back to the default one.
+  Future<bool> setProjectsDir(String? dir) => _guard(() async => storage = await engine.setProjectsDir(dir));
+
+  /// The person has read the notice about the move.
+  Future<bool> acknowledgeRelocation() => _guard(() async {
+    await engine.acknowledgeRelocation();
+    await refreshStorage();
+  });
+
+  /// Offers the move without a warning at the next start.
+  Future<bool> retryRelocationAtNextStart() => _guard(() async {
+    await engine.retryRelocationAtNextStart();
+    await refreshStorage();
+  });
+
+  /// Deletes the unfinished copy of an earlier attempt. Returns the copies of
+  /// projects that stay, or null when it failed.
+  Future<List<String>?> relocationStartOver() async {
+    List<String>? kept;
+    await _guard(() async {
+      kept = await engine.relocationStartOver();
+      await refreshStorage();
+    });
+    return kept;
+  }
 
   // ---- projects --------------------------------------------------------
 
@@ -487,6 +607,8 @@ class AppController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _progress?.cancel();
+    _receipt?.cancel();
+    relocation.dispose();
     _notices.close();
     notifications.dispose();
     super.dispose();

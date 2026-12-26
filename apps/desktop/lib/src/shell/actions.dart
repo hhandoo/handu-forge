@@ -10,6 +10,7 @@ import '../app/scope.dart';
 import '../platform/links.dart';
 import '../updates/update_dialog.dart';
 import 'about_dialog.dart';
+import 'folders.dart';
 
 bool get _isDesktop => Platform.isLinux || Platform.isWindows || Platform.isMacOS;
 
@@ -86,7 +87,7 @@ class AppActions {
     final app = _scope.app;
     final result = await showDialog<(String, String)>(
       context: context,
-      builder: (BuildContext ctx) => _NewProjectDialog(defaultDir: app.status?.defaultProjectsDir ?? ''),
+      builder: (BuildContext ctx) => _NewProjectDialog(defaultDir: app.projectsDir),
     );
     if (result != null) {
       await app.createProject(result.$1, result.$2);
@@ -213,7 +214,7 @@ class _NewProjectDialogState extends State<_NewProjectDialog> {
   }
 
   Future<void> _browse() async {
-    final d = await getDirectoryPath(initialDirectory: _dir.text);
+    final d = await getDirectoryPath(initialDirectory: await nearestFolder(_dir.text));
     if (d != null && mounted) {
       setState(() => _dir.text = d);
     }

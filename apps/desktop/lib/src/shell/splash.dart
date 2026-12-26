@@ -37,7 +37,6 @@ class SplashView extends StatelessWidget {
   static const HdsColors _colors = HdsColors.dark;
   static final ThemeData _theme = buildHdsTheme(Brightness.dark);
   static const double _nameSize = 22;
-  static const double _panelLogoSize = 120;
 
   /// Decodes the logo, so that it is in the first frame. Never throws, and
   /// gives up after 200 ms: a missing or slow logo must not hold the app up.
@@ -67,7 +66,7 @@ class SplashView extends StatelessWidget {
           color: _colors.splash,
           child: LayoutBuilder(
             builder: (BuildContext context, BoxConstraints box) =>
-                panel == null ? _centred(splashLogoSize(box.maxHeight)) : _withPanel(panel),
+                panel == null ? _centred(splashLogoSize(box.maxHeight)) : _withPanel(panel, box.maxHeight),
           ),
         ),
       ),
@@ -134,18 +133,20 @@ class SplashView extends StatelessWidget {
     ],
   );
 
-  Widget _withPanel(Widget panel) => Center(
+  /// The logo gives way to the panel in a small window.
+  Widget _withPanel(Widget panel, double height) => Center(
     child: SingleChildScrollView(
       primary: false,
-      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.xl, vertical: HdsSize.titleBarHeight),
+      padding: const EdgeInsets.fromLTRB(HdsSpace.xl, HdsSize.titleBarHeight, HdsSpace.xl, HdsSpace.xl),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          _logo(_panelLogoSize),
-          const SizedBox(height: HdsSpace.lg),
+          _logo((height * 0.115).clamp(56.0, 120.0)),
+          const SizedBox(height: HdsSpace.md),
           _name,
-          const SizedBox(height: HdsSpace.xxl),
-          panel,
+          const SizedBox(height: HdsSpace.xl),
+          // Text around it has the color of the app's own theme.
+          DefaultTextStyle.merge(style: _theme.textTheme.bodyMedium, child: panel),
           if (_versionLine case final Widget line) ...<Widget>[const SizedBox(height: HdsSpace.xl), line],
         ],
       ),
