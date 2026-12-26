@@ -7,10 +7,10 @@ import 'package:material_ui/material_ui.dart';
 import '../app/app_controller.dart';
 import '../app/relocation_controller.dart' show asSentence;
 import '../app/scope.dart';
-import '../connections/connection_dialogs.dart' show confirmAction;
 import '../engine/engine.dart';
 import '../explorer/workspace_parts.dart' show countLabel;
 import '../shell/folders.dart';
+import '../shell/relocation_panel.dart' show confirmStartOver;
 import '../updates/update_dialog.dart' show formatBytes;
 import 'move_report.dart';
 import 'settings_card.dart';
@@ -68,16 +68,7 @@ class _StorageSectionState extends State<StorageSection> {
   }
 
   Future<void> _startOver() async {
-    final ok = await confirmAction(
-      context,
-      title: 'Delete the unfinished copy?',
-      message:
-          'What earlier attempts copied is deleted, and the next one begins anew. The old folder and your projects in it are '
-          'not touched.',
-      confirm: 'Delete the copy',
-      destructive: true,
-    );
-    if (!ok || !mounted) {
+    if (!await confirmStartOver(context) || !mounted) {
       return;
     }
     final kept = await _app!.relocationStartOver();

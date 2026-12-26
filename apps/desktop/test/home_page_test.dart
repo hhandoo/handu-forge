@@ -142,6 +142,37 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final project in <bool>[false, true]) {
+    testWidgets('large text fits the smallest window${project ? ' with a project' : ''}, and everything can be reached', (
+      WidgetTester tester,
+    ) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final engine = _Engine()
+        ..recent = const <RecentProjectDto>[
+          RecentProjectDto(path: '/p/a/long/path/here', name: 'Here', lastOpenedAt: '2026-01-02T03:04:05Z', exists: true),
+        ];
+      final scope = await _open(tester, engine, size: const Size(800, 560));
+      if (project) {
+        await scope.app.createProject('/home/projects', 'Demo');
+        await tester.pumpAndSettle();
+      }
+      expect(tester.takeException(), isNull);
+      final scroll = find.descendant(of: find.byType(HomePage), matching: find.byType(Scrollable)).first;
+      for (final text in <String>[if (!project) 'New project', 'Open data file', 'New data model', 'Recent projects', 'Settings']) {
+        await tester.scrollUntilVisible(_home(find.text(text)).first, 100, scrollable: scroll);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: text);
+      }
+      // The description of an action is not cut off by its card.
+      await tester.scrollUntilVisible(_home(find.text('Open data file')), -100, scrollable: scroll);
+      final card = tester.getRect(find.ancestor(of: _home(find.text('Open data file')), matching: find.byType(HdsPressable)).first);
+      final about = tester.getRect(_home(find.textContaining('CSV, Parquet')));
+      expect(about.bottom, lessThanOrEqualTo(card.bottom));
+      expect(about.height, greaterThan(50), reason: 'two lines of it');
+    });
+  }
+
   testWidgets('connections that cannot be read are asked for once, not on every frame', (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1440, 1200);
     tester.view.devicePixelRatio = 1;

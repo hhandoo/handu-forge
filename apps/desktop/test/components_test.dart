@@ -83,6 +83,8 @@ void main() {
     expect(find.descendant(of: section, matching: find.textContaining('THIRD_PARTY_NOTICES.txt')), findsOneWidget);
     expect(find.text('Licenses and about…'), findsOneWidget);
 
+    await tester.ensureVisible(copy);
+    await tester.pumpAndSettle();
     await tester.tap(copy);
     await tester.pump();
     expect(copied, isNotNull);

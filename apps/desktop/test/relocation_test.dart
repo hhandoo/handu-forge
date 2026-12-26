@@ -41,6 +41,10 @@ class MoveEngine extends FakeEngine {
   Object? startOverError;
   Object? acknowledgeError;
 
+  /// Holds back [acknowledgeRelocation], as the engine does while it still
+  /// checks the moved environments.
+  Completer<void>? acknowledgeGate;
+
   @override
   Future<EngineStatus> init({String? dataDirOverride}) {
     calls.add('dataDir:$dataDirOverride');
@@ -96,11 +100,12 @@ class MoveEngine extends FakeEngine {
 
   @override
   Future<void> acknowledgeRelocation() async {
-    await super.acknowledgeRelocation();
+    await acknowledgeGate?.future;
     if (acknowledgeError case final Object e) {
+      calls.add('acknowledgeRelocation');
       throw e;
     }
-    storage = storageWith(relocation: receipt(seen: true));
+    await super.acknowledgeRelocation();
   }
 
   int count(String call) => calls.where((String c) => c == call).length;
@@ -303,6 +308,15 @@ void main() {
       expectButtons(tester, <String>['relocation-move', 'relocation-old-folder', 'relocation-start-over']);
       await tester.tap(key('relocation-start-over'));
       await frames(tester);
+      expect(find.text('Delete the unfinished copy?'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await frames(tester);
+      expect(engine.count('relocationStartOver'), 0, reason: 'it was not agreed to');
+      expectButtons(tester, <String>['relocation-move', 'relocation-old-folder', 'relocation-start-over']);
+      await tester.tap(key('relocation-start-over'));
+      await frames(tester);
+      await tester.tap(find.text('Delete the copy'));
+      await frames(tester);
       expect(engine.count('relocationStartOver'), 1);
       expect(engine.count('relocationPlan'), 2, reason: 'offered again');
       expect(
@@ -474,6 +488,8 @@ void main() {
 
       engine.startOverError = Exception('another handuFORGE window is moving your data');
       await tester.tap(key('relocation-start-over'));
+      await frames(tester);
+      await tester.tap(find.text('Delete the copy'));
       await frames(tester);
       expect(find.text('Another handuFORGE window is moving your data.'), findsOneWidget);
 
@@ -883,6 +899,30 @@ void main() {
       expect(find.widgetWithText(TextField, '/work/projects'), findsOneWidget);
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
+    });
+
+    testWidgets('Dismiss on the start page does not hold up a change of the folder', (WidgetTester tester) async {
+      final engine = MoveEngine()..acknowledgeGate = Completer<void>();
+      engine.storage = engine.storageWith(relocation: receipt());
+      final dialogs = QueueDialogs()..folders.add('/work/projects');
+      await pumpMove(tester, engine, size: const Size(1440, 1200), dialogs: dialogs);
+      await tester.pumpAndSettle();
+      await tester.tap(key('home-moved-dismiss'));
+      await tester.pumpAndSettle();
+      expect(key('home-moved'), findsNothing);
+      final app = scopeOf(tester).app;
+      expect(app.busy, isFalse);
+      app.openSettings('storage');
+      await tester.pumpAndSettle();
+      await press(tester, 'storage-projects-change');
+      expect(app.projectsDir, '/work/projects');
+
+      // The late answer keeps the folder and notes that it was read.
+      engine.acknowledgeGate!.complete();
+      await tester.pumpAndSettle();
+      expect(engine.calls, contains('acknowledgeRelocation'));
+      expect(app.storage!.relocation!.seen, isTrue);
+      expect(app.projectsDir, '/work/projects');
     });
 
     testWidgets('an answer from before a change does not undo it on screen', (WidgetTester tester) async {

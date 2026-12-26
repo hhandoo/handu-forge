@@ -41,6 +41,7 @@ const List<_Rule> _rules = <_Rule>[
     'home/home_page.dart: d.format',
     // The first letter of a sentence, and a test for an abbreviation.
     'scheduler/schedule_draft.dart: text[0]',
+    'app/relocation_controller.dart: t[0]',
     'modeler/model_inspector.dart: r[0]',
     'connections/connection_dialogs.dart: label[1] ==',
     // SQL keywords and type names, compared or written, not labels.

@@ -1551,7 +1551,35 @@ class FakeEngine implements Engine {
   }
 
   @override
-  Future<void> acknowledgeRelocation() async => calls.add('acknowledgeRelocation');
+  Future<void> acknowledgeRelocation() async {
+    calls.add('acknowledgeRelocation');
+    if (storage.relocation case final RelocationReceiptDto r) {
+      storage = storageWith(
+        relocation: RelocationReceiptDto(
+          finishedAt: r.finishedAt,
+          appVersion: r.appVersion,
+          from: r.from,
+          to: r.to,
+          files: r.files,
+          bytes: r.bytes,
+          projects: r.projects,
+          environments: r.environments,
+          leftBehind: r.leftBehind,
+          linked: r.linked,
+          stillPointing: r.stillPointing,
+          stillPointingMore: r.stillPointingMore,
+          pausedSchedules: r.pausedSchedules,
+          setAside: r.setAside,
+          earlierCopies: r.earlierCopies,
+          notes: r.notes,
+          unit: r.unit,
+          unitProblem: r.unitProblem,
+          seen: true,
+          oldFolderNeeded: r.oldFolderNeeded,
+        ),
+      );
+    }
+  }
 
   // ---- Pipelines ---------------------------------------------------------------------
   // Documents are kept as JSON by id. A run finishes at once (or when

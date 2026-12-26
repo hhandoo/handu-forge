@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:design_system/design_system.dart';
 import 'package:material_ui/material_ui.dart';
@@ -51,15 +52,18 @@ class HomePage extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          if (project != null) _ProjectHeader(project: project) else const _WelcomeHeader(),
+          if (project != null) _ProjectHeader(project: project),
           Expanded(
             child: LayoutBuilder(
               builder: (BuildContext context, BoxConstraints box) {
                 final wide = box.maxWidth >= 1100;
                 return ListView(
-                  padding: const EdgeInsets.all(HdsSpace.xxl),
                   children: <Widget>[
-                    Center(
+                    // It scrolls away: with large text it can fill a small window.
+                    if (project == null) const _WelcomeHeader(),
+                    Container(
+                      alignment: Alignment.topCenter,
+                      padding: const EdgeInsets.all(HdsSpace.xxl),
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 1320),
                         child: Column(
@@ -495,6 +499,9 @@ class _QuickActions extends StatelessWidget {
             ? 3
             : 2;
         final width = (box.maxWidth - HdsSpace.lg * (perRow - 1)) / perRow;
+        // A line of title and two of description; they grow with the text.
+        const lines = 52.0;
+        final height = 118 - lines + math.max(lines, MediaQuery.textScalerOf(context).scale(lines));
         return Wrap(
           spacing: HdsSpace.lg,
           runSpacing: HdsSpace.lg,
@@ -502,7 +509,7 @@ class _QuickActions extends StatelessWidget {
             for (final q in actions)
               SizedBox(
                 width: width,
-                height: 118,
+                height: height,
                 child: _ActionCard(action: q),
               ),
           ],

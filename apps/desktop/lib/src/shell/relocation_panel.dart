@@ -2,8 +2,20 @@ import 'package:design_system/design_system.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app/relocation_controller.dart';
+import '../connections/connection_dialogs.dart' show confirmAction;
 import '../explorer/workspace_parts.dart' show countLabel;
 import '../updates/update_dialog.dart' show formatBytes;
+
+/// Asks before the copy that earlier attempts left is deleted.
+Future<bool> confirmStartOver(BuildContext context) => confirmAction(
+  context,
+  title: 'Delete the unfinished copy?',
+  message:
+      'What earlier attempts copied is deleted, and the next one begins anew. The old folder and your projects in it are '
+      'not touched.',
+  confirm: 'Delete the copy',
+  destructive: true,
+);
 
 /// Shown on the splash when there is data of an earlier version: what would
 /// be moved, how far the move is, or why it did not work. Going on with the
@@ -74,7 +86,7 @@ class RelocationPanel extends StatelessWidget {
           _action('relocation-move', 'Move now', controller.move, primary: true),
           _oldFolder(),
         ],
-        if (again.isNotEmpty) _startOver(),
+        if (again.isNotEmpty) _startOver(context),
       ]),
     ];
   }
@@ -156,7 +168,7 @@ class RelocationPanel extends StatelessWidget {
     ..._kept(context),
     _buttons(<Widget>[
       _action('relocation-retry', 'Try again', controller.retry, primary: true),
-      if (controller.plan != null) _startOver(),
+      if (controller.plan != null) _startOver(context),
       _oldFolder(),
     ]),
   ];
@@ -241,7 +253,11 @@ class RelocationPanel extends StatelessWidget {
         : OutlinedButton(key: ValueKey<String>(key), onPressed: onPressed, child: Text(label));
   }
 
-  Widget _startOver() => _action('relocation-start-over', 'Start over', controller.startOver);
+  Widget _startOver(BuildContext context) => _action('relocation-start-over', 'Start over…', () async {
+    if (await confirmStartOver(context)) {
+      await controller.startOver();
+    }
+  });
 
   Widget _oldFolder({bool primary = false, bool enabled = true}) {
     const key = ValueKey<String>('relocation-old-folder');

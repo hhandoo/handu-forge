@@ -418,11 +418,19 @@ class AppController extends ChangeNotifier {
     storage = now;
   });
 
-  /// The person has read the notice about the move.
-  Future<bool> acknowledgeRelocation() => _guard(() async {
-    await engine.acknowledgeRelocation();
+  /// The person has read the notice about the move. The engine may first
+  /// have to finish its checks after the move, so this holds up nothing else
+  /// and does not make the app [busy].
+  Future<bool> acknowledgeRelocation() async {
+    try {
+      await engine.acknowledgeRelocation();
+    } catch (e) {
+      notify(describeError(e), isError: true);
+      return false;
+    }
     await refreshStorage();
-  });
+    return true;
+  }
 
   /// Offers the move without a warning at the next start.
   Future<bool> retryRelocationAtNextStart() => _guard(() async {
