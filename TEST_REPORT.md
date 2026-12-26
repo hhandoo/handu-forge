@@ -2768,5 +2768,27 @@ On `dev`, not pushed; no GitHub workflow has run on it. The same Linux computer 
 
 - Windows and macOS, and GitHub's workflows with their new time limits (HDS-250).
 - The window harness and the pictures were not repeated; those of round B stand.
-- Git operations with an open recipe, pipeline or model through the real engine: the new tests use the fake engine.
+- Merge, switch of branch, discard and a pull that changes an open document, through the real engine: `files_change_test` uses the fake engine for them. Stash and pop ran with the real one (below).
 - Installing or upgrading the real `.deb`, with systemd; an AppImage; packages with the bundled Python, Java and Spark.
+
+### Second review, 2026-12-27
+
+Another session read the commits of the release review again. It found three faults in them and fixed them, each with a test that failed first:
+
+| Fault | What the test showed |
+| --- | --- |
+| HDS-247 was not complete: `pip` also reads `PKG-INFO`, and a path like `./METADATA`, in a wheel. Only `METADATA` was read before it | `a_plan_reads_every_description_pip_would`: planning ran the build program in a folder that a wheel's `PKG-INFO` named |
+| HDS-245: after any Git operation, a document that Git had left alone could be reported as "changed on disk" and lost its steps for undo, because the engine orders its fields in another way than the app | `files_change_test`: "what Git left alone stays as it is, without a word". With the real engine, `engine_e2e_test` showed it for a pipeline |
+| While Git worked, the Python page said that another project had been opened, and it did not read the project again afterwards | `files_change_test`: "the Python page waits for Git and then reads the project again" |
+
+The runs on `0dcb004`; the commit after it changes only this report:
+
+| Check | Result |
+| --- | --- |
+| Version, former names, icons, `.deb` upgrade test, `cargo fmt`, `cargo clippy`, `cargo +1.89 check`, licences, `cargo audit --no-fetch` | pass |
+| `cargo test --workspace --locked --no-fail-fast` | pass: 924 passed, 0 failed, 28 ignored |
+| Dart format, `flutter analyze` and `flutter test`, five packages | pass: 95, 12, 87, 55 and 904; no analyzer issues |
+| The five integration tests with the real engine; the one on source control now also stashes and pops an open recipe | pass: 17 |
+| Release build, smoke test, `.deb` made and unpacked, `scripts/dev/cross-check.sh` | pass, with the limits named above |
+
+One earlier run of the app's tests had 2 failures: the tests for the second fault had been written into `files_change_test.dart` while it ran, before the fix. It is not counted. The tests on database servers were not repeated, because nothing in the connectors, the modeler, governance or the service changed after them.
