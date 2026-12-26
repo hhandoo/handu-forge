@@ -397,17 +397,26 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  /// Counts the reads and changes of [storage]: an answer that was overtaken
+  /// by a later one is dropped.
+  int _storageTurn = 0;
+
   /// Reads the folders again; keeps what is known when that fails.
   Future<void> refreshStorage() async {
+    final turn = ++_storageTurn;
     final now = await _findStorage();
-    if (now != null && !_disposed) {
+    if (now != null && !_disposed && turn == _storageTurn) {
       storage = now;
       notifyListeners();
     }
   }
 
   /// Chooses the folder for new projects; null goes back to the default one.
-  Future<bool> setProjectsDir(String? dir) => _guard(() async => storage = await engine.setProjectsDir(dir));
+  Future<bool> setProjectsDir(String? dir) => _guard(() async {
+    final now = await engine.setProjectsDir(dir);
+    _storageTurn++;
+    storage = now;
+  });
 
   /// The person has read the notice about the move.
   Future<bool> acknowledgeRelocation() => _guard(() async {

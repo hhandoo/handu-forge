@@ -29,6 +29,9 @@ class MoveEngine extends FakeEngine {
   Object? planError;
   Object? storageError;
 
+  /// Holds back answers of [storageInfo]: each says what was so when asked.
+  Completer<void>? storageGate;
+
   /// The running move; [say] sends its events.
   StreamController<RelocationProgressDto>? running;
   bool scripted = false;
@@ -77,7 +80,9 @@ class MoveEngine extends FakeEngine {
     if (storageError case final Object e) {
       throw e;
     }
-    return super.storageInfo();
+    final now = await super.storageInfo();
+    await storageGate?.future;
+    return now;
   }
 
   @override
@@ -877,6 +882,30 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.widgetWithText(TextField, '/work/projects'), findsOneWidget);
       await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('an answer from before a change does not undo it on screen', (WidgetTester tester) async {
+      final engine = MoveEngine();
+      final scope = await openStorage(tester, engine);
+      final late = engine.storageGate = Completer<void>();
+      final reading = scope.app.refreshStorage();
+      engine.storageGate = null;
+      expect(await scope.app.setProjectsDir('/work/projects'), isTrue);
+      late.complete();
+      await reading;
+      expect(scope.app.projectsDir, '/work/projects');
+
+      // The same for a notice that was read meanwhile.
+      engine.storage = engine.storageWith(relocation: receipt());
+      await scope.app.refreshStorage();
+      final slow = engine.storageGate = Completer<void>();
+      final again = scope.app.refreshStorage();
+      engine.storageGate = null;
+      expect(await scope.app.acknowledgeRelocation(), isTrue);
+      slow.complete();
+      await again;
+      expect(scope.app.storage!.relocation!.seen, isTrue);
       await tester.pumpAndSettle();
     });
 
