@@ -231,16 +231,27 @@ pub fn generate_model_ddl(model_json: String) -> Result<DdlResultDto> {
 pub fn suggest_model_relationships(model_json: String) -> Result<Vec<RelationshipSuggestionDto>> {
     Ok(hds_modeler::suggest_relationships(&parse(&model_json)?)
         .into_iter()
-        .map(|s| RelationshipSuggestionDto {
-            parent_id: s.parent,
-            child_id: s.child,
-            parent_column_id: s.parent_column,
-            child_column_id: s.child_column,
-            cardinality: match s.cardinality {
-                hds_modeler::Cardinality::OneToOne => "one_to_one".into(),
-                _ => "one_to_many".into(),
-            },
-            reason: s.reason,
+        .filter_map(|s| {
+            // The app shows suggestions of one column so far.
+            let [pair] = s.columns.as_slice() else {
+                return None;
+            };
+            Some(RelationshipSuggestionDto {
+                parent_column_id: pair.parent.clone(),
+                child_column_id: pair.child.clone(),
+                reason: s
+                    .evidence
+                    .iter()
+                    .map(|e| e.sentence())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                parent_id: s.parent,
+                child_id: s.child,
+                cardinality: match s.cardinality {
+                    hds_modeler::Cardinality::OneToOne => "one_to_one".into(),
+                    _ => "one_to_many".into(),
+                },
+            })
         })
         .collect())
 }
@@ -278,7 +289,7 @@ pub fn reverse_engineer_model(
     hds_modeler::save_model(&dir, &result.model)?;
     Ok(ReverseResultDto {
         model_json: to_json(&result.model)?,
-        truncated: result.truncated as u32,
+        truncated: u32::try_from(result.skipped.len()).unwrap_or(u32::MAX),
         unresolved_foreign_keys: result.unresolved_foreign_keys,
     })
 }
@@ -294,6 +305,9 @@ pub fn diff_model_with_connection(
     drop_missing_tables: bool,
 ) -> Result<MigrationPlanDto> {
     let model = parse(&model_json)?;
+    let opts = hds_modeler::DiffOptions {
+        drop_missing_tables,
+    };
     let live = with_conn(&connection_id, |c, _| {
         let dialect = Dialect::from_driver(c.driver());
         let Some(dialect) = dialect else {
@@ -309,24 +323,16 @@ pub fn diff_model_with_connection(
                 dialect.token()
             )));
         }
-        hds_modeler::reverse_engineer(c, &database, schema.as_deref(), None, "live", "live").map(Ok)
+        hds_modeler::read_live(c, &database, schema.as_deref(), &model, opts, &mut |_| true).map(Ok)
     })??;
-    plan_dto(&model, &live, drop_missing_tables)
+    Ok(plan_dto(hds_modeler::diff_live(&model, &live, opts)))
 }
 
 fn plan_dto(
-    model: &DataModel,
-    live: &hds_modeler::ReverseResult,
-    drop_missing_tables: bool,
-) -> Result<MigrationPlanDto> {
-    let opts = hds_modeler::DiffOptions {
-        drop_missing_tables,
-        // The plan then neither drops nor creates a table that may only be
-        // missing from the import, and says so (HDS-157).
-        live_tables_not_read: live.truncated,
-    };
-    match hds_modeler::diff(model, &live.model, opts) {
-        Ok(plan) => Ok(MigrationPlanDto {
+    result: Result<hds_modeler::MigrationPlan, Vec<hds_modeler::Issue>>,
+) -> MigrationPlanDto {
+    match result {
+        Ok(plan) => MigrationPlanDto {
             script: plan.script(),
             steps: plan
                 .steps
@@ -339,13 +345,13 @@ fn plan_dto(
                 .collect(),
             manual: plan.manual,
             issues: Vec::new(),
-        }),
-        Err(issues) => Ok(MigrationPlanDto {
+        },
+        Err(issues) => MigrationPlanDto {
             steps: Vec::new(),
             manual: Vec::new(),
             script: String::new(),
             issues: issues.into_iter().map(issue).collect(),
-        }),
+        },
     }
 }
 
@@ -366,13 +372,8 @@ mod tests {
     fn ddl_reports_errors_instead_of_failing() {
         let mut m = DataModel::new("m1", "x", Dialect::Postgres);
         m.entities.push(hds_modeler::Entity {
-            id: "e1".into(),
-            name: "t".into(),
-            schema: None,
-            role: hds_modeler::EntityRole::Table,
-            description: String::new(),
             columns: vec![hds_modeler::Column::new("c1", "a", "int; drop")],
-            position: Default::default(),
+            ..hds_modeler::Entity::new("e1", "t")
         });
         let out = generate_model_ddl(to_json(&m).expect("json")).expect("result");
         assert!(out.ddl.is_none());
@@ -387,53 +388,35 @@ mod tests {
     }
 
     #[test]
-    fn plans_report_blocking_issues_and_need_every_table_to_create_or_drop() {
+    fn plans_carry_steps_or_blocking_issues() {
         let mut m = DataModel::new("m1", "x", Dialect::Sqlite);
         m.entities.push(hds_modeler::Entity {
-            id: "e1".into(),
-            name: "t".into(),
-            schema: None,
-            role: hds_modeler::EntityRole::Table,
-            description: String::new(),
             columns: vec![hds_modeler::Column {
                 primary_key: true,
                 nullable: false,
                 ..hds_modeler::Column::new("c1", "id", "integer")
             }],
-            position: Default::default(),
+            ..hds_modeler::Entity::new("e1", "t")
         });
-        let mut extra = m.clone();
-        extra.entities[0].name = "old".into();
-        let mut live = hds_modeler::ReverseResult {
-            model: extra,
-            truncated: 3,
-            unresolved_foreign_keys: Vec::new(),
+        let mut live = m.clone();
+        live.entities[0].name = "old".into();
+        let plan = |m: &DataModel, drop_missing_tables| {
+            let opts = hds_modeler::DiffOptions {
+                drop_missing_tables,
+            };
+            plan_dto(hds_modeler::diff(m, &live, opts))
         };
-        let plan = plan_dto(&m, &live, true).expect("plan");
-        assert!(
-            plan.steps.is_empty(),
-            "either table may be one of those not read (HDS-157): {}",
-            plan.script
-        );
-        let limit = |x: &&String| x.contains("import limit");
-        assert_eq!(
-            plan.manual.iter().filter(limit).count(),
-            1,
-            "{:?}",
-            plan.manual
-        );
-
-        live.truncated = 0;
-        let plan = plan_dto(&m, &live, true).expect("plan");
+        let both = plan(&m, true);
         for sql in ["CREATE TABLE \"t\"", "DROP TABLE \"old\""] {
-            assert!(plan.script.contains(sql), "{sql}: {}", plan.script);
+            assert!(both.script.contains(sql), "{sql}: {}", both.script);
         }
-        let plan = plan_dto(&m, &live, false).expect("plan");
-        assert!(!plan.script.contains("DROP TABLE"), "{}", plan.script);
+        assert!(both.steps.iter().any(|s| s.destructive));
+        let kept = plan(&m, false);
+        assert!(!kept.script.contains("DROP TABLE"), "{}", kept.script);
 
         m.entities[0].columns[0].data_type = "int; drop".into();
-        let plan = plan_dto(&m, &live, false).expect("plan");
-        assert!(plan.steps.is_empty());
-        assert!(plan.issues.iter().any(|i| i.code == "invalid_type"));
+        let refused = plan(&m, false);
+        assert!(refused.steps.is_empty());
+        assert!(refused.issues.iter().any(|i| i.code == "invalid_type"));
     }
 }

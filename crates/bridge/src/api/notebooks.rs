@@ -1103,7 +1103,7 @@ fn entry(id: i64) -> Result<Arc<KernelEntry>> {
 pub(crate) fn notebook_setup() -> Result<hds_service::NotebookSetup> {
     let paths = &state::get()?.paths;
     Ok(hds_service::NotebookSetup {
-        data_dir: paths.data_dir.clone(),
+        paths: paths.clone(),
         protected: protected_python(paths),
         base_python: require_base_python()
             .map(|p| p.executable)
@@ -1120,7 +1120,7 @@ fn kernel_spec(notebook: &Path, environment: Option<&str>) -> Result<KernelSpec>
         setup.base_python.clone().map_err(|e| anyhow!(e))?;
     }
     setup
-        .kernel_spec(notebook, environment)
+        .kernel_spec(Some(&project_root()?), notebook, environment)
         .map_err(|e| anyhow!(e))
 }
 
