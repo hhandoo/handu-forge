@@ -234,7 +234,7 @@ class _SuggestionsDialogState extends State<_SuggestionsDialog> {
                     controlAffinity: ListTileControlAffinity.leading,
                     value: _chosen.contains(i),
                     title: Text(_describe(widget.suggestions[i])),
-                    subtitle: Text(widget.suggestions[i].evidence.join('; ')),
+                    subtitle: Text(widget.suggestions[i].evidence.join(' ')),
                     secondary: Text(
                       RelationshipDoc.cardinalityLabel(widget.suggestions[i].cardinality),
                       style: context.text.bodySmall?.copyWith(color: context.hds.textMuted),

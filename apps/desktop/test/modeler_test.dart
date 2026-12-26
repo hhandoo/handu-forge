@@ -1388,7 +1388,7 @@ void main() {
           cardinality: 'one_to_one',
           childOptional: false,
           confidence: 'medium',
-          evidence: <String>['the same names', 'a unique key'],
+          evidence: <String>['The names are the same.', 'It is a unique key.'],
         ),
       ];
     final scope = await pumpModeler(tester, engine);
@@ -1398,7 +1398,7 @@ void main() {
     await tester.tap(find.byTooltip('Suggest relationships'));
     await tester.pumpAndSettle();
     expect(find.text('customers.(id, name) → orders.(id, total)'), findsOneWidget);
-    expect(find.text('the same names; a unique key'), findsOneWidget);
+    expect(find.text('The names are the same. It is a unique key.'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey<String>('suggestion-0')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Add 1'));
