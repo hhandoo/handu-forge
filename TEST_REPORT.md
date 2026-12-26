@@ -2648,3 +2648,83 @@ Each package of the round was also reviewed, and its new tests were seen failing
 ### Not run
 
 Windows and macOS (only compiled and linted for them); any GitHub workflow; the AppImage, because `appimagetool` is not on this computer; `bundle_python.sh` and `bundle_spark.sh` from start to end, because they download; installing a package; a real desktop or graphics card, GNOME, Sway, Hyprland and XFCE; screen readers; MySQL and MariaDB over TLS; PostgreSQL with a client certificate; a failed save with the real engine; a scheduled notebook run from an installed package.
+
+## Round B of the next version (2026-12-25 and 26)
+
+On `dev`, not pushed; no GitHub workflow has run on it. All runs were on the same Linux computer as round A. Tests with a window ran in a virtual display with private folders and without the session's bus.
+
+### Final run, 2026-12-26
+
+The code of `50d4c68`; the commits after it change documents and pictures only. The same offline copy of `scripts/dev/verify-local.sh` as in round A, with `HDS_TEST_PYTHON` set to the Python of the installed 0.2.1. Cargo ran with `-j 4`, because the runs were held to 16 GB of memory.
+
+| Check | Result |
+| --- | --- |
+| Version, former names, icons, `cargo fmt`, `cargo clippy` | pass |
+| `cargo test --workspace --locked` | **fail**: 919 passed, 1 failed, 28 ignored. The one is `no_scattered_driver_matches` (HDS-243, open) |
+| PostgreSQL 16 with TLS and MySQL 8.4 in containers on 127.0.0.1, ignored tests included | connectors **fail**: 80 passed, the same 1 failed. Modeler 26, governance 23, service 9: pass, in a run of their own, because the script stops at the first failure |
+| MariaDB 11.4 in the same way | pass: 20 |
+| `cargo +1.89 check --workspace --locked` | pass |
+| Dart format and `flutter analyze`, five packages | pass, no issues |
+| `flutter test`: design_system, data_grid, code_editor, sql_editor, app | pass: 95, 12, 87, 55 and 895, goldens included |
+| Licences; `cargo audit --no-fetch` | pass |
+| The five integration tests with the real engine | pass: 17 |
+| Release build, background runtime, smoke test (no bundled Python) | pass |
+| `scripts/dev/cross-check.sh` (compile and lint only, Windows and macOS) | pass |
+| Window harness on that bundle: 1 to 9 on Wayland and X11, 11 at scale 1.5 | pass, 19 of 19 |
+| `scripts/package/linux.sh 0.2.1` without Python, Spark and AppImage | `.deb` made (62 MB); unpacked, its bundle passes the smoke test and its desktop entry is valid. Not installed |
+| The release app in a nested KWin with the sample project of the UI tour: dark and light, 1440 x 900 and 800 x 560, the first start and the offer to move old data | 50 pictures looked at. Ten are in `docs/images`. This bundle was built shortly before `50d4c68`, with the move's Windows work not yet committed |
+
+### The move of old data (ADR-0062), tried on real folders
+
+Trials with the app's own engine (`hds-relocate`), each in a sandbox without a network and with a stand-in for `systemctl`. "Same" means equal by SHA-256.
+
+| Trial | Result |
+| --- | --- |
+| A folder made for the test in the form of 0.2.1: one project, a Python environment, schedules, a runtime entry | While the released 0.2.1 app had it open, the move was refused. Then: 1,027 files, 16.1 MB, six items copied, the environment works, 0.7 s. 1,017 files same, 11 changed as intended, databases sound and with the same rows apart from the records of the move. Two schedules were paused, because a file they need stays in the old folder |
+| The same, going back | The released 0.2.1 app opened the moved data and ran for 12 s |
+| The old folder afterwards | Same: 1,037 files, also after 0.2.1 had used the moved data |
+| A second made folder with the released 0.2.1 `hds-runtime` running | The move waited for the runtime to end, copied, wrote the start-up entry again and started it. 57 files same, 4 changed as intended |
+| A private copy of the owner's folder, made with their consent from a read-only view (1,019 files, 13.3 MB) | 38 files, 1.4 MB and two projects copied in 0.8 s. No failure and no note; the other 967 files are kinds that are not moved (caches, logs and the like). Databases sound, same rows apart from one audit record. The original and the old folder of the copy: same. The copy was deleted. It was not opened in the app |
+
+These ran at `319427a`. After the later work on the move for Windows, at `50d4c68`, a newly made folder was moved again: 61 files, old folder same, databases sound, and the released 0.2.1 `hds-runtime` ran on the moved data for 12 s.
+
+Not tried: a move between two disks, and Windows and macOS.
+
+### On the way
+
+Each part had its own tests, a review by a second person or session, and new tests that failed before the fix they are for, unless noted. The numbers are from the last run of each part.
+
+| Check | Result |
+| --- | --- |
+| Whole Rust workspace after the engine work, at `5132c1e` | pass: 913 passed, 0 failed, 28 ignored |
+| Modeler on PostgreSQL 16 with MySQL 8.4, then with MariaDB 11.4 | pass: 116 each time |
+| Connectors on PostgreSQL 16 and MySQL 8.4; the MySQL tests on MariaDB 11.4 | pass: 81; 14 |
+| `hds-relocate` with a real environment | pass: 49 |
+| Integration tests with the real engine at `5132c1e` | pass: `engine_e2e` 13, the others 1 each |
+| `modeler_ui_test`, now with a refresh from the database | pass |
+| `python_ui_test`, new: make, install from wheels, copy, recreate, delete, restore and export, with the real engine | pass, 8 pictures looked at |
+| Tokenizer of the notebook editor: 60,000 random texts; 5,000 random edits undone and redone | pass; one speed case failed (14.6 s for many open brackets) and was fixed |
+
+### Failures on the way
+
+| Run | Result |
+| --- | --- |
+| The journal of a project backup | the new test passed without a change: no defect |
+| `no_scattered_driver_matches` | failed on a test fixture of the move; the fixture was changed |
+| Two tests of the app's texts (`components_test`, `style_literals_test`) | failed until the texts were in sentence case |
+| Seven goldens | failed as expected: a new entry in the sidebar, the Storage section, the projects folder, shared line numbers. Renewed and each looked at |
+| CI's `modeler-databases` job and `verify-local.sh` | ran only one of the two test files of the modeler that need servers. Both run now |
+| `ui_tour_test` | failed twice: once because it was given the folder of an earlier tour, once because another change in the same folder did not compile yet |
+| `engine_e2e_test`, two tests, on a very busy computer | failed: they looked for the workbench before the engine was open. All integration tests now wait for it, for a minute at most |
+| `cargo test --workspace` without `-j 4` | two runs ended while compiling, without a result, and are not counted. The second was stopped by the memory limit; the first most likely too |
+
+### Not run
+
+- Windows and macOS: nothing of round B ran there. The tests of a whole move are written for both and first run in CI.
+- GitHub's workflows. With HDS-243 open, their Rust test steps fail.
+- A real desktop (GNOME, Sway, Hyprland, XFCE), real input methods, screen readers and trackpads.
+- An AppImage (`appimagetool` is not installed), and with it the private copy of Python; packages with the bundled Python, Java and Spark; installing the `.deb`.
+- The move across two disks, and the owner's data in the app.
+- Import of a model from a database server through the app; the engine's import was tested on servers.
+- The ignored tests that need a local HTTPS Git server, a sign-in server or a bundle with Spark.
+- TiDB, CockroachDB and other databases that are not in the list of tested ones.

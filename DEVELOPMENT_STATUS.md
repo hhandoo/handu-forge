@@ -21,14 +21,16 @@ Built and tested on Linux; compiled, but not run, for Windows and macOS. The run
 | Item | Status |
 | --- | --- |
 | Own folders for settings, data, state, logs, cache and projects; folder for new projects can be chosen (`hds_core::AppPaths`) | ✅ ; Windows and macOS places as unit tests on Linux only |
-| Move of an earlier install's data (`hds-relocate`), offered at the start, with Settings > Storage | ✅ on made-up data, on a folder of the released 0.2.1 app, and on a private copy of real data; 0.2.1 opens the moved data. ❌ no move across two disks, none on Windows or macOS |
+| Move of an earlier install's data (`hds-relocate`), offered at the start, with Settings > Storage | ✅ on made-up data, on made folders used by the released 0.2.1 app, and on a private copy of real data; 0.2.1 opens the moved data. ❌ no move across two disks, none on Windows or macOS |
 | Python page: find, environments, package changes with review, repair, restore, environments of a project | ✅ with a real Python, through the page too; ❌ private copy in a real AppImage; ⏳ package index |
 | Code editor in notebooks and SQL Studio, find and replace, collapsing, command keys, undo of a deleted cell (`packages/code_editor`) | ✅ widget tests; ❌ real input methods and screen readers; ⏳ completion, signature help, hover |
 | Data Modeler: format 2, native types, import by schema, refresh, conversion, text export, data check, large models | ✅ on SQLite and DuckDB, PostgreSQL 16, MySQL 8.4 and MariaDB 11.4 in the engine; through the app on SQLite |
 | Data Preparation: exact decimals, no value changed without a word | ✅ |
 | Connection files of format 3 are written only for connections that format 2 cannot describe | ✅ |
 
-Next (round C): more databases, code help and icons.
+**Open before a release:** HDS-243, one failing test of the code's own rules, stops CI.
+
+Later (round C): more databases, code help and icons.
 
 ## Unreleased: round A (2026-12-25 and 26, ADR-0061, 0063 to 0065)
 

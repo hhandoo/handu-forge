@@ -96,7 +96,7 @@ Full details are in CHANGELOG.md, TEST_REPORT.md and ISSUE_REGISTER.md.
 
 ## 5. What is left, in order
 
-1. **Finish the next version:** round C (more databases, code help, icons). DEVELOPMENT_STATUS.md, "Unreleased: round B" and "round A", has the list and the open remainders. The version number, the push and the pull request need the owner's yes.
+1. **Release rounds A and B**, after HDS-243 is fixed. Round C (more databases, code help, icons) comes later. DEVELOPMENT_STATUS.md, "Unreleased: round B" and "round A", has the list and the open remainders. The version number, the push and the pull request need the owner's yes.
 2. **Try 0.2.1 by hand on Windows and macOS.** CI only installs or opens the app and checks that it runs for 15 seconds. Look at the first start with the system's warning, a connection, a query, an export and a notebook with your own Python.
 3. **Keep the owner's decisions for 0.2.1**; they are final:
    - No bundled Python, Java or Spark, and no background runtime, on Windows and macOS; they show as "planned".
