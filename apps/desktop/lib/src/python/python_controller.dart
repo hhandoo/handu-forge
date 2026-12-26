@@ -986,7 +986,7 @@ class PythonController extends ChangeNotifier {
 String explainFailure(String reason) {
   final missing = RegExp(r'No matching distribution found for ([^\s(]+)').firstMatch(reason)?.group(1);
   if (missing != null) {
-    return 'No wheel file of $missing for this Python was found in the folders you chose.';
+    return 'No wheel file of $missing for this Python was found. Add the folder that has it.';
   }
   final wheel = RegExp(r'(\S+\.whl) is not a supported wheel').firstMatch(reason)?.group(1);
   if (wheel != null) {

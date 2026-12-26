@@ -169,7 +169,7 @@ void main() {
           'ERROR: Could not find a version that satisfies the requirement polarsx>=1 (from hdse) (from versions: none)\n'
           'ERROR: No matching distribution found for polarsx>=1 (from hdse)',
         ),
-        'No wheel file of polarsx>=1 for this Python was found in the folders you chose.',
+        'No wheel file of polarsx>=1 for this Python was found. Add the folder that has it.',
       );
       expect(
         explainFailure('pip could not install them offline: ERROR: hdsd-1-cp39-cp39-win32.whl is not a supported wheel on this platform.'),
@@ -647,7 +647,7 @@ void main() {
       ]);
       await scope.python.uninstall('etl', <String>['x']);
       await tester.pumpAndSettle();
-      expect(operationText(tester), 'No wheel file of polars for this Python was found in the folders you chose.');
+      expect(operationText(tester), 'No wheel file of polars for this Python was found. Add the folder that has it.');
       await tap(tester, 'py-output');
       expect(find.textContaining('Looking in links: /w\npip could not:'), findsOneWidget);
       await tester.tap(find.text('Close'));
