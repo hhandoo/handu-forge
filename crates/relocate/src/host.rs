@@ -23,7 +23,8 @@ pub trait RuntimeControl {
     /// Start the entry as it is, after a move that did not work.
     fn start_entry(&self) -> Result<(), String>;
     /// Write the entry for the folders `to`, and leave it on and running as
-    /// it `was`.
+    /// it `was`. After an error it may be off: it is to be called again
+    /// with the same `was`.
     fn rewrite_entry(&self, to: &AppPaths, was: UnitState) -> Result<(), String>;
 }
 
@@ -93,8 +94,16 @@ where
         if done.is_err() && self.names_other_folders(to) {
             // The entry would start a runtime on the old folder, beside the
             // app on the new one, and both would run the schedules.
-            if let Ok(UnitState::Ours { .. }) = systemd.unit_state() {
-                let _ = self.systemctl(&["disable", "--now", hds_service::systemd::UNIT]);
+            let known_on = matches!(was, UnitState::Ours { enabled: true, .. });
+            let how: &[&str] = match systemd.unit_state() {
+                // The caller does not know that it was on, and would leave
+                // it off for good: it is only stopped.
+                Ok(UnitState::Ours { enabled: true, .. }) if !known_on => &["stop"],
+                Ok(UnitState::Ours { .. }) => &["disable", "--now"],
+                _ => &[],
+            };
+            if !how.is_empty() {
+                let _ = self.systemctl(&[how, &[hds_service::systemd::UNIT]].concat());
             }
         }
         done

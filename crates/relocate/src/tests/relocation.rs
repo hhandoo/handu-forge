@@ -219,6 +219,9 @@ fn a_whole_install_moves() {
         d.join("files/local.duckdb")
     );
     assert!(d.join("notes-shm").is_file(), "not SQLite's");
+    // Kernels lock a private copy of Python there.
+    assert_eq!(mode(&d.join("runtimes/python/.locks")), 0o700);
+    assert!(receipt.notes.is_empty(), "{:?}", receipt.notes);
     for gone in ["logs", "kernels", "hosts", "bin", "python-sdk", "runtime"] {
         assert!(receipt.left_behind.contains(&gone.to_string()), "{gone}");
     }
@@ -886,4 +889,42 @@ fn other_versions() {
         assert!(err.contains("newer version"), "{what}: {err}");
         assert!(w.resolved().pending.is_some());
     }
+}
+
+/// Files that are too large, or no text, are not searched for the old
+/// folder, and the receipt says which.
+#[test]
+fn files_that_are_not_searched_are_named() {
+    let w = World::new();
+    let project = w.old().join("projects/Sales.hdw");
+    let large = std::fs::File::create(project.join("data/large.csv")).expect("large");
+    large.set_len(4 * 1024 * 1024 + 1).expect("size");
+    for name in ["1.png", "2.png", "3.png"] {
+        std::fs::write(project.join("assets").join(name), b"\x89PNG\0").expect("binary");
+    }
+    std::fs::write(project.join(".git/index"), b"DIRC\0").expect("Git's own");
+    std::fs::write(w.old().join("projects/scan.pdf"), b"%PDF\0").expect("binary");
+    let receipt = w.run().expect("move");
+    assert_eq!(
+        receipt.notes,
+        [
+            "Project Sales: 4 files were not searched for the old folder, because they are larger \
+             than 4 MB or not text: assets/1.png, assets/2.png, assets/3.png and 1 more",
+            "Projects folder: 1 file was not searched for the old folder, because it is larger \
+             than 4 MB or not text: scan.pdf",
+        ]
+    );
+}
+
+/// A folder of copies that is a link stays where it is, and nothing is made
+/// in it.
+#[test]
+fn a_linked_folder_of_python_copies_is_left_alone() {
+    let w = World::new();
+    let elsewhere = w.home.join("elsewhere");
+    std::fs::rename(w.old().join("runtimes"), &elsewhere).expect("away");
+    symlink(&elsewhere, w.old().join("runtimes")).expect("link");
+    let before = snapshot(&elsewhere);
+    w.run().expect("move");
+    same(&before, &snapshot(&elsewhere));
 }

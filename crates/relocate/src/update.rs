@@ -565,13 +565,35 @@ impl<'a> Update<'a> {
     /// Files of projects that name the old folder.
     fn search_files(&mut self, tree: &Tree, meter: &Meter<'_>) -> Result<()> {
         let projects = project_folders(&tree.entries);
+        // By project; none for an item that is no project.
+        let mut unsearched: BTreeMap<Option<&PathBuf>, Vec<String>> = BTreeMap::new();
         for entry in &tree.entries {
             meter.check()?;
             let project = projects.iter().find(|p| entry.rel.starts_with(p));
-            let searched = matches!(entry.kind, Kind::File { size, .. } if size <= MAX_SEARCHED)
+            let of_user = matches!(entry.kind, Kind::File { .. })
                 && (tree.key != "data" || project.is_some())
                 && !is_git_internal(&entry.rel);
-            if !searched {
+            if !of_user {
+                continue;
+            }
+            let mut not_searched = || {
+                // The project's database was looked into in another way.
+                if !project.is_some_and(|p| is_database(&entry.rel, p)) {
+                    let base = project.map_or(Path::new(""), PathBuf::as_path);
+                    let name = match entry.rel.strip_prefix(base).unwrap_or(&entry.rel) {
+                        // The item is a file itself.
+                        rel if rel.as_os_str().is_empty() => below(&tree.new, rel)
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned(),
+                        rel => rel.display().to_string(),
+                    };
+                    unsearched.entry(project).or_default().push(name);
+                }
+            };
+            if entry.size() > MAX_SEARCHED {
+                not_searched();
                 continue;
             }
             let file = below(&tree.stage, &entry.rel);
@@ -584,10 +606,17 @@ impl<'a> Update<'a> {
                 _ if tree.in_place => continue,
                 // The log of a database, which is in the database now.
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Ok(None) => continue,
+                Ok(None) => {
+                    not_searched();
+                    continue;
+                }
                 Err(e) => return Err(RelocateError::io(&file, e)),
             };
-            if bytes.contains(&0) || !self.map.mentions(&String::from_utf8_lossy(&bytes)) {
+            if bytes.contains(&0) {
+                not_searched();
+                continue;
+            }
+            if !self.map.mentions(&String::from_utf8_lossy(&bytes)) {
                 continue;
             }
             let what = match project {
@@ -600,6 +629,13 @@ impl<'a> Update<'a> {
             };
             self.report
                 .points(what, below(&tree.new, &entry.rel).display().to_string());
+        }
+        for (project, names) in unsearched {
+            let place = match project {
+                Some(p) => format!("Project {}", shown_project(tree, p)),
+                None => "Projects folder".into(),
+            };
+            self.report.notes.push(not_searched_note(&place, &names));
         }
         Ok(())
     }
@@ -668,6 +704,36 @@ fn shown_project(tree: &Tree, rel: &Path) -> String {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned()
+}
+
+/// Whether `rel` is the database of the project in `project`, or one of the
+/// files SQLite keeps beside it.
+fn is_database(rel: &Path, project: &Path) -> bool {
+    rel.parent() == Some(project)
+        && rel
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix(PROJECT_DB))
+            .is_some_and(|end| ["", "-wal", "-shm", "-journal"].contains(&end))
+}
+
+/// That files were not searched for the old folder, with some of their
+/// names.
+fn not_searched_note(place: &str, names: &[String]) -> String {
+    const SHOWN: usize = 3;
+    let (files, they) = match names.len() {
+        1 => ("1 file was".to_string(), "it is"),
+        n => (format!("{n} files were"), "they are"),
+    };
+    let mut list = names[..names.len().min(SHOWN)].join(", ");
+    if names.len() > SHOWN {
+        list.push_str(&format!(" and {} more", names.len() - SHOWN));
+    }
+    format!(
+        "{place}: {files} not searched for the old folder, because {they} larger than {} MB or \
+         not text: {list}",
+        MAX_SEARCHED / 1024 / 1024
+    )
 }
 
 /// Git's own files, but for its settings.

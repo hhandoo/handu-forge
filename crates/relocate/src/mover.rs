@@ -586,6 +586,12 @@ impl Mover<'_> {
                     .push(format!("The projects are still in the old folder: {why}"));
             }
             let environments = self.repair_environments(&places, &trees, &map)?;
+            if let Some(locks) = scan::copy_locks(&trees[0].entries)
+                && let Err(e) = make_dirs(&trees[0].stage.join(locks))
+            {
+                // The first kernel on a copy makes it too.
+                tracing::warn!("the folder of the locks was not made: {e}");
+            }
             fail::point("updated")?;
             copy::sync_folders(&trees)?;
             // It took a while: is it still a copy of what is there?
@@ -1149,7 +1155,25 @@ fn complete(paths: &AppPaths, host: &dyn RuntimeControl) -> Result<Receipt> {
         }
     }
 
-    if let (UnitResult::Pending, Some(was)) = (receipt.unit, rest.runtime) {
+    if let (UnitResult::Pending, Some(before)) = (receipt.unit, rest.runtime) {
+        let mut was = before;
+        // systemd may not have answered before the switch. That the entry is
+        // on is written down first, because a failure below turns it off.
+        if let Ok(UnitState::Ours { enabled, active }) = host.entry() {
+            was.active |= active;
+            let now = RuntimeBefore {
+                enabled: was.enabled || enabled,
+                ..was
+            };
+            rest.runtime = Some(now);
+            if now == before {
+                // Nothing new.
+            } else if let Err(e) = write_json(&rest_file, &rest) {
+                tracing::warn!("the state of the start-up entry was not written down: {e}");
+            } else {
+                was = now;
+            }
+        }
         let was = UnitState::Ours {
             enabled: was.enabled,
             active: was.active,

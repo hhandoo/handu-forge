@@ -29,8 +29,12 @@ const DEEPER: [&str; 4] = [
     "python-envs/.deleted",
     "warehouses/.deleted",
     "python-envs/.locks",
-    "runtimes/python/.locks",
+    COPY_LOCKS,
 ];
+/// The private copies of Python, and the folder of their locks: a kernel
+/// locks the copy it runs on.
+const COPIES: &str = "runtimes/python";
+const COPY_LOCKS: &str = "runtimes/python/.locks";
 /// Files this crate writes itself.
 const OWN: [&str; 3] = [
     crate::state::RECEIPT,
@@ -280,6 +284,15 @@ fn mode(meta: &Metadata) -> u32 {
     } else {
         0o600
     }
+}
+
+/// The folder for the locks of private copies of Python, when there are
+/// copies. A folder of copies that is a link stays where it is.
+pub(crate) fn copy_locks(entries: &[Entry]) -> Option<&'static Path> {
+    entries
+        .iter()
+        .any(|e| e.kind == Kind::Dir && e.rel.parent() == Some(Path::new(COPIES)))
+        .then_some(Path::new(COPY_LOCKS))
 }
 
 /// Folders that hold a project: `project.json` beside `metadata.sqlite`.

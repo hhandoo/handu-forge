@@ -157,8 +157,8 @@ pub fn acknowledge(paths: &AppPaths) -> Result<()> {
 /// The app's start-up entry before the move stopped the runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RuntimeBefore {
-    /// False also when systemd could not be asked: writing the entry anew
-    /// leaves it on if it was on.
+    /// False also when systemd could not be asked: it is asked again before
+    /// the entry is written anew.
     pub(crate) enabled: bool,
     pub(crate) active: bool,
 }

@@ -144,7 +144,11 @@ fn stand_in(dir: &Path, name: &str) -> PathBuf {
     let path = dir.join(name);
     let script = format!(
         "#!/bin/sh\n[ -n \"$HDS_PROBE\" ] && exit 0\necho \"$@\" >> '{log}'\n\
-         case \"$2\" in\n  is-enabled) echo enabled;;\n  is-active) echo active;;\n\
+         [ -e '{dir}/silent' ] && exit 1\n\
+         case \"$2\" in\n  is-enabled) cat '{dir}/enabled' || echo enabled;;\n\
+           is-active) echo active;;\n\
+           enable) echo enabled > '{dir}/enabled';;\n\
+           disable) echo disabled > '{dir}/enabled';;\n\
            daemon-reload) [ -e '{dir}/broken' ] && exit 1;;\nesac\nexit 0\n",
         log = dir.join(format!("{name}.log")).display(),
         dir = dir.display()
@@ -264,4 +268,71 @@ fn over_the_socket_and_systemd() {
     assert_eq!(none.entry(), Ok(UnitState::Absent));
     assert_eq!(none.rewrite_entry(&to, ON), Ok(()));
     assert_eq!(none.start_entry(), Ok(()));
+}
+
+/// systemd does not answer while the runtime is stopped, so it is not known
+/// that the entry is on, and then the entry cannot be written at once. It is
+/// on in the end all the same.
+#[test]
+fn an_entry_that_was_on_is_on_again() {
+    // When systemd answers again: before the entry is written, or only
+    // while it is.
+    for answers_before in [true, false] {
+        let w = World::new();
+        let (old, to) = w.paths();
+        let bin = w.home.join("bin");
+        std::fs::create_dir(&bin).expect("bin");
+        let systemd = SystemdUser {
+            unit_dir: w.home.join("units"),
+            systemctl: stand_in(&bin, "systemctl"),
+            loginctl: stand_in(&bin, "loginctl"),
+            user: None,
+        };
+        let text = systemd::unit_text(Path::new("/opt/old/hds-runtime"), &old).expect("unit");
+        std::fs::create_dir(&systemd.unit_dir).expect("units");
+        std::fs::write(systemd.unit_path(), text).expect("unit");
+        let silent = bin.join("silent");
+        std::fs::write(&silent, "").expect("silent");
+        let full = AtomicBool::new(true);
+        let host = SystemRuntime {
+            systemd: Some(systemd),
+            program: |_: &AppPaths| {
+                let _ = std::fs::remove_file(&silent);
+                match full.load(Ordering::Relaxed) {
+                    true => Err("the disk is full".to_string()),
+                    false => Ok(PathBuf::from("/opt/new/hds-runtime")),
+                }
+            },
+        };
+        let hook = fail::on({
+            let silent = silent.clone();
+            move |place| {
+                if place == "switched" && answers_before {
+                    std::fs::remove_file(&silent).expect("answers");
+                }
+                Ok(())
+            }
+        });
+        let receipt = w.run_with(&host, &limits()).expect("move");
+        drop(hook);
+        assert_eq!(receipt.unit, UnitResult::Pending);
+        let log = std::fs::read_to_string(bin.join("systemctl.log")).expect("log");
+        let off = match answers_before {
+            true => "--user disable --now hds-runtime.service",
+            false => "--user stop hds-runtime.service",
+        };
+        assert!(log.contains(off), "the old folder is not used: {log}");
+
+        full.store(false, Ordering::Relaxed);
+        let done = crate::finish(&to, &host).expect("finish").expect("left");
+        assert_eq!(done.unit, UnitResult::Done);
+        assert_eq!(
+            host.entry(),
+            Ok(ON),
+            "{}",
+            std::fs::read_to_string(bin.join("systemctl.log")).expect("log")
+        );
+        let log = std::fs::read_to_string(bin.join("systemctl.log")).expect("log");
+        assert!(log.contains("--user restart hds-runtime.service"), "{log}");
+    }
 }
