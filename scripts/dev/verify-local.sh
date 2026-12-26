@@ -65,14 +65,14 @@ if want rust; then
   step connectors-postgres-mysql8
   HDS_TEST_PG="$PGURL" HDS_TEST_MYSQL="$MYURL" bash -c '
     cargo test -p hds-connectors --locked -- --include-ignored &&
-    cargo test -p hds-modeler --locked --test migrate &&
+    cargo test -p hds-modeler --locked --test migrate --test types &&
     cargo test -p hds-governance --locked --test quality --test catalog &&
     cargo test -p hds-service --locked --test runtime --test scenario_a' \
     && ok connectors-postgres-mysql8 PASS || ok connectors-postgres-mysql8 FAIL
   step connectors-mariadb
   HDS_TEST_MYSQL="$MARIAURL" bash -c '
     cargo test -p hds-connectors --locked mysql -- --include-ignored &&
-    cargo test -p hds-modeler --locked --test migrate mysql &&
+    cargo test -p hds-modeler --locked --test migrate --test types mysql &&
     cargo test -p hds-governance --locked --test quality mysql' \
     && ok connectors-mariadb PASS || ok connectors-mariadb FAIL
   docker rm -f hds-local-pg hds-local-mysql hds-local-maria >/dev/null 2>&1; rm -rf "$tls"
