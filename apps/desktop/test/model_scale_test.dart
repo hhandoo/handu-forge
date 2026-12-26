@@ -161,6 +161,54 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
   });
 
+  testWidgets('moving all tables builds only the cards in view', (WidgetTester tester) async {
+    final scope = await open(tester);
+    final ctl = scope.modeler;
+    transformOf(tester).value = Matrix4.identity();
+    ctl
+      ..selectAll()
+      ..beginDrag('e1')
+      ..dragBy(const Offset(32, 32));
+    await tester.pump();
+    expect(cards(tester), inInclusiveRange(2, 40));
+    ctl.endDrag();
+    expect(ctl.model!.entity('e999')!.y, isNot((999 ~/ perRow) * 400.0));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('a card that snaps back to its place is drawn there', (WidgetTester tester) async {
+    final scope = await open(tester);
+    final ctl = scope.modeler;
+    transformOf(tester).value = Matrix4.identity();
+    await tester.pumpAndSettle();
+    ctl
+      ..beginDrag('e1')
+      ..dragBy(const Offset(0, 7))
+      ..endDrag();
+    await tester.pumpAndSettle();
+    final e = ctl.model!.entity('e1')!;
+    expect((e.x, e.y), (320, 0));
+    expect(ctl.canUndo, isFalse);
+    expect(ctl.index.cards[1], CardMetrics.rect(e));
+  });
+
+  testWidgets('two fingers on a trackpad move the view and not the table below them', (WidgetTester tester) async {
+    final scope = await open(tester);
+    final transform = transformOf(tester)..value = Matrix4.identity();
+    await tester.pumpAndSettle();
+    final at = tester.getCenter(find.byWidgetPredicate((Widget w) => w is EntityCard && w.entity.id == 'e1'));
+    final fingers = await tester.createGesture(kind: PointerDeviceKind.trackpad);
+    await fingers.panZoomStart(at);
+    await fingers.panZoomUpdate(at, pan: const Offset(-40, -40));
+    await fingers.panZoomUpdate(at, pan: const Offset(-80, -80));
+    await fingers.panZoomEnd();
+    await tester.pumpAndSettle();
+    expect(transform.value, isNot(Matrix4.identity()));
+    expect(scope.modeler.canUndo, isFalse);
+    expect(scope.modeler.selectedEntities, isEmpty);
+  });
+
   testWidgets('from far away a table can still be selected and moved', (WidgetTester tester) async {
     final scope = await open(tester);
     final ctl = scope.modeler;
@@ -209,13 +257,13 @@ void main() {
   testWidgets('Enter in the search goes from match to match', (WidgetTester tester) async {
     final scope = await open(tester);
     final field = find.byKey(const ValueKey<String>('model-search'));
+    // The field keeps the focus, so Enter can be pressed again and again.
     await tester.enterText(field, 't_001');
     final seen = <String>[];
     for (var i = 0; i < 11; i++) {
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await tester.pumpAndSettle();
       seen.add(scope.modeler.selectedEntities.single);
-      await tester.showKeyboard(field);
     }
     expect(seen, <String>[for (var i = 10; i < 20; i++) 'e$i', 'e10']);
   });

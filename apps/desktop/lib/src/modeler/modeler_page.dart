@@ -728,7 +728,8 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
               contentPadding: const EdgeInsets.fromLTRB(0, HdsSpace.sm, HdsSpace.md, HdsSpace.sm),
             ),
             onChanged: (_) => setState(() {}),
-            onSubmitted: (_) => _jumpToMatch(),
+            // Not onSubmitted: the field keeps the focus for the next Enter.
+            onEditingComplete: _jumpToMatch,
           ),
         ),
         const SizedBox(width: HdsSpace.md),

@@ -113,6 +113,10 @@ class ModelerController extends ChangeNotifier {
   /// The tables that are being dragged.
   Iterable<String> get dragged => _dragOrigin.keys;
 
+  /// The one of them that the pointer holds.
+  String? get grabbed => _grabbed;
+  String? _grabbed;
+
   /// The parts of the open model by id and place, as it is now.
   ModelIndex get index => _index ??= ModelIndex(model!);
 
@@ -419,6 +423,8 @@ class ModelerController extends ChangeNotifier {
     if (locked) {
       throw Exception('The project is being changed, so the data model was left as it was.');
     }
+    // A move under way is an edit too.
+    endDrag();
     if (!identical(state, _history!.now)) {
       throw Exception('The data model was changed meanwhile, so the result was not used. Try again.');
     }
@@ -603,6 +609,7 @@ class ModelerController extends ChangeNotifier {
       selectedRelationship = null;
     }
     _dragging = true;
+    _grabbed = entityId;
     _dragOrigin = <String, Offset>{
       for (final id in selectedEntities)
         if (index.entity(id) case final e?) id: Offset(e.x, e.y),
@@ -613,6 +620,7 @@ class ModelerController extends ChangeNotifier {
 
   void _stopDrag() {
     _dragging = false;
+    _grabbed = null;
     guides = const <AlignmentGuide>[];
     _dragOrigin = <String, Offset>{};
     _alignedX = _alignedY = false;
@@ -692,6 +700,8 @@ class ModelerController extends ChangeNotifier {
     if (h.record(touches: moved)) {
       _changed(check: false);
     } else {
+      // The tables may have snapped back to where they were.
+      _index = null;
       _notify();
     }
   }

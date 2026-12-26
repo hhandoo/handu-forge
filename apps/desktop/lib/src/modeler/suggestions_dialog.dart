@@ -15,9 +15,9 @@ import 'modeler_controller.dart';
 /// chooses.
 Future<void> suggestRelationshipsFlow(BuildContext context, ModelerController ctl) async {
   final app = AppScope.of(context).app;
-  final m = ctl.model;
-  final List<RelationshipSuggestionDto> found;
-  final List<String> bridges;
+  final asked = ctl.model?.id;
+  List<RelationshipSuggestionDto> found;
+  List<String> bridges;
   try {
     found = await ctl.suggestions();
     bridges = await ctl.bridgeCandidates();
@@ -25,9 +25,26 @@ Future<void> suggestRelationshipsFlow(BuildContext context, ModelerController ct
     app.notify('Could not suggest relationships: ${describeError(e)}', isError: true);
     return;
   }
-  if (!context.mounted || m == null || !identical(ctl.model, m)) {
+  // An undo makes a new document of the same model.
+  final m = ctl.model;
+  if (!context.mounted || m == null || m.id != asked) {
     return;
   }
+  // The model could be edited while the engine worked: what was removed since
+  // cannot be related any more.
+  bool has(String table, Iterable<String> columns) {
+    final e = ctl.index.entity(table);
+    return e != null && columns.every((String c) => e.column(c) != null);
+  }
+
+  found = <RelationshipSuggestionDto>[
+    for (final s in found)
+      if (has(s.parentId, s.columns.map((ColumnPairDto p) => p.parent)) && has(s.childId, s.columns.map((ColumnPairDto p) => p.child))) s,
+  ];
+  bridges = <String>[
+    for (final id in bridges)
+      if (has(id, const <String>[])) id,
+  ];
   final chosen = await showDialog<_Choice>(
     context: context,
     builder: (BuildContext context) => SuggestionsDialog(controller: ctl, suggestions: found, bridges: bridges),

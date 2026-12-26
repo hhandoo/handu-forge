@@ -21,6 +21,8 @@ import 'fake_engine.dart';
 class _Server extends FakeEngine {
   List<ModelDialectDto>? known;
   Completer<DataCheckDto>? holdCheck;
+  Completer<void>? holdLayout;
+  Completer<void>? holdSuggestions;
   ModelExportDto? exported;
   ConvertResultDto Function(String json)? converted;
 
@@ -84,6 +86,20 @@ class _Server extends FakeEngine {
   }) async {
     final answer = await super.checkModelRelationship(connectionId, database, modelJson, suggestion, sample: sample);
     return holdCheck == null ? answer : holdCheck!.future;
+  }
+
+  @override
+  Future<String> autoLayoutModel(String modelJson) async {
+    final done = await super.autoLayoutModel(modelJson);
+    await holdLayout?.future;
+    return done;
+  }
+
+  @override
+  Future<List<RelationshipSuggestionDto>> suggestModelRelationships(String modelJson) async {
+    final found = await super.suggestModelRelationships(modelJson);
+    await holdSuggestions?.future;
+    return found;
   }
 
   @override
@@ -353,6 +369,54 @@ void main() {
       await tester.pump(const Duration(seconds: 2));
     });
 
+    testWidgets('names the relationships, keys, indexes and checks that go', (WidgetTester tester) async {
+      final engine = _Server();
+      final old = ModelDoc.fromJson(shop())
+        ..entity('e1')!.setPart('indexes', null, <String, Object?>{
+          'name': 'ix_mine',
+          'columns': <Object?>['c2', 'c1'],
+        })
+        ..entity('e1')!.setPart('indexes', null, <String, Object?>{
+          'name': 'ix_old',
+          'columns': <Object?>['c2'],
+        })
+        ..entity('e1')!.setPart('uniques', null, <String, Object?>{
+          'name': '',
+          'columns': <Object?>['c2'],
+        })
+        ..entity('e1')!.setPart('uniques', null, <String, Object?>{
+          'name': 'uq_id',
+          'columns': <Object?>['c1'],
+        })
+        ..entity('e1')!.setPart('checks', null, <String, Object?>{'name': '', 'expression': 'id > 0'});
+      await start(tester, engine, model: old.toJson());
+      // What the engine does: the database has none of these any more, only
+      // one of the indexes under another name.
+      final next = ModelDoc.fromJson(old.toJson())..relationships.clear();
+      next.entity('e1')!.column('c1')!.unique = true;
+      next.entity('e1')!
+        ..extra.remove('uniques')
+        ..extra.remove('checks')
+        ..extra['indexes'] = <Object?>[
+          <String, Object?>{
+            'name': 'ix_new',
+            'columns': <Object?>['c2'],
+          },
+        ];
+      engine.events = <FutureOr<Object>>[ModelImportEventDto(done: 1, total: 1, result: result(next.toJson()), cancelled: false)];
+      await refresh(tester);
+      await tap(tester, key('import-start'));
+      expect(find.text('Relationships that are removed from the model'), findsOneWidget);
+      expect(find.text('orders → customers'), findsOneWidget);
+      expect(find.text('Keys, indexes and checks that are not in the database, and are removed'), findsOneWidget);
+      expect(find.text('customers: index ix_mine (region, id)'), findsOneWidget);
+      expect(find.text('customers: unique key (region)'), findsOneWidget);
+      expect(find.text('customers: check id > 0'), findsOneWidget);
+      expect(find.textContaining('uq_id'), findsNothing, reason: 'the column is unique, which says the same');
+      expect(find.textContaining('ix_old'), findsNothing, reason: 'the same index has another name now');
+      await tap(tester, find.text('Leave as it is'));
+    });
+
     testWidgets('leaves the model alone when it is not taken over', (WidgetTester tester) async {
       final engine = _Server();
       final scope = await start(tester, engine, model: shop());
@@ -411,6 +475,43 @@ void main() {
       await tester.pump(const Duration(seconds: 2));
     });
 
+    testWidgets('for a table that was removed meanwhile are not offered', (WidgetTester tester) async {
+      final engine = _Server()
+        ..modelSuggestions = const <RelationshipSuggestionDto>[_low, _high]
+        ..bridgeCandidates = const <String>['e2']
+        ..holdSuggestions = Completer<void>();
+      final scope = await start(tester, engine, model: shop());
+      await tester.tap(find.byTooltip('Suggest relationships'));
+      await tester.pump();
+      scope.modeler
+        ..selectEntity('e2')
+        ..deleteSelection();
+      engine.holdSuggestions!.complete();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('?'), findsNothing);
+      expect(find.textContaining('No likely relationships'), findsOneWidget);
+      await tap(tester, find.text('Close').last);
+      await tester.pump(const Duration(seconds: 2));
+    });
+
+    testWidgets('are still offered after an undo while the engine worked', (WidgetTester tester) async {
+      final engine = _Server()
+        ..modelSuggestions = const <RelationshipSuggestionDto>[_high]
+        ..holdSuggestions = Completer<void>();
+      final scope = await start(tester, engine, model: shop());
+      scope.modeler.edit((ModelDoc m) => m.name = 'Store', touches: const <String>[]);
+      await tester.pump();
+      await tester.tap(find.byTooltip('Suggest relationships'));
+      await tester.pump();
+      scope.modeler.undo();
+      engine.holdSuggestions!.complete();
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('Select all high (1)'));
+      await tap(tester, find.text('Add 1'));
+      expect(scope.modeler.model!.relationships, hasLength(2));
+      await tester.pump(const Duration(seconds: 2));
+    });
+
     testWidgets('can be looked up in the data, one at a time, and stopped', (WidgetTester tester) async {
       final engine = _Server()..dataCheck = const DataCheckDto(sampled: 1000, matched: 940, distinct: 300, confidence: 'medium');
       await suggest(tester, engine);
@@ -444,6 +545,30 @@ void main() {
       expect(engine.calls.where((String c) => c.startsWith('checkModelRelationship')), hasLength(2), reason: 'the second was not started');
       expect(find.textContaining('Not checked'), findsNothing, reason: 'it was stopped, it did not fail');
     });
+  });
+
+  testWidgets('a result that comes back after an edit, or during a drag, does not replace it', (WidgetTester tester) async {
+    final engine = _Server();
+    final scope = await start(tester, engine, model: shop());
+    final ctl = scope.modeler;
+    for (final change in <VoidCallback>[
+      () => ctl.edit((ModelDoc m) => m.entity('e1')!.name = 'clients', touches: <String>['e1']),
+      () => ctl
+        ..beginDrag('e2')
+        ..dragBy(const Offset(160, 160)),
+    ]) {
+      engine.holdLayout = Completer<void>();
+      final done = ctl.autoLayout();
+      await tester.pump();
+      change();
+      engine.holdLayout!.complete();
+      expect(await done, isFalse);
+      expect(scope.app.notifications.records.first.notice.message, contains('changed meanwhile'));
+    }
+    ctl.endDrag();
+    expect(ctl.model!.entity('e1')!.name, 'clients');
+    expect(ctl.model!.entity('e2')!.y, greaterThan(150));
+    await tester.pump(const Duration(seconds: 6));
   });
 
   testWidgets('a conversion says what it loses before it changes anything', (WidgetTester tester) async {

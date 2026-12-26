@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:design_system/design_system.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -64,6 +65,15 @@ class _ModelCanvasState extends State<ModelCanvas> {
     _ctl.endDrag();
   }
 
+  /// Two fingers on a trackpad pan the view, also from above a table.
+  static const Set<PointerDeviceKind> _grabbing = <PointerDeviceKind>{
+    PointerDeviceKind.mouse,
+    PointerDeviceKind.touch,
+    PointerDeviceKind.stylus,
+    PointerDeviceKind.invertedStylus,
+    PointerDeviceKind.unknown,
+  };
+
   void _select(String id) => _ctl.selectEntity(id, additive: HardwareKeyboard.instance.isShiftPressed);
 
   void _tapBackground(Offset at) {
@@ -123,7 +133,7 @@ class _ModelCanvasState extends State<ModelCanvas> {
       ),
       nodes: DiagramNodes(
         index: index.cards,
-        alwaysBuild: <int>{for (final id in _ctl.dragged) ?index.numberOf(id)},
+        alwaysBuild: <int>{if (_ctl.grabbed case final String id) ?index.numberOf(id)},
         onTap: (int i) => _select(entities[i].id),
         onDragStart: (int i) => _ctl.beginDrag(entities[i].id),
         onDragUpdate: _ctl.dragBy,
@@ -152,6 +162,7 @@ class _ModelCanvasState extends State<ModelCanvas> {
           final e = entities[i];
           final issues = _ctl.issuesOf(e.id);
           return GestureDetector(
+            supportedDevices: _grabbing,
             onTap: () => _select(e.id),
             onPanStart: (DragStartDetails d) => _panStart(e.id, d),
             onPanUpdate: _panUpdate,

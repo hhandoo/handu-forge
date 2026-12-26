@@ -9,6 +9,7 @@ import '../connections/connections_controller.dart';
 import '../engine/engine.dart';
 import '../explorer/workspace_parts.dart' show groupDigits;
 import 'model_doc.dart';
+import 'model_index.dart';
 import 'modeler_controller.dart';
 import 'suggestions_dialog.dart';
 
@@ -129,7 +130,7 @@ class _ModelImportDialogState extends State<ModelImportDialog> {
   @override
   void dispose() {
     if (_job case final int job when _step == _Step.read) {
-      // The app goes on without this dialog; so must the import not.
+      // The app goes on without this dialog, but the import must not.
       unawaited(_ctl.cancelImport(job, _connection!));
     }
     _query.dispose();
@@ -371,14 +372,72 @@ class _ModelImportDialogState extends State<ModelImportDialog> {
 
   // ---- what came of it -------------------------------------------------------------
 
-  /// Relationships of the read model that name a column it no longer has.
-  List<String> _broken(ModelDoc m) => <String>[
-    for (final r in m.relationships)
-      if (m.entity(r.parent) case final EntityDoc p)
-        if (m.entity(r.child) case final EntityDoc c)
-          if (r.columns.any((ColumnPairDoc x) => p.column(x.parent) == null || c.column(x.child) == null))
-            '${c.qualifiedName} → ${p.qualifiedName}',
+  static String _ends(ModelIndex m, RelationshipDoc r) =>
+      '${m.entity(r.child)?.qualifiedName ?? '?'} → ${m.entity(r.parent)?.qualifiedName ?? '?'}';
+
+  static bool _lacksColumn(ModelIndex m, RelationshipDoc r) {
+    final p = m.entity(r.parent);
+    final c = m.entity(r.child);
+    return p != null && c != null && r.columns.any((ColumnPairDoc x) => p.column(x.parent) == null || c.column(x.child) == null);
+  }
+
+  /// Relationships that name a column which [next] no longer has.
+  List<String> _broken(ModelIndex now, ModelIndex next) => <String>[
+    for (final r in next.model.relationships)
+      if (_lacksColumn(next, r))
+        if (now.relationship(r.id) case final before when before == null || !_lacksColumn(now, before)) _ends(next, r),
   ];
+
+  /// Foreign keys that the database no longer has.
+  List<String> _removed(ModelIndex now, ModelIndex next) => <String>[
+    for (final r in now.model.relationships)
+      if (next.relationship(r.id) == null) _ends(now, r),
+  ];
+
+  /// Keys, indexes and checks of the open model that [next] does not have,
+  /// not even under another name or, for a check, in another spelling.
+  List<String> _removedParts(ModelIndex now, ModelIndex next) {
+    final out = <String>[];
+    for (final e in now.model.entities) {
+      final after = next.entity(e.id);
+      if (after == null) {
+        continue;
+      }
+      String columns(Map<String, Object?> k) => k['columns'] is List<Object?>
+          ? (k['columns']! as List<Object?>).map((Object? id) => e.column('$id')?.name ?? '$id').join(', ')
+          : '';
+      String named(Object? name) => name is String && name.isNotEmpty ? ' $name' : '';
+      // A database tells a unique key, a unique index and a unique column
+      // apart less strictly than a model does.
+      final unique = <String>{
+        for (final c in after.columns)
+          if (c.unique) '${<Object?>[c.id]}',
+        for (final k in after.parts('uniques')) '${k['columns']}',
+        for (final k in after.parts('indexes'))
+          if (k['unique'] == true) '${k['columns']}',
+      };
+      final plain = <String>{
+        for (final k in after.parts('indexes'))
+          if (k['unique'] != true) '${k['columns']}',
+      };
+      for (final (list, what) in const <(String, String)>[('uniques', 'unique key'), ('indexes', 'index')]) {
+        for (final k in e.parts(list)) {
+          if (!(list == 'uniques' || k['unique'] == true ? unique : plain).contains('${k['columns']}')) {
+            out.add('${e.qualifiedName}: $what${named(k['name'])} (${columns(k)})');
+          }
+        }
+      }
+      final checks = after.parts('checks');
+      for (final k in e.parts('checks')) {
+        if (!checks.any(
+          (Map<String, Object?> x) => x['expression'] == k['expression'] || named(x['name']) != '' && x['name'] == k['name'],
+        )) {
+          out.add('${e.qualifiedName}: check${named(k['name'])} ${k['expression']}');
+        }
+      }
+    }
+    return out;
+  }
 
   late final Widget _resultView = _buildResult();
 
@@ -390,10 +449,14 @@ class _ModelImportDialogState extends State<ModelImportDialog> {
   Widget _buildResult() {
     final r = _result!;
     final m = ModelDoc.fromJson(r.modelJson);
+    final next = ModelIndex(m);
+    final now = widget.refresh ? _ctl.index : next;
     final groups = <(String, List<String>, bool)>[
       if (widget.refresh) ...<(String, List<String>, bool)>[
         ('Columns that are removed from the model', r.removedColumns, true),
-        ('Relationships that lose a column', _broken(m), true),
+        ('Relationships that are removed from the model', _removed(now, next), true),
+        ('Relationships that lose a column', _broken(now, next), true),
+        ('Keys, indexes and checks that are not in the database, and are removed', _removedParts(now, next), true),
         ('New tables', r.added, false),
         ('Changed tables', r.changed, false),
       ],
@@ -409,7 +472,8 @@ class _ModelImportDialogState extends State<ModelImportDialog> {
     return _ResultList(
       summary: widget.refresh
           ? _changes
-                ? 'Nothing has changed yet. Columns are those of the database now; descriptions, places and your own relationships stay. '
+                ? 'Nothing has changed yet. Columns, keys, indexes and checks become those of the database; descriptions, places and your own '
+                      'relationships stay. '
                       'Undo brings the model back as it was.'
                 : 'The model already has these tables as they are in the database.'
           : 'Imported ${countOf(m.entities.length, 'table')} and ${countOf(m.relationships.length, 'relationship')} as "${m.name}".',

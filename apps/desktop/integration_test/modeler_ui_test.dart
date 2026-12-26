@@ -293,7 +293,25 @@ void main() {
     await settle();
 
     // 10. Read the database again: what it would remove is named first.
-    await engine.executeOnConnection(source, null, 'ALTER TABLE products DROP COLUMN price; ALTER TABLE products ADD COLUMN sku TEXT', 10);
+    await engine.executeOnConnection(
+      source,
+      null,
+      'ALTER TABLE products DROP COLUMN price; ALTER TABLE products ADD COLUMN sku TEXT; '
+      // The same table without its foreign key to orders.
+      'CREATE TABLE items (order_id INTEGER NOT NULL, product_id INTEGER NOT NULL, quantity INTEGER NOT NULL, '
+      'PRIMARY KEY (order_id, product_id)); '
+      'INSERT INTO items SELECT order_id, product_id, quantity FROM order_items; '
+      'DROP TABLE order_items; ALTER TABLE items RENAME TO order_items',
+      10,
+    );
+    modeler.edit((ModelDoc m) {
+      final p = m.entities.singleWhere((EntityDoc e) => e.name == 'products');
+      p.setPart('indexes', null, <String, Object?>{
+        'name': 'ix_title',
+        'columns': <Object?>[p.columns.singleWhere((ColumnDoc c) => c.name == 'title').id],
+      });
+    });
+    await settle();
     final old = modeler.model!.toJson();
     await tester.tap(find.byTooltip('More'));
     await settle();
@@ -304,6 +322,10 @@ void main() {
     await shot('15-refresh');
     expect(find.text('Columns that are removed from the model'), findsOneWidget);
     expect(find.text('products.price'), findsOneWidget);
+    expect(find.text('Relationships that are removed from the model'), findsOneWidget);
+    expect(find.text('order_items → orders'), findsOneWidget);
+    expect(find.text('products: index ix_title (title)'), findsOneWidget);
+    expect(find.textContaining('unique key'), findsNothing, reason: 'the unique e-mail address is still in the database');
     expect(find.text('reviews'), findsWidgets);
     expect(modeler.model!.toJson(), old, reason: 'nothing changes before it is told to');
     await tester.tap(find.byKey(const ValueKey<String>('import-apply')));
@@ -311,7 +333,7 @@ void main() {
     final products = modeler.model!.entities.singleWhere((EntityDoc e) => e.name == 'products');
     expect(products.columns.map((ColumnDoc c) => c.name), <String>['id', 'title', 'sku']);
     expect(modeler.model!.entity(reviews)!.name, 'reviews', reason: 'a table only the model has stays');
-    expect(modeler.model!.relationships, hasLength(4));
+    expect(modeler.model!.relationships, hasLength(3), reason: 'the suggested one to products and the one drawn by hand stay');
     expect(modeler.errorCount, 0, reason: modeler.issues.map((ModelIssueDto i) => i.message).join('; '));
 
     // 11. Fields that only format 2 has, and a check, go through the engine.
