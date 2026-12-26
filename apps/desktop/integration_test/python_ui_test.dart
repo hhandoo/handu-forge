@@ -9,15 +9,14 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/app.dart';
 import 'package:handu_forge/src/app/app_controller.dart';
-import 'package:handu_forge/src/app/scope.dart';
 import 'package:handu_forge/src/app/shutdown.dart';
 import 'package:handu_forge/src/engine/engine.dart';
 import 'package:handu_forge/src/rust/frb_generated.dart';
-import 'package:handu_forge/src/shell/shell.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../test/prep_test.dart' show QueueDialogs;
+import 'opened.dart';
 
 const String _shots = String.fromEnvironment('HDS_SHOTS');
 
@@ -71,9 +70,7 @@ void main() {
         dialogs: dialogs,
       ),
     );
-    await tester.pump(const Duration(seconds: 2));
-    await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final page = scope.python;
 
     Finder key(String k) => find.byKey(ValueKey<String>(k));

@@ -12,18 +12,18 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/app.dart';
 import 'package:handu_forge/src/app/app_controller.dart';
-import 'package:handu_forge/src/app/scope.dart';
 import 'package:handu_forge/src/catalog/catalog_controller.dart';
 import 'package:handu_forge/src/app/shutdown.dart';
 import 'package:handu_forge/src/engine/engine.dart';
 import 'package:handu_forge/src/rust/frb_generated.dart';
 import 'package:handu_forge/src/scheduler/schedule_draft.dart';
-import 'package:handu_forge/src/shell/shell.dart';
 import 'package:handu_forge/src/source_control/source_control_controller.dart';
 import 'package:handu_forge/src/sql_studio/sql_studio_controller.dart';
 import 'package:handu_forge/src/warehouse/warehouse_controller.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'opened.dart';
 
 const String _shots = String.fromEnvironment('HDS_SHOTS');
 const String _keep = String.fromEnvironment('HDS_TOUR_DIR');
@@ -73,7 +73,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
 
     Future<void> settle() async {
       for (var i = 0; i < 3; i++) {

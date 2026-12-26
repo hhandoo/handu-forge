@@ -8,7 +8,6 @@ import 'package:design_system/design_system.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/app.dart';
 import 'package:handu_forge/src/app/app_controller.dart';
-import 'package:handu_forge/src/app/scope.dart';
 import 'package:handu_forge/src/catalog/catalog_controller.dart';
 import 'package:handu_forge/src/engine/engine.dart';
 import 'package:handu_forge/src/explorer/explorer_tabs.dart';
@@ -16,12 +15,13 @@ import 'package:handu_forge/src/modeler/model_doc.dart';
 import 'package:handu_forge/src/notebooks/notebook_controller.dart';
 import 'package:handu_forge/src/rust/frb_generated.dart';
 import 'package:handu_forge/src/scheduler/schedule_draft.dart';
-import 'package:handu_forge/src/shell/shell.dart';
 import 'package:handu_forge/src/source_control/source_control_controller.dart';
 import 'package:handu_forge/src/sql_studio/sql_studio_controller.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sql_editor/sql_editor.dart';
+
+import 'opened.dart';
 
 /// The tab of a [HdsViewTabs] with this label; other widgets may show the same words.
 Finder viewTab(String label) => find.descendant(of: find.byType(HdsViewTabs), matching: find.text(label));
@@ -49,7 +49,7 @@ void main() {
 
     await tester.pumpWidget(HanduForgeApp(engine: const BridgeEngine(), dataDirOverride: '${tmp.path}/data', checkUpdatesOnLaunch: false));
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     expect(scope.app.status!.info.duckdbVersion, isNotEmpty);
 
     // Project round trip.
@@ -182,7 +182,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final engine = scope.engine;
     final ctl = scope.connections;
 
@@ -332,7 +332,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final engine = scope.engine;
     final conns = scope.connections;
     final modeler = scope.modeler;
@@ -520,7 +520,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final engine = scope.engine;
     final conns = scope.connections;
     final prep = scope.prep;
@@ -621,7 +621,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final engine = scope.engine;
     final conns = scope.connections;
     final pipes = scope.pipelines;
@@ -766,7 +766,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final engine = scope.engine;
     final sched = scope.scheduler;
     expect(await scope.app.createProject(tmp.path, 'Schedules'), isTrue);
@@ -955,7 +955,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final scm = scope.sourceControl;
     Future<void> settle() async {
       for (var i = 0; i < 4; i++) {
@@ -1056,7 +1056,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final wh = scope.warehouse;
     Future<void> settle() async {
       for (var i = 0; i < 4; i++) {
@@ -1220,7 +1220,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final nb = scope.notebooks;
     ValueKey<String> k(String s) => ValueKey<String>(s);
     Future<void> settle() async {
@@ -1405,7 +1405,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final engine = scope.engine;
     final studio = scope.sqlStudio;
     expect(await scope.app.createProject(tmp.path, 'Queries'), isTrue);
@@ -1544,7 +1544,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final engine = scope.engine;
     final cat = scope.catalog;
     ValueKey<String> k(String s) => ValueKey<String>(s);
@@ -1673,7 +1673,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final engine = scope.engine;
     final cat = scope.catalog;
     final lin = cat.lineage;
@@ -1799,7 +1799,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final engine = scope.engine;
     final cat = scope.catalog;
     final q = cat.quality;

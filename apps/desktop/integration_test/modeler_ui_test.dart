@@ -8,14 +8,14 @@ import 'dart:ui' as ui;
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/app.dart';
-import 'package:handu_forge/src/app/scope.dart';
 import 'package:handu_forge/src/engine/engine.dart';
 import 'package:handu_forge/src/modeler/model_canvas.dart';
 import 'package:handu_forge/src/modeler/model_doc.dart';
 import 'package:handu_forge/src/rust/frb_generated.dart';
-import 'package:handu_forge/src/shell/shell.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'opened.dart';
 
 const String _shots = String.fromEnvironment('HDS_SHOTS');
 
@@ -82,7 +82,7 @@ void main() {
       ),
     );
     await settle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final engine = scope.engine;
     final conns = scope.connections;
     final modeler = scope.modeler;
