@@ -275,6 +275,45 @@ fn plan_then_apply() {
     );
 }
 
+/// The folder of an operation that was killed goes with the next operation,
+/// but not while anyone may still need it.
+#[test]
+fn what_a_killed_operation_left_is_removed() {
+    let Some(p) = place() else { return };
+    p.store.create("etl", &p.python, true).expect("create");
+    let stage = p.dir.path().join("stage");
+    let left = stage.join("hds-pip-killed");
+    fs::create_dir_all(left.join("wheels")).expect("left");
+    fs::write(left.join("wheels/aa.whl"), "x").expect("wheel");
+    let other = p.dir.path().join("other");
+    fs::create_dir(&other).expect("other");
+    fs::write(other.join("mine"), "x").expect("mine");
+    symlink(&other, stage.join("hds-pip-link")).expect("link");
+    fs::write(stage.join("notes"), "x").expect("notes");
+    let open = |path: PathBuf| {
+        let mut options = fs::OpenOptions::new();
+        let options = options.read(true).write(true).create(true).truncate(false);
+        options.open(path).expect("open")
+    };
+
+    // Another process works in the folder.
+    let held = open(p.dir.path().join("stage.lock"));
+    held.lock_shared().expect("lock");
+    p.store.export_requirements("etl").expect("export");
+    assert!(left.exists());
+    drop(held);
+    // The app was killed, and its pip goes on: it holds the environment.
+    let pip = open(p.dir.path().join("envs/.locks/busy.lock"));
+    pip.lock().expect("lock");
+    p.store.export_requirements("etl").expect("export");
+    assert!(left.exists());
+    drop(pip);
+
+    p.store.export_requirements("etl").expect("export");
+    assert!(!left.exists());
+    assert!(stage.join("notes").is_file() && other.join("mine").is_file());
+}
+
 #[test]
 fn a_plan_is_refused_when_something_has_changed() {
     let Some(p) = place() else { return };

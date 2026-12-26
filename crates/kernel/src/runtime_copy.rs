@@ -51,10 +51,20 @@ pub fn bytes(runtime: &Path) -> KernelResult<u64> {
     Ok(manifest(runtime)?.bytes())
 }
 
-/// The undamaged copy of `runtime` below `copies`, if there is one.
+/// The copy of `runtime` below `copies`, if there is one that kernels start
+/// on: files that were added to it are no reason for another one, unless
+/// Python runs them at every start ([`integrity::Damage::blocks_kernels`]).
 pub fn existing(runtime: &Path, copies: &Path) -> Option<PathBuf> {
-    let copy = copies.join(integrity::id(runtime)?);
-    matches!(integrity::quick(&copy), Integrity::Ok { .. }).then_some(copy)
+    let id = integrity::id(runtime)?;
+    let copy = copies.join(&id);
+    let good = match integrity::quick(&copy) {
+        Integrity::Ok { id: found } => found == id,
+        Integrity::Changed(damage) => {
+            !damage.blocks_kernels() && integrity::id(&copy).as_deref() == Some(&id)
+        }
+        Integrity::NotBundled | Integrity::NoManifest => false,
+    };
+    good.then_some(copy)
 }
 
 /// Copy `runtime` below `copies`, unless it is there. Every file is
@@ -357,6 +367,75 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    /// Files that were added and that Python does not run by itself do no
+    /// harm: kernels start on such a copy, so it is also good for
+    /// environments.
+    #[test]
+    fn a_copy_with_harmless_added_files_is_used() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let from = dir.path().join("python");
+        let copies = dir.path().join("copies");
+        runtime(&from);
+        let copy = ensure(&from, &copies, &mut OpCtx::default()).expect("copy");
+        fs::write(copy.join("lib/a.pyc"), "x").expect("add");
+        assert_eq!(existing(&from, &copies), Some(copy.clone()));
+        let mut count = 0;
+        let mut ctx = OpCtx::new(CancelToken::new(), |_| count += 1);
+        ensure(&from, &copies, &mut ctx).expect("there");
+        drop(ctx);
+        assert_eq!(count, 0, "nothing is copied");
+        assert!(copy.join("lib/a.pyc").is_file());
+
+        // One that Python runs at every start is not harmless.
+        fs::write(copy.join("lib/sitecustomize.py"), "x").expect("add");
+        assert_eq!(existing(&from, &copies), None);
+        ensure(&from, &copies, &mut OpCtx::default()).expect("again");
+        assert!(!copy.join("lib/sitecustomize.py").exists());
+
+        // Nor is a whole runtime of another version under this name.
+        let other = dir.path().join("other");
+        runtime(&other);
+        let text = fs::read_to_string(other.join(MANIFEST)).expect("manifest");
+        let mut json: serde_json::Value = serde_json::from_str(&text).expect("json");
+        json["links"] = serde_json::json!({});
+        fs::remove_file(other.join("bin/python3")).expect("rm");
+        let mut lines = String::new();
+        for (rel, entry) in json["files"].as_object().expect("files") {
+            let sha = entry[1].as_str().expect("sha");
+            lines.push_str(&format!("file\t{rel}\t{}\t{sha}\n", entry[0]));
+        }
+        json["id"] = hex::encode(Sha256::digest(lines)).into();
+        fs::write(other.join(MANIFEST), json.to_string()).expect("manifest");
+        assert!(matches!(integrity::quick(&other), Integrity::Ok { .. }));
+        fs::remove_dir_all(&copy).expect("rm");
+        fs::rename(&other, &copy).expect("in its place");
+        assert_eq!(existing(&from, &copies), None);
+    }
+
+    /// A kernel locks the copy it runs on also when the folder of the locks
+    /// is not there, say after the data was moved.
+    #[test]
+    fn a_kernel_locks_its_copy_without_the_folder_of_the_locks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let from = dir.path().join("python");
+        let copies = dir.path().join("copies");
+        runtime(&from);
+        let copy = ensure(&from, &copies, &mut OpCtx::default()).expect("copy");
+        fs::remove_dir_all(copies.join(crate::lock::LOCKS)).expect("rm");
+        let lease = crate::lock::for_kernel(&copy.join("bin/python3")).expect("lock");
+        assert!(lease.is_some());
+        let e = lock_one(&copy).expect_err("in use");
+        assert!(e.to_string().contains("in use"), "{e}");
+        drop(lease);
+        lock_one(&copy).expect("free");
+
+        // The installed runtime itself is no copy, and nothing is made
+        // beside it.
+        let lease = crate::lock::for_kernel(&from.join("bin/python3")).expect("no lock");
+        assert!(lease.is_none());
+        assert!(!dir.path().join(crate::lock::LOCKS).exists());
     }
 
     #[test]

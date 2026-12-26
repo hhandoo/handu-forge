@@ -517,10 +517,13 @@ fn state_of(packages: &[Package]) -> String {
     hex::encode(h.finalize())
 }
 
+/// How the names of the folders of [`private_folder`] begin.
+pub(crate) const PRIVATE: &str = "hds-pip-";
+
 /// A new folder that only this user can open, removed when dropped.
 pub(crate) fn private_folder(parent: Option<&Path>) -> KernelResult<tempfile::TempDir> {
     let mut builder = tempfile::Builder::new();
-    builder.prefix("hds-pip-");
+    builder.prefix(PRIVATE);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1293,6 +1296,7 @@ impl EnvStore {
         source: &Source,
         ctx: &mut OpCtx,
     ) -> KernelResult<Plan> {
+        let _stage = self.use_stage();
         let env = self.readable(env)?;
         let record = EnvRecord::read_or_derive(&env.dir, &env.name, self.protected());
         plan_in(&env, &record, request, source, self.stage(), ctx)
@@ -1302,6 +1306,7 @@ impl EnvStore {
     /// changed since, or is in use. It can be stopped until
     /// [`Phase::Installing`].
     pub fn apply(&self, plan: &Plan, ctx: &mut OpCtx) -> KernelResult<Applied> {
+        let _stage = self.use_stage();
         let target = self.target(&plan.env)?;
         let record = EnvRecord::read_or_derive(target.dir(), target.name(), self.protected());
         apply_in(target.env(), target.lock(), record, plan, self.stage(), ctx)
@@ -1367,6 +1372,7 @@ impl EnvStore {
     /// not write the local file paths wheels were installed from).
     pub fn export_requirements(&self, name: &str) -> KernelResult<String> {
         let env = self.readable(name)?;
+        let _stage = self.use_stage();
         let work = private_folder(self.stage())?;
         let mut cmd = pip(&env);
         cmd.current_dir(work.path())

@@ -19,7 +19,7 @@ use serde::Deserialize;
 
 use crate::error::{KernelError, KernelResult};
 use crate::integrity;
-use crate::lock::{self, EnvLock, LockState};
+use crate::lock::{self, EnvLock, LockState, StageLock};
 use crate::ops::{self, OpCtx, Phase, Request, Source};
 use crate::python::{self, PythonInfo};
 use crate::record::{self, Base, EnvRecord};
@@ -543,6 +543,13 @@ impl EnvStore {
         self.stage.as_deref()
     }
 
+    /// For the length of an operation with files in the stage folder. First
+    /// the folders of operations that were killed are removed, if nobody
+    /// works there.
+    pub(crate) fn use_stage(&self) -> Option<StageLock> {
+        StageLock::hold(self.stage()?, &self.root)
+    }
+
     pub fn path(&self, name: &str) -> KernelResult<PathBuf> {
         validate_name(name)?;
         Ok(self.root.join(name))
@@ -928,6 +935,7 @@ impl EnvStore {
             return Err(KernelError::NotFound(format!("environment {name:?}")));
         }
         let (base, info) = self.usable_base(&how.base, how.copy_runtime, ctx)?;
+        let _stage = self.use_stage();
         let lock = EnvLock::exclusive(&self.root, name)?;
         let _deleted = self.lock_deleted(false)?;
         let old = EnvRecord::read_or_derive(&dir, name, &self.protected);
@@ -985,6 +993,7 @@ impl EnvStore {
         }
         let (base, info) = self.usable_base(&python::interpreter_in(&dir), false, ctx)?;
         let own = packages_on_disk(&dir);
+        let _stage = self.use_stage();
         let stage = ops::private_folder(self.stage())?;
         let new = Making {
             base,

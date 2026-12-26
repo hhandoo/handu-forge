@@ -159,8 +159,9 @@ pub(crate) fn check_not_changing(root: &Path, name: &str) -> KernelResult<()> {
 }
 
 /// The lock a kernel on `python` holds, when `python` belongs to one of the
-/// app's environments or is a private copy of the bundled Python (its
-/// folder's neighbour is `.locks`). Taken where kernels start, so that no
+/// app's environments (its folder's neighbour is `.locks`) or is a private
+/// copy of the bundled Python (its folder has the name of its manifest's
+/// id; without `.locks`, the folder is made). Taken where kernels start, so that no
 /// caller can forget it.
 pub(crate) fn for_kernel(python: &Path) -> KernelResult<Option<EnvLock>> {
     let folder = match crate::target::venv_config(python) {
@@ -173,7 +174,8 @@ pub(crate) fn for_kernel(python: &Path) -> KernelResult<Option<EnvLock>> {
     let (Some(root), Some(name)) = (env.parent(), env.file_name().and_then(|n| n.to_str())) else {
         return Ok(None);
     };
-    if !root.join(LOCKS).is_dir() {
+    let is_copy = || crate::integrity::id(&env).as_deref() == Some(name);
+    if !root.join(LOCKS).is_dir() && !is_copy() {
         return Ok(None);
     }
     match EnvLock::shared(root, name) {
@@ -183,6 +185,77 @@ pub(crate) fn for_kernel(python: &Path) -> KernelResult<Option<EnvLock>> {
         Err(e) => {
             tracing::warn!("the kernel runs without a lock on its environment: {e}");
             Ok(None)
+        }
+    }
+}
+
+/// Held by an operation that has files in the stage folder. The lock is
+/// beside that folder: `<stage>.lock`.
+#[derive(Debug)]
+pub(crate) struct StageLock {
+    file: File,
+}
+
+impl StageLock {
+    /// Remove what killed operations left in `stage`, unless someone may
+    /// still need it, and hold the folder. `None` where locks are not
+    /// supported: then nobody removes anything. `root` is the folder of the
+    /// environments.
+    pub(crate) fn hold(stage: &Path, root: &Path) -> Option<Self> {
+        let mut path = stage.as_os_str().to_owned();
+        path.push(".lock");
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        fs::create_dir_all(stage.parent()?).ok()?;
+        let file = options.open(PathBuf::from(path)).ok()?;
+        if file.try_lock().is_ok() {
+            // A pip that goes on after the app was killed reads its files
+            // from there. It holds the lock of its environment.
+            if !any_changing(root) {
+                remove_private_folders(stage);
+            }
+            let _ = file.unlock();
+        }
+        // Whoever holds it alone is removing such folders, and has soon
+        // finished.
+        file.lock_shared().ok()?;
+        Some(Self { file })
+    }
+}
+
+impl Drop for StageLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+/// Whether some environment below `root` is being changed.
+fn any_changing(root: &Path) -> bool {
+    let entries = match fs::read_dir(root.join(LOCKS)) {
+        Ok(e) => e,
+        // Not known, so there may be one.
+        Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
+    };
+    entries.flatten().any(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        name.strip_suffix(".lock")
+            .is_some_and(|name| state(root, name) == LockState::Exclusive)
+    })
+}
+
+/// What cannot be removed now stays for the next operation.
+fn remove_private_folders(stage: &Path) {
+    for entry in fs::read_dir(stage).into_iter().flatten().flatten() {
+        let ours = entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(crate::ops::PRIVATE);
+        // Not a link: its type is its own here.
+        if ours
+            && entry.file_type().is_ok_and(|t| t.is_dir())
+            && let Err(e) = fs::remove_dir_all(entry.path())
+        {
+            tracing::warn!("the files of an earlier operation could not be removed: {e}");
         }
     }
 }
