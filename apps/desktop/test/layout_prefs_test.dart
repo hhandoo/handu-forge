@@ -12,4 +12,13 @@ void main() {
     expect(read, off);
     expect(read.hashCode, off.hashCode);
   });
+
+  test('the width of the list of tables is remembered', () {
+    expect(LayoutPrefs.fromJson('{}').modelerTablesWidth, LayoutPrefs.defaultModelerTablesWidth);
+    final wide = const LayoutPrefs().copyWith(modelerTablesWidth: 312);
+    expect(wide, isNot(const LayoutPrefs()));
+    expect(wide.copyWith(navCollapsed: true).modelerTablesWidth, 312);
+    expect(LayoutPrefs.fromJson(wide.toJson()), wide);
+    expect(LayoutPrefs.fromJson('{"modelerTablesWidth": "wide"}').modelerTablesWidth, LayoutPrefs.defaultModelerTablesWidth);
+  });
 }

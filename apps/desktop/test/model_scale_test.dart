@@ -254,6 +254,23 @@ void main() {
     expect(find.byType(ModelTableList).hitTestable(), findsOneWidget);
   });
 
+  testWidgets('the list keeps its width when the page is left and in the preferences', (WidgetTester tester) async {
+    final scope = await open(tester);
+    double width() => tester.getSize(find.byType(ModelTableList)).width;
+    final before = width();
+    final edge = tester.getRect(find.byType(ModelTableList));
+    await tester.dragFrom(edge.centerRight + const Offset(2, 0), const Offset(90, 0), kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    final wide = width();
+    expect(wide, greaterThan(before + 40));
+    expect(scope.app.layout.modelerTablesWidth, wide);
+    scope.app.setWorkspace(Workspace.home);
+    await tester.pumpAndSettle();
+    scope.app.setWorkspace(Workspace.modeler);
+    await tester.pumpAndSettle();
+    expect(width(), wide);
+  });
+
   testWidgets('Enter in the search goes from match to match', (WidgetTester tester) async {
     final scope = await open(tester);
     final field = find.byKey(const ValueKey<String>('model-search'));

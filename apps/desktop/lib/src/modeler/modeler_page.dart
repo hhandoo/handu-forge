@@ -247,7 +247,6 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
 
   /// Null: shown when the model has many tables and there is room.
   bool? _tablesOpen;
-  double _tablesWidth = 230;
 
   /// How many relationships away from the selection tables are still shown
   /// clearly; 0 shows all.
@@ -446,8 +445,8 @@ class _ModelEditorViewState extends State<_ModelEditorView> {
             ),
           Expanded(
             child: ResizableSplit(
-              initialExtent: _tablesWidth,
-              onExtentChanged: (double w) => _tablesWidth = w,
+              initialExtent: app.layout.modelerTablesWidth,
+              onExtentChanged: (double w) => app.updateLayout(app.layout.copyWith(modelerTablesWidth: w)),
               collapsedFirst: !showTables,
               minFirst: 160,
               minSecond: 505,
