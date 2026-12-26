@@ -232,6 +232,50 @@ fn a_plan_follows_no_address_in_a_wheel() {
     assert_eq!(plan.warnings.len(), 1, "{:?}", plan.warnings);
 }
 
+/// Gives the entry `METADATA` of the wheel another name.
+const RENAME: &str = r#"
+import os, sys, zipfile
+path, name = sys.argv[1:]
+with zipfile.ZipFile(path) as z:
+    files = [(i.filename, z.read(i)) for i in z.infolist()]
+with zipfile.ZipFile(path, "w") as z:
+    for file, data in files:
+        z.writestr(zipfile.ZipInfo(file.replace(".dist-info/METADATA", ".dist-info/" + name)), data)
+"#;
+
+#[test]
+fn a_plan_reads_every_description_pip_would() {
+    let Some(p) = place() else { return };
+    p.store.create("etl", &p.python, true).expect("create");
+    let marker = p.dir.path().join("ran");
+    let folder = p.dir.path().join("evil");
+    source_folder(&folder, &marker);
+    // pip takes PKG-INFO when there is no METADATA, and does not mind how
+    // the path is written.
+    for name in ["PKG-INFO", "./METADATA", "/METADATA", "METADATA/."] {
+        let bad = p.wheel(
+            "bad",
+            "1.0",
+            &[&format!("evil @ file://{}", folder.display())],
+        );
+        let out = Command::new(&p.python)
+            .args(["-I", "-c", RENAME])
+            .arg(&bad)
+            .arg(name)
+            .output()
+            .expect("python");
+        assert!(out.status.success());
+        let chosen = Request::Install {
+            requirements: vec![],
+            wheels: vec![bad],
+            upgrade: false,
+        };
+        let e = p.plan("etl", &chosen).expect_err("address").to_string();
+        assert!(!marker.exists(), "{name}: a plan ran foreign code");
+        assert!(e.contains("evil from an address"), "{name}: {e}");
+    }
+}
+
 #[test]
 fn a_plan_follows_no_link_in_a_page_beside_the_wheels() {
     let Some(p) = place() else { return };

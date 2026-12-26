@@ -374,7 +374,11 @@ def problem(path):
         with zipfile.ZipFile(path) as z:
             # Every entry, also a second one with the same name.
             for i in z.infolist():
-                if not i.filename.replace("\\", "/").lower().endswith(".dist-info/metadata"):
+                top, _, rest = i.filename.replace("\\", "/").partition("/")
+                # pip takes PKG-INFO when METADATA is missing or empty, and
+                # reads the path as this does: `./METADATA` is METADATA.
+                last = pathlib.PurePosixPath(rest).name.lower()
+                if not top.lower().endswith(".dist-info") or last not in ("metadata", "pkg-info"):
                     continue
                 if i.file_size > 32 * 1024 * 1024:
                     return "its description is too large"
