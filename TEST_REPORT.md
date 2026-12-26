@@ -2813,4 +2813,10 @@ It was a fault of the app and not of the test (HDS-209). Two reviews by separate
 | `cargo clippy --workspace --all-targets`, `cargo +1.89 check --workspace`, `cargo fmt` | pass |
 | `scripts/dev/cross-check.sh` (compile and lint only, Windows and macOS) | pass |
 
-MySQL and MariaDB were not run again here; their code did not change.
+### The second CI run, 2026-12-27
+
+CI run [52010743985](https://github.com/hhandoo/handu-forge/actions/runs/52010743985) on `04ddab6`: the `Rust` job **failed** again in "Connectors against PostgreSQL and MySQL 8", for another reason. The connector tests passed (83, those of HDS-209 among them), and those of the modeler and governance. Then the linker crashed with "Bus error" while it built the tests of `hds-service`; most likely the disk was full (HDS-253). MariaDB, Rust 1.89, App, Windows and macOS did not run.
+
+Measured here: `tests/runtime.rs` of `hds-service` takes 1.38 GB with CI's settings and 0.24 GB without debugging data.
+
+Before the next push, all steps of the Rust job on the Linux computer, without debugging data: `scripts/dev/verify-local.sh rust`: pass. The workspace 924 passed and 0 failed; PostgreSQL 16 and MySQL 8.4 145 (connectors, modeler, governance, service); MariaDB 11.4 20; Rust 1.89.

@@ -54,6 +54,9 @@ env:
   CARGOKIT_TOOLCHAIN: "1.100.1"
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # Debugging data made each test program several times larger, and the Rust
+  # job ran out of disk space (HDS-253). Panics still name file and line.
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
   rust:
@@ -155,6 +158,9 @@ jobs:
         env:
           CARGO_TARGET_DIR: target-msrv
         run: cargo +1.89 check --workspace --locked
+      - name: Free disk space at the end
+        if: always()
+        run: df -h .
 
   app:
     name: App (Flutter, end-to-end, release bundle)
@@ -271,6 +277,9 @@ jobs:
           pub-cache: true
       - name: Rust tests
         run: cargo test --workspace --locked --no-fail-fast
+      - name: Free disk space after the tests
+        if: always()
+        run: df -h .
       - name: Build the app (release)
         # The update source only here, as in the app job.
         env:
@@ -318,6 +327,9 @@ jobs:
           pub-cache: true
       - name: Rust tests
         run: cargo test --workspace --locked --no-fail-fast
+      - name: Free disk space after the tests
+        if: always()
+        run: df -h .
       - name: Build the app (release)
         # The update source only here, as in the app job.
         env:
