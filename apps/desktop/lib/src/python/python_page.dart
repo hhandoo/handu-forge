@@ -796,7 +796,8 @@ class _EnvDetail extends StatefulWidget {
 class _EnvDetailState extends State<_EnvDetail> {
   int _tab = 0;
   final TextEditingController _filter = TextEditingController();
-  late final TextEditingController _note = TextEditingController(text: widget.env.note);
+  late final TextEditingController _note = TextEditingController(text: _ctl.noteOf(_env))
+    ..addListener(() => _ctl.typeNote(_env.name, _note.text));
 
   PythonController get _ctl => widget.controller;
   PythonEnvDto get _env => widget.env;

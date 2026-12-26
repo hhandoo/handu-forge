@@ -485,21 +485,21 @@ class _InstallDialogState extends State<InstallDialog> with _WheelFolders<Instal
   bool _upgrade = false;
 
   Future<void> _addFile() async {
-    final dialogs = AppScope.of(context).dialogs;
-    final p = widget.fromRequirements
-        ? await dialogs.openLocation(label: 'Requirements file', extensions: const <String>['txt'])
-        : await dialogs.openLocation(label: 'Wheel files', extensions: const <String>['whl']);
-    if (p == null || !mounted) {
+    if (widget.fromRequirements) {
+      final p = await AppScope.of(context).dialogs.openLocation(label: 'Requirements file', extensions: const <String>['txt']);
+      if (p != null && mounted) {
+        setState(
+          () => _files
+            ..clear()
+            ..add(p),
+        );
+      }
       return;
     }
-    setState(() {
-      if (widget.fromRequirements) {
-        _files.clear();
-      }
-      if (!_files.contains(p)) {
-        _files.add(p);
-      }
-    });
+    final found = await widget.controller.pickWheels();
+    if (mounted) {
+      setState(() => _files.addAll(found.where((String p) => !_files.contains(p)).toList()));
+    }
   }
 
   void _review() {
@@ -539,7 +539,7 @@ class _InstallDialogState extends State<InstallDialog> with _WheelFolders<Instal
               name: 'file',
               label: 'Wheel files',
               help: 'Packages as .whl files.',
-              add: 'Add wheel file…',
+              add: 'Add wheel files…',
               paths: _files,
               onAdd: _addFile,
               onRemove: (String p) => setState(() => _files.remove(p)),

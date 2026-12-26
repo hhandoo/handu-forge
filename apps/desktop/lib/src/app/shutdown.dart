@@ -30,6 +30,7 @@ Future<List<UnsavedWork>> saveOpenWork(AppScope scope, {Duration limit = const D
     bounded(scope.pipelines.flush()),
     bounded(scope.modeler.flush()),
     bounded(scope.openTabs.save()),
+    bounded(scope.python.flushNotes()),
   ]);
   final sqlStudio = scope.sqlStudio.tabs.isNotEmpty || scope.explorer.tabs.isEmpty;
   final work = <UnsavedWork>[
@@ -41,6 +42,14 @@ Future<List<UnsavedWork>> saveOpenWork(AppScope scope, {Duration limit = const D
       what: 'The list of open files and SQL tabs, with the SQL in them,',
       workspace: sqlStudio ? Workspace.sqlStudio : Workspace.explorer,
       error: scope.openTabs.saveError,
+    ),
+    UnsavedWork(
+      what: switch (scope.python.unsavedNote) {
+        (final String env, _) => 'The note of the environment "$env"',
+        null => 'A note of a Python environment',
+      },
+      workspace: Workspace.python,
+      error: scope.python.unsavedNote?.$2,
     ),
   ];
   return <UnsavedWork>[

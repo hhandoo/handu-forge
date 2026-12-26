@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/app.dart';
 import 'package:handu_forge/src/app/app_controller.dart';
 import 'package:handu_forge/src/app/scope.dart';
+import 'package:handu_forge/src/app/shutdown.dart';
 import 'package:handu_forge/src/engine/engine.dart';
 import 'package:handu_forge/src/python/python_controller.dart';
 import 'package:handu_forge/src/python/python_dialogs.dart';
@@ -27,6 +28,15 @@ class _Engine extends FakeEngine {
   String? envsFailure;
   Completer<void>? projectGate;
   Completer<void>? envsGate;
+  Object? noteError;
+
+  @override
+  Future<void> pythonEnvSetNote(String name, String note) async {
+    if (noteError case final Object e) {
+      throw e;
+    }
+    await super.pythonEnvSetNote(name, note);
+  }
 
   @override
   Future<List<PythonEnvDto>> pythonEnvs() async {
@@ -509,22 +519,32 @@ void main() {
       final engine = _Engine()
         ..addPythonEnv('etl')
         ..pythonPlanWarnings = const <String>['other 1.0 needs polars<1'];
-      final dialogs = QueueDialogs()
-        ..opens.add('/w/polars-1.35.2-py3-none-any.whl')
-        ..folders.add('/w/more');
-      await pumpPython(tester, engine, dialogs: dialogs);
+      final dialogs = QueueDialogs()..folders.add('/w/more');
+      final scope = await pumpPython(tester, engine, dialogs: dialogs);
+      const polars = '/w/polars-1.35.2-py3-none-any.whl';
+      const orjson = '/w/orjson-3.11.4-py3-none-any.whl';
+      final picks = <List<String>>[
+        const <String>[],
+        const <String>[polars, orjson],
+        const <String>[orjson],
+      ];
+      scope.python.pickWheels = () async => picks.removeAt(0);
       await tap(tester, 'py-install-wheels');
       expect(enabled(tester, 'py-install-review'), isFalse);
+      await tap(tester, 'py-add-file');
+      expect(enabled(tester, 'py-install-review'), isFalse, reason: 'the dialog was closed');
+      await tap(tester, 'py-add-file');
       await tap(tester, 'py-add-file');
       await tap(tester, 'py-add-folder');
       await tap(tester, 'py-install-review');
       final plan = engine.plans.single;
-      expect((plan.wheels.single, plan.findLinks.single), ('/w/polars-1.35.2-py3-none-any.whl', '/w/more'));
+      expect(plan.wheels, <String>[polars, orjson], reason: 'several at once, and none twice');
+      expect(plan.findLinks.single, '/w/more');
       expect(byKey('py-plan-polars'), findsOneWidget);
       expect(find.text('other 1.0 needs polars<1'), findsOneWidget);
       expect(find.textContaining('size is not known'), findsOneWidget);
       expect(engine.calls.where((String c) => c.startsWith('pythonApply')), isEmpty);
-      expect(find.text('Install 1 package'), findsOneWidget);
+      expect(find.text('Install 2 packages'), findsOneWidget);
       await tap(tester, 'py-apply');
       expect(byKey('py-pkg-polars'), findsOneWidget);
     });
@@ -801,6 +821,81 @@ void main() {
       await tap(tester, 'py-note-save');
       expect(engine.pythonEnvNotes['etl'], 'For orders');
       expect(enabled(tester, 'py-note-save'), isFalse);
+    });
+
+    testWidgets('a note that is not saved stays while other environments and pages are shown', (WidgetTester tester) async {
+      final engine = _Engine()
+        ..addPythonEnv('etl')
+        ..addPythonEnv('web');
+      final scope = await pumpPython(tester, engine);
+      String shown() => tester.widget<TextField>(byKey('py-note')).controller!.text;
+      Future<void> details(String env) async {
+        scope.python.selectEnv(env);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Details'));
+        await tester.pumpAndSettle();
+      }
+
+      await details('etl');
+      await tester.enterText(byKey('py-note'), 'For orders');
+      await details('web');
+      expect(shown(), '');
+      scope.app.setWorkspace(Workspace.home);
+      await tester.pumpAndSettle();
+      scope.app.setWorkspace(Workspace.python);
+      await tester.pumpAndSettle();
+      await details('etl');
+      expect(shown(), 'For orders');
+      expect(engine.pythonEnvNotes['etl'] ?? '', '', reason: 'nobody saved it');
+      await tap(tester, 'py-note-save');
+      expect(engine.pythonEnvNotes['etl'], 'For orders');
+      await details('web');
+      await details('etl');
+      expect(shown(), 'For orders');
+      expect(enabled(tester, 'py-note-save'), isFalse);
+    });
+
+    testWidgets('a typed note goes with an environment that is removed, and not to a new one of its name', (WidgetTester tester) async {
+      final engine = _Engine()..addPythonEnv('etl');
+      final scope = await pumpPython(tester, engine);
+      await tester.tap(find.text('Details'));
+      await tester.pumpAndSettle();
+      await tester.enterText(byKey('py-note'), 'For orders');
+      expect(await scope.python.retire('etl'), isTrue);
+      await tester.pumpAndSettle();
+      expect(engine.pythonEnvNotes['etl'], 'For orders');
+      engine.pythonEnvNotes.remove('etl');
+      engine.addPythonEnv('etl');
+      await scope.python.refresh();
+      await tester.pumpAndSettle();
+      expect(scope.python.noteOf(scope.python.env('etl')!), '');
+    });
+
+    testWidgets('closing the app saves a note, and asks when that fails', (WidgetTester tester) async {
+      final engine = _Engine()
+        ..addPythonEnv('etl')
+        ..addPythonEnv('web');
+      final scope = await pumpPython(tester, engine);
+      scope.python.selectEnv('etl');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Details'));
+      await tester.pumpAndSettle();
+      await tester.enterText(byKey('py-note'), 'For orders');
+      scope.python.selectEnv('web');
+      await tester.pumpAndSettle();
+
+      engine.noteError = Exception('the disk is full');
+      final unsaved = await tester.runAsync(() => saveOpenWork(scope));
+      expect(unsaved!.map((UnsavedWork w) => (w.what, w.workspace, w.error)), <Object>[
+        ('The note of the environment "etl"', Workspace.python, 'the disk is full'),
+      ]);
+      engine.noteError = null;
+      expect(await tester.runAsync(() => saveOpenWork(scope)), isEmpty);
+      expect(engine.pythonEnvNotes['etl'], 'For orders');
+      final saves = engine.calls.where((String c) => c.startsWith('pythonEnvSetNote')).length;
+      expect(await tester.runAsync(() => saveOpenWork(scope)), isEmpty);
+      expect(engine.calls.where((String c) => c.startsWith('pythonEnvSetNote')).length, saves, reason: 'there is nothing left to save');
+      await tester.pumpAndSettle();
     });
   });
 

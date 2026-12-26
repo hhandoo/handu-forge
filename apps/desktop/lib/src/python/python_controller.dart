@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:file_selector/file_selector.dart' show XTypeGroup, openFiles;
 import 'package:flutter/foundation.dart';
 
 import '../app/app_controller.dart';
@@ -161,6 +162,18 @@ class PythonController extends ChangeNotifier {
   /// Told when the Python or the environments may have changed, for pages
   /// that keep a list of their own.
   VoidCallback? onChanged;
+
+  /// Asks for wheel files, several at once; none when the person cancels.
+  Future<List<String>> Function() pickWheels = _openWheels;
+
+  static Future<List<String>> _openWheels() async => <String>[
+    for (final f in await openFiles(
+      acceptedTypeGroups: const <XTypeGroup>[
+        XTypeGroup(label: 'Wheel files', extensions: <String>['whl']),
+      ],
+    ))
+      f.path,
+  ];
 
   /// The notebook that is open, and its environment. It is not read again
   /// here: the engine would take that for the editor having read it, and
@@ -661,7 +674,55 @@ class PythonController extends ChangeNotifier {
   /// Compares every file of the Python that came with the app.
   Future<bool> checkBundled() => _act('Checking the bundled Python…', () async => integrity = await engine.pythonIntegrity(full: true));
 
-  Future<bool> setNote(String name, String note) => _act('Saving…', () => engine.pythonEnvSetNote(name, note), after: refresh);
+  /// Notes that were typed and not saved, by environment. They stay while
+  /// other environments and pages are shown.
+  final Map<String, String> _typedNotes = <String, String>{};
+
+  /// The note of [e] as the person left it.
+  String noteOf(PythonEnvDto e) => _typedNotes[e.name] ?? e.note;
+
+  /// Keeps what is typed as the note of [name], until it is saved.
+  void typeNote(String name, String text) {
+    if (text.trim() == env(name)?.note) {
+      _typedNotes.remove(name);
+    } else {
+      _typedNotes[name] = text;
+    }
+  }
+
+  Future<void> _saveNote(String name, String note) async {
+    await engine.pythonEnvSetNote(name, note);
+    if (_typedNotes[name]?.trim() == note) {
+      _typedNotes.remove(name);
+    }
+  }
+
+  Future<bool> setNote(String name, String note) => _act('Saving…', () => _saveNote(name, note), after: refresh);
+
+  /// The environment whose note [flushNotes] could not save, and why.
+  (String, String)? unsavedNote;
+
+  /// Saves the notes that were typed, for an app that is about to close.
+  /// False when one could not be saved; [unsavedNote] says which.
+  Future<bool> flushNotes() async {
+    unsavedNote = null;
+    var saved = false;
+    for (final MapEntry(key: name, value: text) in Map<String, String>.of(_typedNotes).entries) {
+      if (env(name) == null) {
+        continue; // Another program removed it.
+      }
+      try {
+        await _saveNote(name, text.trim());
+        saved = true;
+      } catch (e) {
+        unsavedNote ??= (name, describeError(e));
+      }
+    }
+    if (saved && !_disposed) {
+      unawaited(refresh()); // For an app that stays open.
+    }
+    return unsavedNote == null;
+  }
 
   Future<bool> acceptBase(String name) => _act('Saving…', () => engine.pythonEnvAcceptBase(name), after: _changed);
 
@@ -671,6 +732,10 @@ class PythonController extends ChangeNotifier {
   });
 
   Future<bool> retire(String name) => _act('Removing…', () async {
+    // It goes with the environment, and comes back with it.
+    if (_typedNotes[name] case final String typed) {
+      await _saveNote(name, typed.trim());
+    }
     await engine.pythonEnvRetire(name);
     app.notify('Environment "$name" is in the deleted environments');
   }, after: _changed);
