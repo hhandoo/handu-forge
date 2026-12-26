@@ -132,5 +132,8 @@ fi
 exit 0
 PRERM
 chmod 0755 "$deb/DEBIAN/prerm"
+# After an upgrade: end a runtime that systemd started again on the old program
+# while dpkg was still unpacking (scripts/ci/test-deb-upgrade.sh).
+install -m 0755 "$assets/postinst" "$deb/DEBIAN/postinst"
 dpkg-deb --build --root-owner-group "$deb" "$out/$name.deb"
 ls -l "$out"

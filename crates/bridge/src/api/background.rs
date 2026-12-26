@@ -260,6 +260,21 @@ fn unit_names_unsafe_program(unit: &str) -> bool {
         })
 }
 
+/// What to say when the start-up entry runs another version than this app,
+/// as an AppImage's private copy does after the AppImage was replaced. The
+/// schedules then run without what changed since, such as the locks on
+/// Python environments. Nothing about an entry the app did not write.
+fn other_version(dto: &BackgroundRuntimeDto) -> Option<String> {
+    let running = dto.version.as_deref()?;
+    (dto.service_ours && running != hds_core::APP_VERSION).then(|| {
+        format!(
+            "Version {running} of the background runtime runs the schedules, and this app is \
+             version {}. Click Remove, then Start with the system, to use this version",
+            hds_core::APP_VERSION
+        )
+    })
+}
+
 /// The start-up adapter of this platform. `HDS_SYSTEMD_UNIT_DIR`,
 /// `HDS_SYSTEMCTL` and `HDS_LOGINCTL` replace its folder and commands
 /// (for tests, in debug builds only).
@@ -303,13 +318,13 @@ pub(crate) fn runtime_control(
     }
 }
 
-pub fn background_runtime_status() -> Result<BackgroundRuntimeDto> {
-    // Only Linux has a start-up adapter; the packages for Windows and macOS
-    // do not carry the runtime (ADR-0060).
-    let supported = cfg!(target_os = "linux");
-    let mut dto = BackgroundRuntimeDto {
-        supported,
-        binary_path: binary().map(|p| p.display().to_string()),
+/// The state before anything was asked.
+fn not_found(binary_path: Option<String>) -> BackgroundRuntimeDto {
+    BackgroundRuntimeDto {
+        // Only Linux has a start-up adapter; the packages for Windows and
+        // macOS do not carry the runtime (ADR-0060).
+        supported: cfg!(target_os = "linux"),
+        binary_path,
         start_mode: "unsupported".into(),
         service_manager: None,
         service_installed: false,
@@ -323,7 +338,11 @@ pub fn background_runtime_status() -> Result<BackgroundRuntimeDto> {
         leader: false,
         runs_in_progress: 0,
         problem: None,
-    };
+    }
+}
+
+pub fn background_runtime_status() -> Result<BackgroundRuntimeDto> {
+    let mut dto = not_found(binary().map(|p| p.display().to_string()));
     if let Some(a) = adapter() {
         let st = a.status();
         dto.start_mode = st.mode.token().into();
@@ -348,6 +367,9 @@ pub fn background_runtime_status() -> Result<BackgroundRuntimeDto> {
             dto.running = true;
             dto.pid = v["pid"].as_u64().and_then(|p| u32::try_from(p).ok());
             dto.version = v["version"].as_str().map(str::to_string);
+            if dto.service_problem.is_none() {
+                dto.service_problem = other_version(&dto);
+            }
             dto.started_at = v["started_at"].as_str().map(str::to_string);
             dto.leader = v["leader"].as_bool().unwrap_or(false);
             dto.runs_in_progress = v["running"]
@@ -492,6 +514,20 @@ mod tests {
         let set = std::ffi::OsString::from("/home/me/handu.AppImage");
         assert!(temporary_location(deb, Some(&set)).is_some());
         assert!(temporary_location(deb, Some(std::ffi::OsStr::new(""))).is_none());
+    }
+
+    #[test]
+    fn a_runtime_of_another_version_is_named() {
+        let mut dto = not_found(None);
+        assert_eq!(other_version(&dto), None);
+        dto.service_ours = true;
+        dto.version = Some(hds_core::APP_VERSION.into());
+        assert_eq!(other_version(&dto), None);
+        dto.version = Some("0.2.1-old".into());
+        let said = other_version(&dto).expect("another version");
+        assert!(said.contains("0.2.1-old") && said.contains(hds_core::APP_VERSION));
+        dto.service_ours = false;
+        assert_eq!(other_version(&dto), None);
     }
 
     /// A temporary folder in the source tree, whose folders only their
