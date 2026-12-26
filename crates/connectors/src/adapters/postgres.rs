@@ -21,11 +21,17 @@ use hds_file_engine::sql_text::{
 };
 use parking_lot::Mutex;
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll, ready};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
 use tokio::runtime::Runtime;
 use tokio_postgres::error::SqlState;
+use tokio_postgres::tls::MakeTlsConnect;
 use tokio_postgres::{CancelToken, Client, Config, NoTls, SimpleQueryMessage, SimpleQueryStream};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
@@ -33,6 +39,30 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 enum Tls {
     None,
     Rustls(MakeRustlsConnect),
+}
+
+/// The address that a connection really uses. A name can lead to several
+/// servers, and only this one knows the connection's queries.
+#[derive(Clone, Debug, PartialEq)]
+enum Address {
+    Ip(IpAddr),
+    /// The folder of the server's socket.
+    #[cfg(unix)]
+    Socket(std::path::PathBuf),
+}
+
+/// An open connection, and what it takes to stop its queries.
+struct Session {
+    client: Client,
+    stop: StopRequest,
+}
+
+impl std::ops::Deref for Session {
+    type Target = Client;
+
+    fn deref(&self) -> &Client {
+        &self.client
+    }
 }
 
 /// Opens servers that speak the PostgreSQL protocol.
@@ -58,24 +88,29 @@ pub(crate) struct PgConnector {
     rt: Runtime,
     policy: NetworkPolicy,
     base: Config,
+    /// As entered; `address` in [`StopRequest`] is what it led to.
+    host: String,
+    port: u16,
     tls: Tls,
     read_only: bool,
     default_db: String,
     /// `server_version_num`: 160004 is 16.4.
     version: i32,
-    clients: HashMap<String, Client>,
+    clients: HashMap<String, Session>,
     cancel: Arc<PgCancel>,
 }
 
 pub(crate) struct PgCancel {
-    current: Mutex<Option<CancelToken>>,
-    tls: Tls,
+    current: Mutex<Option<StopRequest>>,
+    /// Held while a request to stop is on its way.
+    sending: Mutex<()>,
     policy: NetworkPolicy,
 }
 
 impl CancelHandle for PgCancel {
     fn cancel(&self) -> ConnectorResult<()> {
-        let Some(token) = self.current.lock().clone() else {
+        let _sending = self.sending.lock();
+        let Some(stop) = self.current.lock().clone() else {
             return Ok(());
         };
         // Cancelling opens a new connection to the server.
@@ -84,13 +119,18 @@ impl CancelHandle for PgCancel {
             .enable_all()
             .build()
             .map_err(|e| ConnectorError::Connect(e.to_string()))?;
-        let result = rt.block_on(async {
-            match &self.tls {
-                Tls::None => token.cancel_query(NoTls).await,
-                Tls::Rustls(t) => token.cancel_query(t.clone()).await,
+        // Returns only when the server has passed the request on, so that it
+        // cannot stop a statement that starts afterwards; `ensure` waits.
+        match rt.block_on(stop.send()) {
+            Ok(Passed::On) => Ok(()),
+            Ok(Passed::Unconfirmed) => {
+                tracing::debug!("the server did not confirm the request to stop a query");
+                Ok(())
             }
-        });
-        result.map_err(|e| ConnectorError::Connect(format!("cancel request failed: {e}")))
+            Err(e) => Err(ConnectorError::Connect(format!(
+                "cancel request failed: {e}"
+            ))),
+        }
     }
 }
 
@@ -151,7 +191,59 @@ fn full_chain(e: &dyn std::error::Error) -> String {
     s
 }
 
-async fn open(cfg: &Config, tls: &Tls) -> Result<Client, tokio_postgres::Error> {
+/// Connect to `host`, trying the addresses it leads to in their order, as
+/// `tokio-postgres` does; but it does not tell which one it used.
+async fn open(cfg: &Config, host: &str, port: u16, tls: &Tls) -> ConnectorResult<Session> {
+    #[cfg(unix)]
+    if host.starts_with('/') {
+        return open_at(cfg, vec![Address::Socket(host.into())], host, port, tls).await;
+    }
+    let found = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| ConnectorError::Connect(format!("error connecting to server: {e}")))?;
+    let addresses = found.map(|a| Address::Ip(a.ip())).collect();
+    open_at(cfg, addresses, host, port, tls).await
+}
+
+async fn open_at(
+    cfg: &Config,
+    addresses: Vec<Address>,
+    host: &str,
+    port: u16,
+    tls: &Tls,
+) -> ConnectorResult<Session> {
+    let mut last = None;
+    for address in addresses {
+        let mut cfg = cfg.clone();
+        match &address {
+            // The name stays in `cfg`, for the check of the certificate.
+            Address::Ip(ip) => {
+                cfg.hostaddr(*ip);
+            }
+            #[cfg(unix)]
+            Address::Socket(_) => {}
+        }
+        match start(&cfg, tls).await {
+            Ok(client) => {
+                let stop = StopRequest {
+                    token: client.cancel_token(),
+                    address,
+                    host: host.to_string(),
+                    port,
+                    tls: tls.clone(),
+                    connect_timeout: cfg.get_connect_timeout().copied().unwrap_or(STOP_TIMEOUT),
+                };
+                return Ok(Session { client, stop });
+            }
+            Err(e) => last = Some(map_err(e)),
+        }
+    }
+    Err(last.unwrap_or_else(|| {
+        ConnectorError::Connect("error connecting to server: the host has no address".into())
+    }))
+}
+
+async fn start(cfg: &Config, tls: &Tls) -> Result<Client, tokio_postgres::Error> {
     match tls {
         Tls::None => {
             let (client, conn) = cfg.connect(NoTls).await?;
@@ -212,10 +304,11 @@ impl PgConnector {
                 )?))
             }
         };
-        let client = rt.block_on(open(&base, &tls)).map_err(map_err)?;
+        let host = config.host.trim().to_string();
+        let client = rt.block_on(open(&base, &host, config.port, &tls))?;
         let cancel = Arc::new(PgCancel {
-            current: Mutex::new(Some(client.cancel_token())),
-            tls: tls.clone(),
+            current: Mutex::new(Some(client.stop.clone())),
+            sending: Mutex::new(()),
             policy: policy.clone(),
         });
         let read_only = config.read_only;
@@ -243,6 +336,8 @@ impl PgConnector {
             rt,
             policy,
             base,
+            host,
+            port: config.port,
             tls,
             read_only,
             default_db,
@@ -253,8 +348,10 @@ impl PgConnector {
     }
 
     /// Make sure a connection to `database` exists (opening one on first
-    /// use) and return its key in `clients`.
+    /// use) and return its key in `clients`. Waits for a request to stop that
+    /// is on its way: it was meant for an earlier statement.
     fn ensure(&mut self, database: Option<&str>) -> ConnectorResult<String> {
+        drop(self.cancel.sending.lock());
         let db = database
             .filter(|d| !d.is_empty())
             .unwrap_or(&self.default_db)
@@ -272,24 +369,22 @@ impl PgConnector {
             let mut cfg = self.base.clone();
             cfg.dbname(&db);
             let read_only = self.read_only;
-            let client = self
-                .rt
-                .block_on(async {
-                    let c = open(&cfg, &self.tls).await?;
-                    if read_only {
-                        c.batch_execute("SET default_transaction_read_only = on")
-                            .await?;
-                    }
-                    Ok::<_, tokio_postgres::Error>(c)
-                })
-                .map_err(map_err)?;
+            let client = self.rt.block_on(async {
+                let c = open(&cfg, &self.host, self.port, &self.tls).await?;
+                if read_only {
+                    c.batch_execute("SET default_transaction_read_only = on")
+                        .await
+                        .map_err(map_err)?;
+                }
+                Ok::<_, ConnectorError>(c)
+            })?;
             self.clients.insert(db.clone(), client);
         }
         let client = self
             .clients
             .get(&db)
             .ok_or_else(|| ConnectorError::Disconnected("connection unavailable".into()))?;
-        *self.cancel.current.lock() = Some(client.cancel_token());
+        *self.cancel.current.lock() = Some(client.stop.clone());
         Ok(db)
     }
 
@@ -507,25 +602,149 @@ fn fk_action(code: &str) -> Option<String> {
     Some(action.into())
 }
 
+/// A connection for one request to stop a query. Shutting it down waits until
+/// the server closes it: the server does so once it has passed the request
+/// on, and answers nothing before. `tokio-postgres` itself does not wait.
+struct UntilClosed<S> {
+    stream: S,
+    /// Set when the whole request is on its way.
+    sent: Arc<AtomicBool>,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for UntilClosed<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for UntilClosed<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        if !self.sent.load(Ordering::Relaxed) {
+            ready!(Pin::new(&mut self.stream).poll_shutdown(cx))?;
+            self.sent.store(true, Ordering::Relaxed);
+        }
+        let mut bytes = [0u8; 256];
+        loop {
+            let mut buf = ReadBuf::new(&mut bytes);
+            // An error, such as a reset, is a closed connection as well.
+            if ready!(Pin::new(&mut self.stream).poll_read(cx, &mut buf)).is_err()
+                || buf.filled().is_empty()
+            {
+                return Poll::Ready(Ok(()));
+            }
+        }
+    }
+}
+
+/// How long the server may take to pass on a request to stop a query.
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What became of a request to stop a query that was sent.
+enum Passed {
+    /// The server has passed it on.
+    On,
+    /// The server did not say so in time.
+    Unconfirmed,
+}
+
+/// Stops what one connection runs, over a connection of its own.
+#[derive(Clone)]
+struct StopRequest {
+    token: CancelToken,
+    address: Address,
+    /// The name for the check of the certificate.
+    host: String,
+    port: u16,
+    tls: Tls,
+    connect_timeout: Duration,
+}
+
+impl StopRequest {
+    /// Ask the server to stop, and wait until it has passed the request on.
+    async fn send(&self) -> Result<Passed, String> {
+        match &self.address {
+            Address::Ip(ip) => self.send_over(TcpStream::connect((*ip, self.port))).await,
+            #[cfg(unix)]
+            Address::Socket(folder) => {
+                let path = folder.join(format!(".s.PGSQL.{}", self.port));
+                self.send_over(tokio::net::UnixStream::connect(path)).await
+            }
+        }
+    }
+
+    async fn send_over<S>(
+        &self,
+        connect: impl Future<Output = std::io::Result<S>>,
+    ) -> Result<Passed, String>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let stream = tokio::time::timeout(self.connect_timeout, connect)
+            .await
+            .map_err(|_| "connection timed out".to_string())?
+            .map_err(|e| e.to_string())?;
+        let sent = Arc::new(AtomicBool::new(false));
+        let stream = UntilClosed {
+            stream,
+            sent: sent.clone(),
+        };
+        let request = async {
+            match &self.tls {
+                Tls::None => self.token.cancel_query_raw(stream, NoTls).await,
+                Tls::Rustls(t) => {
+                    let Ok(tls) = MakeTlsConnect::<UntilClosed<S>>::make_tls_connect(
+                        &mut t.clone(),
+                        &self.host,
+                    );
+                    self.token.cancel_query_raw(stream, tls).await
+                }
+            }
+        };
+        match tokio::time::timeout(STOP_TIMEOUT, request).await {
+            Ok(Ok(())) => Ok(Passed::On),
+            Ok(Err(e)) => Err(full_chain(&e)),
+            Err(_) if sent.load(Ordering::Relaxed) => Ok(Passed::Unconfirmed),
+            Err(_) => Err("no answer in time".into()),
+        }
+    }
+}
+
 /// Stop the query whose results `stream` reads, and drain what is in flight,
 /// so that the connection is idle before the next statement.
 ///
 /// The request to stop goes over a connection of its own and stops whatever
 /// runs when the server gets it. When the query ends by itself first, that
-/// would be the next statement, so a short wait is there to take it.
+/// would be the next statement. So this waits until the server has passed
+/// the request on, and then runs a short statement that takes it. A server
+/// that takes longer than [`STOP_TIMEOUT`] can still stop a later statement.
 async fn stop_query(
-    client: &Client,
-    tls: &Tls,
+    client: &Session,
     mut stream: Pin<&mut SimpleQueryStream>,
 ) -> Result<(), tokio_postgres::Error> {
-    let token = client.cancel_token();
-    let sent = match tls {
-        Tls::None => token.cancel_query(NoTls).await,
-        Tls::Rustls(t) => token.cancel_query(t.clone()).await,
+    let passed_on = match client.stop.send().await {
+        Ok(Passed::On) => true,
+        Ok(Passed::Unconfirmed) => false,
+        Err(e) => {
+            tracing::debug!(error = %e, "the request to stop a query failed; draining");
+            false
+        }
     };
-    if let Err(e) = &sent {
-        tracing::debug!(error = %e, "the request to stop a query failed; draining");
-    }
     while let Some(msg) = stream.next().await {
         if let Err(e) = msg {
             return if e.code() == Some(&SqlState::QUERY_CANCELED) {
@@ -535,8 +754,15 @@ async fn stop_query(
             };
         }
     }
-    if sent.is_ok()
-        && let Err(e) = client.simple_query("SELECT pg_sleep(0.3)").await
+    // Not only `SELECT 1`: a connection pooler between the app and the server
+    // may close its side a moment before the server has the request. Without
+    // a confirmation there is only the wait.
+    let take_it = if passed_on {
+        "SELECT pg_sleep(0.05)"
+    } else {
+        "SELECT pg_sleep(0.3)"
+    };
+    if let Err(e) = client.simple_query(take_it).await
         && e.as_db_error().is_none()
     {
         return Err(e);
@@ -576,16 +802,15 @@ async fn in_transaction(client: &Client) -> Result<bool, tokio_postgres::Error> 
 /// open. Stopping a query fails the transaction it runs in, and its earlier
 /// changes with it, so there the query gets a savepoint to go back to.
 async fn run_last(
-    client: &Client,
-    tls: &Tls,
+    client: &Session,
     sql: &str,
     max_rows: usize,
 ) -> Result<(RowSet, bool, Option<u64>), tokio_postgres::Error> {
     if !may_be_stopped(sql) || !in_transaction(client).await? {
-        return run_simple(client, tls, sql, max_rows).await;
+        return run_simple(client, sql, max_rows).await;
     }
     client.batch_execute("SAVEPOINT hds_cut_off").await?;
-    let out = run_simple(client, tls, sql, max_rows).await?;
+    let out = run_simple(client, sql, max_rows).await?;
     let (_, truncated, _) = &out;
     client
         .batch_execute(if *truncated {
@@ -602,8 +827,7 @@ async fn run_last(
 /// stopped on the server so the rest of the result is not transferred; the
 /// rest of any other result is read and dropped.
 async fn run_simple(
-    client: &Client,
-    tls: &Tls,
+    client: &Session,
     sql: &str,
     max_rows: usize,
 ) -> Result<(RowSet, bool, Option<u64>), tokio_postgres::Error> {
@@ -655,7 +879,7 @@ async fn run_simple(
     }
     if truncated {
         if may_be_stopped(sql) {
-            stop_query(client, tls, stream.as_mut()).await?;
+            stop_query(client, stream.as_mut()).await?;
         } else {
             while let Some(msg) = stream.next().await {
                 msg?;
@@ -669,8 +893,7 @@ async fn run_simple(
 /// Stream the rows of one query to `sink`. If the sink fails, the server is
 /// told to stop and the connection is drained before the error is returned.
 async fn stream_simple(
-    client: &Client,
-    tls: &Tls,
+    client: &Session,
     sql: &str,
     sink: &mut dyn RowSink,
 ) -> ConnectorResult<u64> {
@@ -716,7 +939,7 @@ async fn stream_simple(
         }
     }
     if let Some(e) = failure {
-        if let Err(c) = stop_query(client, tls, stream.as_mut()).await {
+        if let Err(c) = stop_query(client, stream.as_mut()).await {
             tracing::debug!(error = %c, "stopping a failed export failed");
         }
         return Err(e);
@@ -842,7 +1065,7 @@ impl Connector for PgConnector {
         let client = &self.clients[&key];
         let (rows, _, _) = self
             .rt
-            .block_on(run_simple(client, &self.tls, &sql, limit))
+            .block_on(run_simple(client, &sql, limit))
             .map_err(map_err)?;
         Ok(rows)
     }
@@ -867,7 +1090,6 @@ impl Connector for PgConnector {
         let key = self.ensure(database)?;
         let client = &self.clients[&key];
         let rt = &self.rt;
-        let tls = &self.tls;
         let count = statements.len();
         let outcome = rt.block_on(async {
             if read_only {
@@ -895,9 +1117,9 @@ impl Connector for PgConnector {
                         .map(|_| (RowSet::default(), false, None))
                 } else if read_only {
                     // In the transaction above, which ends with the script.
-                    run_simple(client, tls, s, limit).await
+                    run_simple(client, s, limit).await
                 } else {
-                    run_last(client, tls, s, limit).await
+                    run_last(client, s, limit).await
                 };
                 match res {
                     Ok(r) => last = r,
@@ -957,9 +1179,7 @@ impl Connector for PgConnector {
                 .block_on(client.batch_execute("BEGIN TRANSACTION READ ONLY"))
                 .map_err(map_err)?;
         }
-        let out = self
-            .rt
-            .block_on(stream_simple(client, &self.tls, &statement, sink));
+        let out = self.rt.block_on(stream_simple(client, &statement, sink));
         if read_only && let Err(e) = self.rt.block_on(client.batch_execute("ROLLBACK")) {
             tracing::debug!(error = %e, "rollback after read-only export failed");
         }
@@ -998,7 +1218,7 @@ impl Connector for PgConnector {
             ("BEGIN TRANSACTION READ ONLY", "ROLLBACK")
         };
         let out = match rt.block_on(client.batch_execute(begin)) {
-            Ok(()) => rt.block_on(stream_simple(client, &self.tls, &statement, sink)),
+            Ok(()) => rt.block_on(stream_simple(client, &statement, sink)),
             Err(e) => Err(map_err(e)),
         };
         // Nothing can have been written; the savepoint or transaction ends
@@ -1446,6 +1666,192 @@ mod tests {
                 .unwrap_or_else(|e| panic!("round {i}: {e}"));
             assert_eq!(next.result.rows.len(), 1);
         }
+    }
+
+    /// The two ends of a connection in the tests.
+    trait Ends: std::io::Read + std::io::Write + Send + Sized + 'static {
+        fn again(&self) -> Self;
+        fn end(&self);
+    }
+
+    impl Ends for std::net::TcpStream {
+        fn again(&self) -> Self {
+            self.try_clone().expect("clone")
+        }
+        fn end(&self) {
+            let _ = self.shutdown(std::net::Shutdown::Write);
+        }
+    }
+
+    #[cfg(unix)]
+    impl Ends for std::os::unix::net::UnixStream {
+        fn again(&self) -> Self {
+            self.try_clone().expect("clone")
+        }
+        fn end(&self) {
+            let _ = self.shutdown(std::net::Shutdown::Write);
+        }
+    }
+
+    /// Pass each connection on to the server; every one but the first, so
+    /// each request to stop a query, is held up for `delay`.
+    fn pass_on<C: Ends>(
+        clients: impl Iterator<Item = std::io::Result<C>> + Send + 'static,
+        server: (String, u16),
+        delay: Duration,
+    ) {
+        fn copy(mut from: impl Ends, mut to: impl Ends) {
+            let _ = std::io::copy(&mut from, &mut to);
+            to.end();
+        }
+        std::thread::spawn(move || {
+            for (n, client) in clients.enumerate() {
+                let (Ok(client), to) = (client, server.clone()) else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    if n > 0 {
+                        std::thread::sleep(delay);
+                    }
+                    let server = std::net::TcpStream::connect(to).expect("server");
+                    let (c, s) = (client.again(), server.again());
+                    std::thread::spawn(move || copy(s, c));
+                    copy(client, server);
+                });
+            }
+        });
+    }
+
+    /// Lead `cfg` to the server over a port with slow requests to stop.
+    fn over_slow_port(cfg: &mut ConnectionConfig, delay: Duration) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listen");
+        let port = listener.local_addr().expect("address").port();
+        let server = (cfg.host.clone(), cfg.port);
+        pass_on(
+            std::iter::from_fn(move || Some(listener.accept().map(|(c, _)| c))),
+            server,
+            delay,
+        );
+        cfg.host = "127.0.0.1".into();
+        cfg.port = port;
+    }
+
+    /// A long result is stopped, and not read to its end.
+    fn assert_long_results_are_stopped(c: &mut dyn Connector) {
+        let started = Instant::now();
+        let cut = c
+            .execute_script(None, "SELECT generate_series(1, 100000000)", 10)
+            .expect("cut");
+        assert!(cut.truncated);
+        assert!(
+            started.elapsed() < Duration::from_secs(8),
+            "read to its end"
+        );
+        let next = c.execute_script(None, "SELECT 1", 10).expect("next");
+        assert_eq!(next.result.rows.len(), 1);
+    }
+
+    /// The request to stop takes longer than any wait the app could guess.
+    #[test]
+    #[ignore = "needs a PostgreSQL server with TLS (HDS_TEST_PG)"]
+    fn a_slow_request_to_stop_never_stops_the_next_statement() {
+        let (mut cfg, pw) = require_server!();
+        over_slow_port(&mut cfg, Duration::from_millis(700));
+        for mode in [TlsMode::Disable, TlsMode::Require] {
+            cfg.tls.mode = mode;
+            // The first connection of all is not held up, later ones are.
+            let mut c = connect(&cfg, &pw, &NetworkPolicy::default()).expect("connect");
+            for i in 0..3 {
+                let cut = c
+                    .execute_script(None, "SELECT generate_series(1, 12)", 10)
+                    .expect("cut");
+                assert!(cut.truncated);
+                c.execute_script(None, "SELECT pg_sleep(0.6)", 10)
+                    .unwrap_or_else(|e| panic!("{mode:?}, round {i}: {e}"));
+            }
+        }
+    }
+
+    /// Stop and the time limit: the query may end by itself while the request
+    /// is on its way.
+    #[test]
+    #[ignore = "needs a PostgreSQL server (HDS_TEST_PG)"]
+    fn a_late_cancel_never_stops_the_next_statement() {
+        let (mut cfg, pw) = require_server!();
+        over_slow_port(&mut cfg, Duration::from_millis(700));
+        let mut c = connect(&cfg, &pw, &NetworkPolicy::default()).expect("connect");
+        c.cancel_handle().cancel().expect("cancel");
+        c.execute_script(None, "SELECT pg_sleep(1.2)", 10)
+            .expect("the next statement");
+    }
+
+    /// Stop comes from another thread, and the query may end while the
+    /// request is on its way: the next statement waits for it.
+    #[test]
+    #[ignore = "needs a PostgreSQL server (HDS_TEST_PG)"]
+    fn the_next_statement_waits_for_a_request_to_stop() {
+        let (mut cfg, pw) = require_server!();
+        over_slow_port(&mut cfg, Duration::from_millis(700));
+        let mut c = connect(&cfg, &pw, &NetworkPolicy::default()).expect("connect");
+        let handle = c.cancel_handle();
+        let stop = std::thread::spawn(move || handle.cancel());
+        std::thread::sleep(Duration::from_millis(200));
+        c.execute_script(None, "SELECT pg_sleep(1.2)", 10)
+            .expect("the next statement");
+        stop.join().expect("thread").expect("cancel");
+    }
+
+    /// A socket has a folder in place of a host.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "needs a PostgreSQL server (HDS_TEST_PG)"]
+    fn a_long_result_is_stopped_over_a_socket() {
+        let (mut cfg, pw) = require_server!();
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join(format!(".s.PGSQL.{}", cfg.port));
+        let listener = std::os::unix::net::UnixListener::bind(path).expect("listen");
+        pass_on(
+            std::iter::from_fn(move || Some(listener.accept().map(|(c, _)| c))),
+            (cfg.host.clone(), cfg.port),
+            Duration::ZERO,
+        );
+        cfg.host = folder.path().display().to_string();
+        let mut c = connect(&cfg, &pw, &NetworkPolicy::default()).expect("connect");
+        assert_long_results_are_stopped(c.as_mut());
+    }
+
+    /// Of several addresses the one that answered is kept: requests to stop
+    /// must reach the server that runs the query.
+    #[test]
+    #[ignore = "needs a PostgreSQL server (HDS_TEST_PG)"]
+    fn requests_to_stop_go_to_the_address_of_the_connection() {
+        let (mut cfg, pw) = require_server!();
+        over_slow_port(&mut cfg, Duration::ZERO);
+        let mut c = PgConnector::connect(&cfg, &pw, NetworkPolicy::default()).expect("connect");
+        // Nothing listens on this port of the first address.
+        let ips = [[127, 0, 0, 2], [127, 0, 0, 1]].map(|ip| Address::Ip(ip.into()));
+        let session =
+            c.rt.block_on(open_at(
+                &c.base,
+                ips.to_vec(),
+                "localhost",
+                cfg.port,
+                &c.tls,
+            ))
+            .expect("the second address");
+        assert_eq!(session.stop.address, ips[1]);
+        c.clients.insert(c.default_db.clone(), session);
+        assert_long_results_are_stopped(&mut c);
+    }
+
+    /// The request to stop goes over TLS as well when the connection does.
+    #[test]
+    #[ignore = "needs a PostgreSQL server with TLS (HDS_TEST_PG)"]
+    fn a_cut_off_result_is_stopped_over_tls() {
+        let (mut cfg, pw) = require_server!();
+        cfg.tls.mode = TlsMode::Require;
+        let mut c = connect(&cfg, &pw, &NetworkPolicy::default()).expect("connect");
+        assert_long_results_are_stopped(c.as_mut());
     }
 
     #[test]

@@ -2792,3 +2792,25 @@ The runs on `0dcb004`; the commit after it changes only this report:
 | Release build, smoke test, `.deb` made and unpacked, `scripts/dev/cross-check.sh` | pass, with the limits named above |
 
 One earlier run of the app's tests had 2 failures: the tests for the second fault had been written into `files_change_test.dart` while it ran, before the fix. It is not counted. The tests on database servers were not repeated, because nothing in the connectors, the modeler, governance or the service changed after them.
+
+### The first CI run and its fix, 2026-12-27
+
+CI run [52002763744](https://github.com/hhandoo/handu-forge/actions/runs/52002763744) of pull request 28 on `05eb7ff`: the `Rust` job **failed** in "Connectors against PostgreSQL and MySQL 8", with 76 tests passed and 1 failed. `a_cut_off_result_never_stops_the_next_statement` reported "round 67: the query was cancelled". Version, format, clippy and the workspace tests had passed before it. The MariaDB and Rust 1.89 steps and the App, Windows and macOS jobs did not run.
+
+It was a fault of the app and not of the test (HDS-209). Two reviews by separate agents read the fix. The first found that its first form no longer stopped long results over a socket file, or when a name leads to several servers, and that Stop and the time limit had the same fault; the second found that a statement could start while a request of Stop was on its way. All of it is fixed. Run on the Linux computer, with PostgreSQL 16 with TLS in a container on 127.0.0.1:
+
+| Test, on the code before its fix | Result |
+| --- | --- |
+| `a_slow_request_to_stop_never_stops_the_next_statement` (the request is held up for 0.7 s) | failed in its first round |
+| `a_late_cancel_never_stops_the_next_statement` | failed: "Cancelled" |
+| `the_next_statement_waits_for_a_request_to_stop` | failed: "Cancelled" |
+| `a_long_result_is_stopped_over_a_socket`, on the first form of the fix | failed: read to its end |
+
+| Check, on the final code | Result |
+| --- | --- |
+| `cargo test -p hds-connectors --lib postgres -- --include-ignored`, three times, with 24 busy processes beside it | pass: 20 each time |
+| `cargo test --workspace --locked --no-fail-fast`, with the PostgreSQL server | pass: 924 passed, 0 failed, 34 ignored |
+| `cargo clippy --workspace --all-targets`, `cargo +1.89 check --workspace`, `cargo fmt` | pass |
+| `scripts/dev/cross-check.sh` (compile and lint only, Windows and macOS) | pass |
+
+MySQL and MariaDB were not run again here; their code did not change.

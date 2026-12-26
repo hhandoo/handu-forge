@@ -71,7 +71,7 @@ Developed and tried on Linux. On Windows and macOS the engine's tests and a star
 - **Data Modeler, import and comparison:** imported tables keep the exact types of their database, with numbering, calculated columns, unique keys, indexes, checks and the schema of foreign keys. Changing a column on MySQL and MariaDB keeps its comment, default, `AUTO_INCREMENT` and `ON UPDATE`. A comparison reads every table and schema of the model, whatever the size of the database (HDS-156 to HDS-161, HDS-212, HDS-213).
 - Data Modeler: saving over a file that cannot be read, such as one with Git conflict marks, keeps that file beside the new one (HDS-218). Fields the app does not know are kept (HDS-215).
 - Data Preparation keeps every digit of database decimals, up to 38; longer values stay text (HDS-165). Values that do not fit the declared type are no longer rounded or cut without a word (HDS-211).
-- PostgreSQL: a query with more rows than the limit no longer fails your open transaction, and the next query is no longer canceled by mistake (HDS-208, HDS-209).
+- PostgreSQL: a query with more rows than the limit no longer fails your open transaction, and the next query is no longer canceled by mistake, also after Stop and the time limit (HDS-208, HDS-209).
 - Undo in a notebook cell survives scrolling away, collapsing and changing the cell's type. SQL Studio's line numbers follow the text size, and a click on one selects the line (HDS-222, HDS-223).
 - The databases are written back to disk in full when the app or the background runtime stops (HDS-206).
 - The app and the background runtime can start for the first time at the same moment (HDS-204). Turning on the background runtime never replaces a start-up entry that another program wrote (HDS-205).

@@ -563,7 +563,9 @@ impl JobHost for ScheduledHosts {
     }
 
     fn finished(&self, run_id: i64) {
-        if let Some(h) = self.runs.lock().remove(&run_id) {
+        // Closing may wait for a server, and other runs need the lock.
+        let host = self.runs.lock().remove(&run_id);
+        if let Some(h) = host {
             h.close();
         }
     }
