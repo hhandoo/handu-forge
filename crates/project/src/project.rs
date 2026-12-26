@@ -517,7 +517,11 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let p = Project::create(&dir.path().join("b"), "B").expect("create");
         p.save_query("q", "SELECT 1", "local-duckdb").expect("save");
+        // One left by a program that stopped is copied too; SQLite removes
+        // it when it makes the new database, and never plays it back.
+        std::fs::write(p.root().join("metadata.sqlite-journal"), "x").expect("journal");
         let backup = p.backup(&dir.path().join("backups")).expect("backup");
+        assert!(!backup.join("metadata.sqlite-journal").exists());
         let copy = Project::open(&backup).expect("open backup");
         assert_eq!(copy.saved_queries().expect("list").len(), 1);
         assert_eq!(copy.manifest().id, p.manifest().id);
