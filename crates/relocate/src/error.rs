@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use crate::files::plain;
+
 /// Why the data cannot be moved at the moment. Nothing was changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Blocked {
@@ -110,14 +112,14 @@ pub type Result<T> = std::result::Result<T, RelocateError>;
 impl RelocateError {
     pub(crate) fn io(path: impl AsRef<Path>, source: std::io::Error) -> Self {
         Self::Io {
-            path: path.as_ref().to_path_buf(),
+            path: plain(path.as_ref()),
             source,
         }
     }
 
     /// Something about the file or folder `what`.
     pub(crate) fn about(what: impl AsRef<Path>, why: impl std::fmt::Display) -> Self {
-        Self::Refused(format!("{}: {why}", what.as_ref().display()))
+        Self::Refused(format!("{}: {why}", plain(what.as_ref()).display()))
     }
 }
 

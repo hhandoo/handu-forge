@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use crate::copy::{Meter, Tree};
 use crate::error::{RelocateError, Result, at};
-use crate::files::{below, exists, write_json};
+use crate::files::{below, exists, for_programs, patiently, plain, write_json};
 use crate::map::PathMap;
 use crate::scan::{Entry, Kind, PROJECTS, Source, project_folders};
 use crate::state::{PausedSchedule, StillPointing};
@@ -183,10 +183,12 @@ impl<'a> Update<'a> {
 
     /// Where the copy of `path`, a path at the new place, is now.
     fn staged(&self, path: &Path) -> Option<PathBuf> {
+        // On Windows one of them can have `\\?\` and the other not.
+        let path = plain(path);
         self.trees.iter().find_map(|t| {
             [&t.new, &t.real_new]
                 .into_iter()
-                .find_map(|new| path.strip_prefix(new).ok())
+                .find_map(|new| path.strip_prefix(plain(new)).ok())
                 .map(|rel| below(&t.stage, rel))
         })
     }
@@ -597,7 +599,7 @@ impl<'a> Update<'a> {
                 continue;
             }
             let file = below(&tree.stage, &entry.rel);
-            let bytes = match fs_guard::open_regular_nofollow(&file)
+            let bytes = match patiently(|| fs_guard::open_regular_nofollow(&file))
                 .and_then(|f| fs_guard::read_bounded(f, MAX_SEARCHED))
             {
                 Ok(Some(b)) => b,
@@ -661,7 +663,7 @@ impl<'a> Update<'a> {
         for name in names {
             meter.check()?;
             // Only the copy is opened, and nothing is written to it.
-            let tables = WarehouseStore::new(data.stage.join("warehouses"))
+            let tables = WarehouseStore::new(for_programs(&data.stage).join("warehouses"))
                 .open_read_only(name)
                 .and_then(|w| w.objects());
             match tables {

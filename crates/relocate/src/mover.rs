@@ -16,7 +16,10 @@ use hds_service::UnitState;
 
 use crate::copy::{self, Meter, STAGING, Staging, Tree};
 use crate::error::{Blocked, RelocateError, Result, at};
-use crate::files::{below, existing_part, exists, make_dirs, real, rename, sync_dir, write_json};
+use crate::files::{
+    below, existing_part, exists, for_programs, make_dirs, patiently, plain, real, remove_file,
+    rename, sync_dir, write_json,
+};
 use crate::host::RuntimeControl;
 use crate::map::{PathMap, Style};
 use crate::probe::{self, RuntimeLock};
@@ -207,7 +210,7 @@ struct Space {
 fn space(places: &Places, source: &Source, have: (u64, u64), limits: &Limits) -> Result<Space> {
     let free = |p: &Path| {
         let there = existing_part(p);
-        (limits.free)(there).map_err(at(there))
+        (limits.free)(&for_programs(there)).map_err(at(there))
     };
     let with_reserve = |bytes: u64| {
         if bytes == 0 {
@@ -286,7 +289,7 @@ fn keeps_projects(places: &Places, fits: bool) -> Option<String> {
     } else if !fits {
         Some(format!(
             "there is not enough space at {}",
-            places.projects.display()
+            plain(&places.projects).display()
         ))
     } else {
         None
@@ -326,7 +329,7 @@ pub(crate) fn plan(
     }
     let blocked = blocked_now(&from, &to, &places, &source, host)?.or_else(|| {
         (!space.data_fits).then(|| Blocked::NoSpace {
-            folder: places.data_parent.clone(),
+            folder: plain(&places.data_parent),
             needed: space.needed,
             free: space.free_data,
         })
@@ -397,6 +400,7 @@ pub(crate) fn start_over(from: &LegacyInstall, to: &AppPaths) -> Result<Vec<Path
     let left = Staging::find(&places.data_parent, old, new)
         .map(|dir| put_in_place(&places, &dir))
         .unwrap_or_default();
+    let left = left.iter().map(|p| plain(p)).collect();
     copy::discard(&places.data_parent, &places.projects, old, new)?;
     state::try_again_at_next_start(to)?;
     Ok(left)
@@ -526,13 +530,14 @@ impl Mover<'_> {
         let space = space(&places, &source, already_copied(&places)?, self.limits)?;
         if !space.data_fits {
             return Err(RelocateError::Blocked(Blocked::NoSpace {
-                folder: places.data_parent.clone(),
+                folder: plain(&places.data_parent),
                 needed: space.needed,
                 free: space.free_data,
             }));
         }
         let kept = keeps_projects(&places, space.projects_fit);
         let (mut staging, items) = self.staging(&places, &source, kept.is_some())?;
+        copy::check_links(&source, kept.is_none(), &staging.dir)?;
         // Projects that an earlier attempt put in place, and that now stay
         // where they were, or were deleted there.
         let unused: Vec<PathBuf> = staging
@@ -708,7 +713,7 @@ impl Mover<'_> {
     fn staging(&self, places: &Places, source: &Source, kept: bool) -> Result<(Staging, PathBuf)> {
         let refused = |folder: &Path, why: &dyn std::fmt::Display| {
             RelocateError::Blocked(Blocked::NotWritable {
-                folder: folder.to_path_buf(),
+                folder: plain(folder),
                 why: why.to_string(),
             })
         };
@@ -744,7 +749,7 @@ impl Mover<'_> {
                 continue;
             }
             // Not through `EnvStore`, which makes its lock folder.
-            let env = places.old.join("python-envs").join(&name);
+            let env = for_programs(&places.old.join("python-envs").join(&name));
             let found = hds_kernel::ops::list_packages(&python::interpreter_in(&env))
                 .map_err(|e| e.to_string());
             self.packages.insert(name, found);
@@ -948,7 +953,7 @@ impl Mover<'_> {
             still_pointing_more: report.more,
             paused_schedules: report.paused,
             set_aside: Vec::new(),
-            earlier_copies: earlier,
+            earlier_copies: earlier.iter().map(|p| plain(p)).collect(),
             notes: report.notes,
             unit: match self.status.runtime {
                 Some(_) => UnitResult::Pending,
@@ -993,7 +998,7 @@ impl Mover<'_> {
         let done = (|| {
             self.make_way(&places.data, staging, &mut aside)?;
             // One of an earlier attempt may have been given its name back.
-            receipt.set_aside = staging.set_aside.clone();
+            receipt.set_aside = staging.set_aside.iter().map(|p| plain(p)).collect();
             receipt.set_aside.retain(|p| exists(p));
             write_json(&staging.dir.join(REST), rest)?;
             write_json(&staging.dir.join(RECEIPT), &receipt)?;
@@ -1066,7 +1071,7 @@ impl Mover<'_> {
                 "the new folder already has data in it",
             ));
         }
-        if data.is_dir() && std::fs::remove_dir(data).is_ok() {
+        if data.is_dir() && patiently(|| std::fs::remove_dir(data)).is_ok() {
             return Ok(());
         }
         let parent = data.parent().unwrap_or(data);
@@ -1195,14 +1200,14 @@ fn complete(paths: &AppPaths, host: &dyn RuntimeControl) -> Result<Receipt> {
             .file_name()
             .is_some_and(|n| n.to_string_lossy().starts_with(STAGING))
     {
-        let _ = std::fs::remove_dir(dir);
+        let _ = patiently(|| std::fs::remove_dir(dir));
     }
     let journal = paths.data_dir.join(copy::JOURNAL);
     if journal.is_file() {
-        std::fs::remove_file(&journal).map_err(at(&journal))?;
+        remove_file(&journal)?;
     }
     if receipt.unit != UnitResult::Pending && rest.audited {
-        std::fs::remove_file(&rest_file).map_err(at(&rest_file))?;
+        remove_file(&rest_file)?;
         sync_dir(&paths.data_dir)?;
     }
     Ok(receipt)

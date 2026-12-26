@@ -41,19 +41,56 @@ impl Style {
 /// `\\?\`, with which Windows writes the paths of `canonicalize`.
 const VERBATIM: &str = r"\\?\";
 
+/// The start of a network share in that form: `\\?\UNC\server\share`.
+const SHARE: &str = r"UNC\";
+
+/// What follows `\\?\UNC` in a path that starts with it, and what follows
+/// `\\?\` in any other.
+fn after_verbatim(path: &str) -> Option<(bool, &str)> {
+    let rest = path.strip_prefix(VERBATIM)?;
+    let share = rest
+        .get(..SHARE.len())
+        .is_some_and(|s| s.eq_ignore_ascii_case(SHARE));
+    Some((
+        share,
+        if share {
+            &rest[SHARE.len() - 1..]
+        } else {
+            rest
+        },
+    ))
+}
+
+/// The Windows path `path` as people write it, without `\\?\`.
+pub(crate) fn plain(path: &str) -> String {
+    match after_verbatim(path) {
+        Some((true, share)) => format!(r"\{share}"),
+        Some((false, rest)) => rest.to_string(),
+        None => path.to_string(),
+    }
+}
+
+/// The opposite of [`plain`], for a path that has no `\\?\`.
+fn verbatim(path: &str) -> String {
+    match path.strip_prefix(r"\\") {
+        Some(share) => format!("{VERBATIM}{SHARE}{share}"),
+        None => format!("{VERBATIM}{path}"),
+    }
+}
+
 /// A full path in its parts.
 struct Split<'a> {
     verbatim: bool,
-    /// Folder names, the drive first. `..` is worked out.
+    /// Folder names, the drive or the server first. `..` is worked out.
     names: Vec<&'a str>,
     /// What follows each name in the text, unless the path had `.` or `..`.
     tails: Option<Vec<&'a str>>,
 }
 
 fn split(style: Style, path: &str) -> Option<Split<'_>> {
-    let (verbatim, rest) = match path.strip_prefix(VERBATIM) {
-        Some(rest) if style == Style::Windows => (true, rest),
-        _ => (false, path),
+    let (verbatim, share, rest) = match after_verbatim(path) {
+        Some((share, rest)) if style == Style::Windows => (true, share, rest),
+        _ => (false, path.starts_with(r"\\"), path),
     };
     match style {
         Style::Unix if !rest.starts_with('/') => return None,
@@ -63,7 +100,6 @@ fn split(style: Style, path: &str) -> Option<Split<'_>> {
             let drive = b.first().is_some_and(u8::is_ascii_alphabetic)
                 && b.get(1) == Some(&b':')
                 && b.get(2).is_some_and(|c| style.is_separator(*c as char));
-            let share = !verbatim && rest.starts_with(r"\\");
             if !drive && !share {
                 return None;
             }
@@ -120,9 +156,9 @@ impl PathMap {
         style: Style,
         moves: impl IntoIterator<Item = (A, Option<B>)>,
     ) -> Self {
-        let plain = |s: String| match s.strip_prefix(VERBATIM) {
-            Some(rest) if style == Style::Windows => rest.to_string(),
-            _ => s,
+        let plain = |s: String| match style {
+            Style::Unix => s,
+            Style::Windows => plain(&s),
         };
         let mut out: Vec<Move> = Vec::new();
         for (from, to) in moves {
@@ -151,11 +187,10 @@ impl PathMap {
         let hit = self.moves.iter().find(|m| folded.starts_with(&m.from))?;
         let to = hit.to.as_ref()?;
         let depth = hit.from.len();
-        let mut out = String::new();
-        if parts.verbatim {
-            out.push_str(VERBATIM);
-        }
-        out.push_str(to);
+        let mut out = match parts.verbatim {
+            true => verbatim(to),
+            false => to.clone(),
+        };
         match &parts.tails {
             Some(tails) => out.push_str(tails[depth - 1]),
             None => {
@@ -191,8 +226,12 @@ impl PathMap {
         Some(match self.style {
             Style::Unix => format!("file://{host}{}", percent_encoded(&to)),
             Style::Windows => {
-                let to = to.strip_prefix(VERBATIM).unwrap_or(&to).replace('\\', "/");
-                format!("file://{host}/{}", percent_encoded(&to))
+                let to = percent_encoded(&plain(&to).replace('\\', "/"));
+                match to.starts_with("//") {
+                    // The server's name is the host.
+                    true => format!("file:{to}"),
+                    false => format!("file://{host}/{to}"),
+                }
             }
         })
     }
@@ -229,7 +268,11 @@ impl PathMap {
     fn searchable(&self, text: &str) -> String {
         match self.style {
             Style::Unix => text.to_string(),
-            Style::Windows => text.replace("\\\\", "\\").replace('\\', "/").to_lowercase(),
+            Style::Windows => text
+                .replace("\\\\", "\\")
+                .replace('\\', "/")
+                .to_lowercase()
+                .replace("/?/unc/", "/?//"),
         }
     }
 }
@@ -371,6 +414,52 @@ mod tests {
             r#"open("C:\\Users\\Zoë\\AppData\\Roaming\\Some Company\\handuFORGE\\data\\x")"#
         ));
         assert!(!m.mentions(r"C:\Users\Zoë\AppData\Local\handuFORGE\data"));
+    }
+
+    /// Roaming data of a company's computers is often on a server, and the
+    /// folder for projects can be.
+    #[test]
+    fn folders_on_a_server() {
+        let m = PathMap::new(
+            Style::Windows,
+            [
+                (r"\\srv\people$\zoë\old", Some(r"C:\Users\zoë\new")),
+                (
+                    r"\\?\UNC\srv\people$\zoë\old",
+                    Some(r"\\?\C:\Users\zoë\new"),
+                ),
+                (r"C:\old\projects", Some(r"\\?\UNC\srv\team\F")),
+            ],
+        );
+        for (from, to) in [
+            (r"\\SRV\people$\zoë\old\x.db", r"C:\Users\zoë\new\x.db"),
+            (
+                r"\\?\UNC\srv\people$\zoë\old\x.db",
+                r"\\?\C:\Users\zoë\new\x.db",
+            ),
+            (r"C:\old\projects\a.hdw", r"\\srv\team\F\a.hdw"),
+            (r"\\?\C:\old\projects\a.hdw", r"\\?\UNC\srv\team\F\a.hdw"),
+        ] {
+            assert_eq!(m.map(from).as_deref(), Some(to), "{from}");
+        }
+        for stays in [
+            r"\\srv\people$\zoë\old2",
+            r"\\other\people$\zoë\old\x.db",
+            r"UNC\srv\people$\zoë\old",
+        ] {
+            assert_eq!(m.map(stays), None, "{stays}");
+        }
+        assert_eq!(
+            m.map_url("file:///C:/old/projects/r").as_deref(),
+            Some("file://srv/team/F/r")
+        );
+        for yes in [
+            r"open('\\srv\people$\zoë\old\x')",
+            r"open('\\?\UNC\srv\people$\zoë\old\x')",
+            r#"{"a": "\\\\srv\\people$\\zoë\\old"}"#,
+        ] {
+            assert!(m.mentions(yes), "{yes}");
+        }
     }
 
     #[test]

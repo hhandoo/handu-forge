@@ -14,9 +14,11 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{RelocateError, Result, at};
 use crate::fail;
-use crate::files::{below, exists, remove_file, sync_dir};
+use crate::files::{
+    below, exists, for_programs, patiently, plain, remove_file, remove_folder, rename, sync_dir,
+};
 use crate::map::PathMap;
-use crate::scan::{Entry, Kind};
+use crate::scan::{Entry, Kind, Source};
 use crate::state::FORMAT;
 use crate::{Phase, Progress};
 
@@ -155,8 +157,7 @@ impl Staging {
             Ok(file)
         };
         drop(write().map_err(at(&new))?);
-        fs::rename(&new, &path).map_err(at(&path))?;
-        sync_dir(&dir)?;
+        rename(&new, &path)?;
         Ok(Self {
             id,
             dir,
@@ -334,7 +335,7 @@ fn remove_tree(dir: &Path) -> Result<()> {
         return remove_file(dir);
     }
     prune(dir, &HashSet::new())?;
-    fs::remove_dir(dir).map_err(at(dir))
+    remove_folder(dir)
 }
 
 /// A part of the old folder that is renamed to its place as a whole: the
@@ -540,7 +541,7 @@ fn prune(stage: &Path, wanted: &HashSet<PathBuf>) -> Result<()> {
             continue;
         }
         if entry.file_type().is_dir() {
-            fs::remove_dir(path).map_err(at(path))?;
+            remove_folder(path)?;
         } else {
             remove_file(path)?;
         }
@@ -603,7 +604,7 @@ const CHUNK: usize = 1024 * 1024;
 /// Copy a file with its permissions and time, onto the disk. Returns the
 /// SHA-256 of what was read.
 fn copy_file(from: &Path, to: &Path, entry: &Entry, meter: &mut Meter<'_>) -> Result<String> {
-    let mut source = fs_guard::open_regular_nofollow(from).map_err(at(from))?;
+    let mut source = patiently(|| fs_guard::open_regular_nofollow(from)).map_err(at(from))?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -611,7 +612,7 @@ fn copy_file(from: &Path, to: &Path, entry: &Entry, meter: &mut Meter<'_>) -> Re
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut copy = options.open(to).map_err(at(to))?;
+    let mut copy = patiently(|| options.open(to)).map_err(at(to))?;
     let mut h = Sha256::new();
     let mut buffer = vec![0; CHUNK.min(usize::try_from(entry.size()).unwrap_or(CHUNK) + 1)];
     loop {
@@ -681,7 +682,7 @@ fn has_times(copy: &Path, entry: &Entry) -> Result<bool> {
 }
 
 pub(crate) fn hash(path: &Path, cancel: &AtomicBool, read: &mut dyn FnMut(u64)) -> Result<String> {
-    let mut file = fs_guard::open_regular_nofollow(path).map_err(at(path))?;
+    let mut file = patiently(|| fs_guard::open_regular_nofollow(path)).map_err(at(path))?;
     let mut h = Sha256::new();
     let mut buffer = vec![0; CHUNK];
     loop {
@@ -703,19 +704,67 @@ pub(crate) fn hash(path: &Path, cancel: &AtomicBool, read: &mut dyn FnMut(u64)) 
 /// Make the link `from` again as `to`. It leads where the original leads,
 /// or to the new place of that.
 fn make_link(tree: &Tree, from: &Path, target: &Path, to: &Path, map: &PathMap) -> Result<()> {
-    let new = link_target(tree, from, target, map);
+    let new = for_programs(&link_target(tree, from, target, map));
     if exists(to) {
         remove_file(to)?;
     }
     #[cfg(unix)]
     let made = std::os::unix::fs::symlink(&new, to);
     #[cfg(windows)]
-    let made = if from.is_dir() {
-        std::os::windows::fs::symlink_dir(&new, to)
-    } else {
-        std::os::windows::fs::symlink_file(&new, to)
+    let made = {
+        use std::os::windows::fs::{FileTypeExt, symlink_dir, symlink_file};
+        // Asked of the link, not of what it leads to, which may be on a
+        // disk that is not there now. A junction is one to a folder.
+        let kind = fs::symlink_metadata(from).map_err(at(from))?.file_type();
+        if kind.is_symlink_dir() {
+            symlink_dir(&new, to)
+        } else {
+            symlink_file(&new, to)
+        }
     };
     made.map_err(at(to))
+}
+
+/// Windows lets not everyone make links. Say so before gigabytes are
+/// copied: what the old folder has as links must be links again. `projects`:
+/// they are copied too.
+pub(crate) fn check_links(source: &Source, projects: bool, staging: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        const NOT_ALLOWED: i32 = 1314;
+        let first = |entries: &[Entry]| {
+            let link = entries.iter().find(|e| matches!(e.kind, Kind::Link(_)));
+            link.map(|e| e.rel.clone())
+        };
+        let in_projects = || {
+            source.items.iter().find_map(|(name, entries)| {
+                first(entries).map(|rel| below(&Path::new(crate::scan::PROJECTS).join(name), &rel))
+            })
+        };
+        let link = first(&source.data).or_else(|| projects.then(in_projects).flatten());
+        let Some(link) = link else {
+            return Ok(());
+        };
+        let probe = staging.join(".link");
+        let made = std::os::windows::fs::symlink_file("nowhere", &probe);
+        if exists(&probe) {
+            remove_file(&probe)?;
+        }
+        match made {
+            Err(e) if e.raw_os_error() == Some(NOT_ALLOWED) => {
+                return Err(RelocateError::Refused(format!(
+                    "{} in the old folder is a link, and Windows does not let you make links. Turn \
+                     on Developer Mode in the settings of Windows, or start handuFORGE once as an \
+                     administrator",
+                    link.display()
+                )));
+            }
+            made => made.map_err(at(&probe))?,
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (source, projects, staging);
+    Ok(())
 }
 
 fn link_target(tree: &Tree, from: &Path, target: &Path, map: &PathMap) -> PathBuf {
@@ -763,7 +812,8 @@ pub(crate) fn verify(trees: &[Tree], staging: &Staging, meter: &mut Meter<'_>) -
                 None => hash(&below(&tree.old, &entry.rel), cancel, &mut |_| {})?,
             };
             if now != expected {
-                return Err(RelocateError::NotTheSame(below(&tree.old, &entry.rel)));
+                let original = plain(&below(&tree.old, &entry.rel));
+                return Err(RelocateError::NotTheSame(original));
             }
         }
     }

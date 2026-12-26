@@ -4,12 +4,31 @@
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use hds_core::AppPaths;
 use hds_service::RuntimeDir;
 
 use crate::error::{Blocked, RelocateError, Result, at};
-use crate::files::make_dirs;
+use crate::files::{make_dirs, retry};
+
+/// How long to look again at what seems to be in use. Windows can take a
+/// moment to give back the locks of a process that ended, and a virus
+/// scanner reads a file for as long.
+const A_MOMENT: Duration = Duration::from_secs(if cfg!(windows) { 1 } else { 0 });
+/// Windows: a sharing violation, a lock violation.
+const IN_USE: [i32; 2] = [32, 33];
+
+/// Whether another process holds the lock of `file`. One that is taken here
+/// is given back when the file closes.
+fn is_locked(file: &File) -> bool {
+    let lock = || match file.try_lock() {
+        Ok(()) => Ok(()),
+        Err(TryLockError::WouldBlock) => Err(std::io::Error::from_raw_os_error(IN_USE[1])),
+        Err(TryLockError::Error(e)) => Err(e),
+    };
+    retry(&IN_USE, A_MOMENT, lock).is_err()
+}
 
 /// A lock file of ours in the state folder.
 pub(crate) struct StateLock(#[expect(dead_code, reason = "held, not read")] File);
@@ -58,6 +77,12 @@ pub(crate) fn nobody_uses(old: &Path, databases: &[PathBuf], runtime_too: bool) 
     nobody_hosts_runs(old, runtime_too)?;
     let own = ["app.sqlite", "runtime.sqlite"].map(|n| old.join(n));
     for db in own.iter().chain(databases) {
+        // Whoever uses a database on Windows has its file open from the
+        // first moment, before the shared memory.
+        #[cfg(windows)]
+        if let Some(pid) = connected(db).map_err(at(db))? {
+            return Err(app_open(pid));
+        }
         let mut shm = db.clone().into_os_string();
         shm.push("-shm");
         let shm = PathBuf::from(shm);
@@ -87,8 +112,7 @@ pub(crate) fn nobody_hosts_runs(old: &Path, runtime_too: bool) -> Result<()> {
             continue;
         }
         let held = match OpenOptions::new().read(true).write(true).open(&path) {
-            // Given back when the file closes. The file stays.
-            Ok(f) => f.try_lock().is_err(),
+            Ok(f) => is_locked(&f),
             Err(e) if e.kind() == ErrorKind::NotFound => false,
             // What cannot be checked counts as held.
             Err(_) => true,
@@ -127,15 +151,18 @@ fn connected(shm: &Path) -> std::io::Result<Option<Option<u32>>> {
     }))
 }
 
-/// SQLite holds the file open; asking for it alone is then refused.
+/// SQLite holds the file open; asking for it alone is then refused. So it
+/// is while a virus scanner reads it, which is over in a moment.
 #[cfg(windows)]
-fn connected(shm: &Path) -> std::io::Result<Option<Option<u32>>> {
+fn connected(file: &Path) -> std::io::Result<Option<Option<u32>>> {
     use std::os::windows::fs::OpenOptionsExt;
-    const SHARING_VIOLATION: i32 = 32;
-    match OpenOptions::new().read(true).share_mode(0).open(shm) {
+    let alone = retry(&IN_USE, A_MOMENT, || {
+        OpenOptions::new().read(true).share_mode(0).open(file)
+    });
+    match alone {
         Ok(_) => Ok(None),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => Ok(Some(None)),
+        Err(e) if e.raw_os_error() == Some(IN_USE[0]) => Ok(Some(None)),
         Err(e) => Err(e),
     }
 }
