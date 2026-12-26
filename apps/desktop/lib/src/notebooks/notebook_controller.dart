@@ -98,6 +98,10 @@ class NbCell extends ChangeNotifier {
   void _onCode() {
     if (code.text != _known) {
       _known = code.text;
+      if (_known.isEmpty) {
+        // There is nothing to read, and what is typed next needs the editor.
+        previewed = false;
+      }
       onEdited?.call();
     }
   }
@@ -464,7 +468,16 @@ class NotebookController extends ChangeNotifier {
   bool conflict = false;
 
   /// The `input()` the running cell waits for.
-  ({String cellId, String prompt, bool password})? pendingInput;
+  ({String cellId, String prompt, bool password})? get pendingInput => _pendingInput;
+  ({String cellId, String prompt, bool password})? _pendingInput;
+
+  /// What was typed for one question, perhaps a password, is not for the next.
+  set _asked(({String cellId, String prompt, bool password})? v) {
+    if (_pendingInput case final old?) {
+      cell(old.cellId)?.answer = '';
+    }
+    _pendingInput = v;
+  }
 
   /// Values the last run recorded with `hds.output`.
   Map<String, Object?> runOutputs = <String, Object?>{};
@@ -738,8 +751,10 @@ class NotebookController extends ChangeNotifier {
     environment = d.environment;
     fingerprint = d.fingerprint;
     selectedId = cells.firstOrNull?.id;
-    // A note at the start is there to be read first.
-    cells.firstOrNull?.previewed = true;
+    if (cells.firstOrNull case final NbCell first when first.type == 'markdown' && first.source.isNotEmpty) {
+      // A note at the start is there to be read first.
+      first.previewed = true;
+    }
   }
 
   NbCell _own(NbCell c) => c..onEdited = () => _onText(c);
@@ -765,7 +780,7 @@ class NotebookController extends ChangeNotifier {
     _sqlWarehouse = null;
     // The next notebook has a kernel of its own.
     _restarting = null;
-    pendingInput = null;
+    _asked = null;
     runOutputs = <String, Object?>{};
     _locked = false;
     _setAside = false;
@@ -1436,7 +1451,9 @@ class NotebookController extends ChangeNotifier {
     if (c == null || c.type == type || c.running) {
       return;
     }
-    c.type = type;
+    c
+      ..type = type
+      ..previewed = false;
     if (!c.runs) {
       c.clearRun();
     }
@@ -1520,7 +1537,7 @@ class NotebookController extends ChangeNotifier {
     final k = kernel;
     kernel = null;
     kernelState = KernelState.none;
-    pendingInput = null;
+    _asked = null;
     if (k != null) {
       try {
         await engine.kernelShutdown(k.id);
@@ -1715,9 +1732,9 @@ class NotebookController extends ChangeNotifier {
             c.touch();
             continue;
           case 'input':
-            pendingInput = (cellId: c.id, prompt: ev.prompt ?? '', password: ev.password);
+            _asked = (cellId: c.id, prompt: ev.prompt ?? '', password: ev.password);
           case 'done':
-            pendingInput = null;
+            _asked = null;
             c.readOutputs(ev.outputsJson);
             c.executionCount = ev.executionCount;
             c.elapsedMs = ev.elapsedMs;
@@ -1786,7 +1803,7 @@ class NotebookController extends ChangeNotifier {
     if (k == null || pendingInput == null) {
       return;
     }
-    pendingInput = null;
+    _asked = null;
     _notify();
     try {
       await engine.kernelInputReply(k.id, value);
@@ -1816,7 +1833,7 @@ class NotebookController extends ChangeNotifier {
       _notify();
       return;
     }
-    pendingInput = null;
+    _asked = null;
     _notify();
     try {
       await engine.kernelInterrupt(k.id);
@@ -1832,7 +1849,7 @@ class NotebookController extends ChangeNotifier {
       return;
     }
     _clearQueue();
-    pendingInput = null;
+    _asked = null;
     kernelState = KernelState.starting;
     _notify();
     final done = Completer<void>();

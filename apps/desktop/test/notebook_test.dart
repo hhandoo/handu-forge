@@ -2442,4 +2442,107 @@ void main() {
       expect(tester.takeException(), isNull, reason: odd);
     }
   });
+
+  // ---- typing never loses its editor ----------------------------------------------------
+
+  testWidgets('an empty first cell that becomes a note keeps its editor while it is typed in', (WidgetTester tester) async {
+    final scope = await pumpNotebooks(tester, withNotebook(<NotebookCellDto>[code('a', '')]));
+    await openAnalysis(tester);
+    scope.notebooks.setCellType('a', 'markdown');
+    await settle(tester);
+    final editor = find.byKey(key('nb-editor-a'));
+    await tester.tap(editor);
+    await settle(tester);
+    await tester.enterText(editor, 'N');
+    await settle(tester);
+    expect(editor, findsOneWidget);
+    expect(editing(tester, 'a'), isTrue);
+  });
+
+  testWidgets('a note that was emptied keeps its editor when it is typed in again', (WidgetTester tester) async {
+    final scope = await pumpNotebooks(tester, withNotebook(<NotebookCellDto>[code('m', '# Title', type: 'markdown')]));
+    await openAnalysis(tester);
+    scope.notebooks.setSource('m', '');
+    await settle(tester);
+    scope.notebooks.setSource('m', 'N');
+    await settle(tester);
+    expect(find.byKey(key('nb-editor-m')), findsOneWidget);
+  });
+
+  testWidgets('what was typed for one input() is not shown in the next', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('ask', 'name = input("Your name: ")')]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    await tapKey(tester, 'nb-run-ask');
+    await tester.enterText(find.byKey(key('nb-input-field')), 'secret');
+    await tapKey(tester, 'nb-interrupt');
+    await settle(tester);
+    expect(find.byKey(key('nb-input-field')), findsNothing);
+    expect(scope.notebooks.cell('ask')!.answer, isEmpty);
+    // The fake kernel goes on waiting; a real one ends the cell.
+    await engine.kernelInputReply(scope.notebooks.kernel!.id, '');
+    await settle(tester);
+    await tapKey(tester, 'nb-run-ask');
+    expect(tester.widget<TextField>(find.byKey(key('nb-input-field'))).controller!.text, isEmpty);
+  });
+
+  testWidgets('Ctrl+Enter and Shift+Enter that are held run once and write nothing', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[code('a', '1'), code('b', '2')]);
+    await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    await tester.tap(find.byKey(key('nb-editor-a')));
+    await settle(tester);
+    for (final hold in <LogicalKeyboardKey>[LogicalKeyboardKey.control, LogicalKeyboardKey.shift]) {
+      await tester.sendKeyDownEvent(hold);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+      await settle(tester);
+      expect(await tester.sendKeyRepeatEvent(LogicalKeyboardKey.enter), isTrue, reason: 'else the text field adds a line');
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(hold);
+      await settle(tester);
+    }
+    expect(engine.calls.where((String c) => c.startsWith('kernelExecute')), hasLength(2));
+  });
+
+  testWidgets('typing does not build the outputs of the cell again', (WidgetTester tester) async {
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    final engine = withNotebook(<NotebookCellDto>[
+      const NotebookCellDto(
+        id: 'a',
+        cellType: 'code',
+        source: 'plot()',
+        outputsJson: '[{"output_type":"display_data","data":{"image/png":"$png"},"metadata":{}}]',
+        metadataJson: '{}',
+      ),
+    ]);
+    final scope = await pumpNotebooks(tester, engine);
+    await openAnalysis(tester);
+    final outputs = find.byType(CellOutputs);
+    final before = tester.widget<CellOutputs>(outputs);
+    scope.notebooks.setSource('a', 'plot(1)');
+    await settle(tester);
+    // Of a cell not run here, only the way from an error to its line depends on the text.
+    final after = tester.widget<CellOutputs>(outputs);
+    scope.notebooks.setSource('a', 'plot(12)');
+    await settle(tester);
+    expect(tester.widget<CellOutputs>(outputs), same(after));
+    expect(before.outputs, same(after.outputs));
+    scope.notebooks.clearOutput('a');
+    await settle(tester);
+    expect(outputs, findsNothing);
+  });
+
+  testWidgets('a note with thousands of empty lines in a list is read at once', (WidgetTester tester) async {
+    final watch = Stopwatch()..start();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildHdsTheme(Brightness.light),
+        home: Scaffold(
+          body: SingleChildScrollView(child: SimpleMarkdown(text: '- one\n${'\n' * 100000}  two')),
+        ),
+      ),
+    );
+    expect(find.text('two'), findsOneWidget);
+    expect(watch.elapsedMilliseconds, lessThan(2000));
+  });
 }

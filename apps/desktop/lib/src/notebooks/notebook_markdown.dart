@@ -256,7 +256,8 @@ class SimpleMarkdown extends StatelessWidget {
         if (next < 0 || _indent(lines[next]) <= base) {
           break;
         }
-        body.add('');
+        body.addAll(List<String>.filled(next - i, ''));
+        i = next - 1;
         continue;
       }
       final indent = _indent(line);

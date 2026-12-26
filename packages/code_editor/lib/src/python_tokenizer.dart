@@ -213,8 +213,11 @@ class _Python {
   /// Whether the line that begins at [i] is outside a bracket that is never
   /// closed: it is not deeper than the line of that bracket.
   bool leavesBracket() {
+    if (neverClosed.isEmpty || i >= n) {
+      return false;
+    }
     final open = brackets.where(neverClosed.contains).firstOrNull;
-    if (open == null || i >= n) {
+    if (open == null) {
       return false;
     }
     int column(int offset) {

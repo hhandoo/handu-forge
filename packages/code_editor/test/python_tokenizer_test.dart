@@ -159,4 +159,11 @@ void main() {
       expectWhole(List<String>.generate(random.nextInt(24), (_) => alphabet[random.nextInt(alphabet.length)]).join());
     }
   });
+
+  test('many open brackets are not looked through again for each line', () {
+    final text = '${'[' * 50000}${'\n x' * 20000}';
+    final watch = Stopwatch()..start();
+    expect(tokenizePython(text).last.end, text.length);
+    expect(watch.elapsedMilliseconds, lessThan(2000));
+  });
 }

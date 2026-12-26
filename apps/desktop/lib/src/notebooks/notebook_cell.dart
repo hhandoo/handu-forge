@@ -264,6 +264,11 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
   final FocusNode _rest = FocusNode(debugLabel: 'cell-closed');
   late final TextEditingController _answer = TextEditingController(text: widget.cell.answer);
 
+  /// What was built for the outputs, and said of them in one line. Both can
+  /// be large, and typing in the cell does not change them.
+  CellOutputs? _built;
+  (List<Map<String, Object?>>, String)? _short;
+
   /// The last click on what stands in place of the editor.
   (Duration, Offset)? _click;
 
@@ -308,6 +313,14 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
 
   void _onFocus() {
     updateKeepAlive();
+    if (_focus.hasFocus) {
+      // Open for find only: it stays open for what is typed, also when that
+      // leaves no match here.
+      widget.cell.previewed = false;
+      if (widget.cell.codeHidden) {
+        widget.controller.hide(widget.cell.id, code: false);
+      }
+    }
     // Reached with Tab: what is typed goes here, so this is the selected cell.
     if (_focus.hasFocus && widget.controller.selectedId != widget.cell.id && widget.controller.cell(widget.cell.id) != null) {
       widget.controller.select(widget.cell.id);
@@ -327,6 +340,8 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
     if (!identical(old.cell, widget.cell)) {
       _detach(old);
       _attach();
+    }
+    if (_answer.text != widget.cell.answer) {
       _answer.text = widget.cell.answer;
     }
     updateKeepAlive();
@@ -399,7 +414,7 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
   /// method composes, the keys are its own.
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     final enter = event.logicalKey == LogicalKeyboardKey.enter || event.logicalKey == LogicalKeyboardKey.numpadEnter;
-    if (event is! KeyDownEvent || !enter) {
+    if (event is KeyUpEvent || !enter) {
       return KeyEventResult.ignored;
     }
     final keys = HardwareKeyboard.instance;
@@ -412,6 +427,10 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
     }
     if (keys.isAltPressed) {
       return KeyEventResult.ignored;
+    }
+    if (keys.isShiftPressed != primary && event is KeyRepeatEvent) {
+      // Held: it ran already, and is not a new line in the text either.
+      return KeyEventResult.handled;
     }
     if (keys.isShiftPressed && !primary) {
       ctl.select(id);
@@ -471,15 +490,7 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
                 Padding(
                   key: ValueKey<String>('nb-output-$id'),
                   padding: const EdgeInsets.only(top: HdsSpace.xs),
-                  child: cell.outputsHidden
-                      ? _hiddenOutput(context, inset)
-                      : CellOutputs(
-                          outputs: cell.outputs,
-                          stale: edited,
-                          inset: inset,
-                          count: cell.executionCount,
-                          onLine: cell.type == 'code' && cell.linesAsRun ? _goToLine : null,
-                        ),
+                  child: cell.outputsHidden ? _hiddenOutput(context, inset) : _shownOutput(edited, inset),
                 ),
               if (waiting != null)
                 Padding(
@@ -720,9 +731,27 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
     );
   }
 
+  Widget _shownOutput(bool edited, double inset) {
+    final cell = widget.cell;
+    final onLine = cell.type == 'code' && cell.linesAsRun ? _goToLine : null;
+    final old = _built;
+    if (old != null &&
+        identical(old.outputs, cell.outputs) &&
+        old.stale == edited &&
+        old.inset == inset &&
+        old.count == cell.executionCount &&
+        old.onLine == onLine) {
+      return old;
+    }
+    return _built = CellOutputs(outputs: cell.outputs, stale: edited, inset: inset, count: cell.executionCount, onLine: onLine);
+  }
+
   Widget _hiddenOutput(BuildContext context, double inset) {
     final c = context.hds;
     final cell = widget.cell;
+    if (!identical(_short?.$1, cell.outputs)) {
+      _short = (cell.outputs, outputsInShort(cell.outputs));
+    }
     final failed = cell.outputs.any((Map<String, Object?> o) => o['output_type'] == 'error');
     return HdsPressable(
       key: ValueKey<String>('nb-hidden-output-${cell.id}'),
@@ -735,7 +764,7 @@ class _CellViewState extends State<_CellView> with AutomaticKeepAliveClientMixin
           const SizedBox(width: HdsSpace.sm),
           Expanded(
             child: Text(
-              outputsInShort(cell.outputs),
+              _short!.$2,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: context.mono.copyWith(color: failed ? c.danger : c.textMuted),

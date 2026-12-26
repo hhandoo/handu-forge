@@ -195,6 +195,34 @@ void main() {
     expect(editing(tester, 'b'), isTrue);
   });
 
+  testWidgets('typing over a match keeps the editor of a collapsed cell and of a note', (WidgetTester tester) async {
+    final engine = withNotebook(<NotebookCellDto>[
+      code('m', 'a needle', type: 'markdown'),
+      const NotebookCellDto(
+        id: 'b',
+        cellType: 'code',
+        source: 'first\nneedle',
+        outputsJson: '[]',
+        metadataJson: '{"jupyter":{"source_hidden":true}}',
+      ),
+      code('c', 'needle'),
+    ]);
+    final scope = await opened(tester, engine);
+    await press(tester, LogicalKeyboardKey.keyF, hold: ctrl);
+    await look(tester, 'needle');
+    for (final id in <String>['m', 'b']) {
+      expect(standing(scope)?.$1, id);
+      final editor = find.byKey(key('nb-editor-$id'));
+      await tester.tap(editor);
+      await settle(tester);
+      await tester.enterText(editor, 'other');
+      await settle(tester);
+      expect(standing(scope)?.$1, isNot(id));
+      expect(editor, findsOneWidget);
+      expect(editing(tester, id), isTrue);
+    }
+  });
+
   testWidgets('a regular expression is looked for apart, and what is wrong with it is said', (WidgetTester tester) async {
     final scope = await opened(tester, withNotebook(<NotebookCellDto>[code('a', 'a1 b22\n${'c' * 60}!'), code('b', 'd333')]));
     await press(tester, LogicalKeyboardKey.keyF, hold: ctrl);
