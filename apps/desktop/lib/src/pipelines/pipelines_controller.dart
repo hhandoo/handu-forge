@@ -34,6 +34,7 @@ class PipelinesController extends ChangeNotifier {
     this.pollInterval = const Duration(milliseconds: 500),
   }) {
     app.addBeforeProjectChange(_beforeProjectChange);
+    app.addDocument(_document);
     app.addListener(_onApp);
     _projectPath = app.project?.path;
   }
@@ -160,6 +161,33 @@ class PipelinesController extends ChangeNotifier {
     }
   }
 
+  late final OpenDocument _document = OpenDocument(save: _saveForCopy, reload: _reload);
+
+  Future<String?> _saveForCopy() async {
+    endMove();
+    return await flush() ? null : 'the pipeline "${pipeline?.name}"';
+  }
+
+  /// Something else, such as a pull, changed the project's files. The page
+  /// shows what the file holds now, and closes the pipeline if it is gone. When
+  /// the file is the same, the steps for undo stay.
+  Future<void> _reload() async {
+    if (pipeline case final open?) {
+      try {
+        final doc = PipelineDoc.fromJson(await engine.loadPipeline(open.id));
+        if (doc.toJson() != _saver.saved) {
+          _open(doc);
+          app.notify('The pipeline "${doc.name}" was changed on disk and is shown as it is there now.');
+        }
+      } catch (e) {
+        _reset();
+        _notify();
+        app.notify('The pipeline "${open.name}" was closed: its file cannot be read any more. ${describeError(e)}', isError: true);
+      }
+    }
+    unawaited(refresh());
+  }
+
   // ---- list ------------------------------------------------------------------------------
 
   Future<void> refresh() async {
@@ -218,9 +246,16 @@ class PipelinesController extends ChangeNotifier {
   Future<void> _openInstead(Future<String> Function() read, {String? project}) async {
     final from = project ?? _projectPath;
     await _saveOpen(from);
-    final doc = PipelineDoc.fromJson(await read());
+    var files = app.filesVersion;
+    var doc = PipelineDoc.fromJson(await read());
     // The open pipeline could still be edited while the engine worked.
     await _saveOpen(from);
+    while (files != app.filesVersion) {
+      // What was read may be older than the file is now.
+      files = app.filesVersion;
+      doc = PipelineDoc.fromJson(await engine.loadPipeline(doc.id));
+      await _saveOpen(from);
+    }
     _open(doc);
   }
 
@@ -734,6 +769,7 @@ class PipelinesController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     app.removeBeforeProjectChange(_beforeProjectChange);
+    app.removeDocument(_document);
     app.removeListener(_onApp);
     _validateTimer?.cancel();
     _pollTimer?.cancel();

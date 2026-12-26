@@ -52,6 +52,20 @@ class ProjectChangeCancelled implements Exception {
   const ProjectChangeCancelled();
 }
 
+/// A file of the project that may be open and edited in a page.
+class OpenDocument {
+  const OpenDocument({required this.save, this.reload});
+
+  /// Saves what is unsaved. Returns how the document is called, such as
+  /// `the recipe "Orders"`, when that failed; null when nothing is unsaved.
+  final Future<String?> Function() save;
+
+  /// Reads the document again after something else changed the project's
+  /// files, and closes it when that is not possible. Null for a document
+  /// that notices by itself that its file was changed.
+  final Future<void> Function()? reload;
+}
+
 /// Application-wide state: engine status, theme, workspace, project.
 class AppController extends ChangeNotifier {
   AppController(this.engine, {this.trace});
@@ -473,11 +487,78 @@ class AppController extends ChangeNotifier {
 
   void removeBeforeProjectChange(Future<void> Function() handler) => _beforeProjectChange.remove(handler);
 
+  final List<OpenDocument> _documents = <OpenDocument>[];
+
+  /// Register a page's document for [changeFiles] and [backupProject].
+  void addDocument(OpenDocument document) => _documents.add(document);
+
+  void removeDocument(OpenDocument document) => _documents.remove(document);
+
+  /// Counts the times [changeFiles] ran: what was read from a file before may
+  /// be old afterwards.
+  int get filesVersion => _filesVersion;
+  int _filesVersion = 0;
+
+  /// Runs [op], which writes files of the open project, such as a pull. The
+  /// open documents are saved first and read again afterwards; between that
+  /// they cannot be edited ([changingProject]). A page that went on with the
+  /// old text would write it over what [op] brought. Throws
+  /// [ProjectChangeCancelled], after a notice, when one cannot be saved.
+  Future<T> changeFiles<T>(Future<T> Function() op) async {
+    final path = project?.path;
+    while (_change != null) {
+      await _change!.over;
+    }
+    if (project?.path != path) {
+      throw Exception('Another project is open now, so nothing was done.');
+    }
+    final change = _change = ProjectChange();
+    final documents = _documents.where((OpenDocument d) => d.reload != null).toList();
+    Future<void> save(OpenDocument d) async {
+      if (await d.save() case final String name) {
+        notify('Nothing was done: $name is not saved, and its changes could be lost.', isError: true);
+        throw const ProjectChangeCancelled();
+      }
+    }
+
+    try {
+      await commitFocusedField();
+      await _flushProject(change, <Future<void> Function()>[
+        for (final d in documents) () => save(d),
+      ], refused: 'The project was not changed');
+      change.hold();
+      _changing = true;
+      notifyListeners();
+      try {
+        return await op();
+      } finally {
+        // Also after a failure: some files may be changed already.
+        _filesVersion++;
+        for (final d in documents) {
+          try {
+            await d.reload!();
+          } catch (e) {
+            notify(describeError(e), isError: true);
+          }
+        }
+      }
+    } finally {
+      _change = null;
+      _changing = false;
+      notifyListeners();
+      change.end();
+    }
+  }
+
   /// Failures are reported by the handlers themselves; they never block
   /// the project change. Only [ProjectChangeCancelled] stops it, and edits
   /// that do not come to an end.
-  Future<void> _flushProject(ProjectChange change) async {
-    var handlers = List<Future<void> Function()>.of(_beforeProjectChange);
+  Future<void> _flushProject(
+    ProjectChange change,
+    List<Future<void> Function()> before, {
+    String refused = 'The project stays open',
+  }) async {
+    var handlers = List<Future<void> Function()>.of(before);
     for (var round = 0; round < _maxSaveRounds; round++) {
       for (final h in handlers) {
         try {
@@ -495,7 +576,7 @@ class AppController extends ChangeNotifier {
         return;
       }
     }
-    notify('The project stays open: something in it is still being changed. Try again in a moment.', isError: true);
+    notify('$refused: something in it is still being changed. Try again in a moment.', isError: true);
     throw const ProjectChangeCancelled();
   }
 
@@ -507,7 +588,7 @@ class AppController extends ChangeNotifier {
     }
     final change = _change = ProjectChange();
     try {
-      await _flushProject(change);
+      await _flushProject(change, _beforeProjectChange);
       change.hold();
       _changing = true;
       notifyListeners();
@@ -575,10 +656,21 @@ class AppController extends ChangeNotifier {
     return issues;
   }
 
+  /// Copies the project with what is open in it. A document that cannot be
+  /// saved does not stop the copy, but the notice names it.
   Future<void> backupProject() async {
     await _guard(() async {
+      await commitFocusedField();
+      final unsaved = <String>[
+        for (final d in List<OpenDocument>.of(_documents))
+          if (await d.save() case final String name) name,
+      ];
       final path = await engine.backupProject();
-      notify('Backup saved to $path');
+      if (unsaved.isEmpty) {
+        notify('Backup saved to $path');
+      } else {
+        notify('Backup saved to $path without the latest changes to ${unsaved.join(' and ')}, which could not be saved.', isError: true);
+      }
     });
   }
 

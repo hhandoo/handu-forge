@@ -441,6 +441,7 @@ enum _Leave {
 class NotebookController extends ChangeNotifier {
   NotebookController(this.engine, this.app) {
     app.addBeforeProjectChange(_beforeProjectChange);
+    app.addDocument(_document);
     app.addListener(_onApp);
     _projectPath = app.project?.path;
   }
@@ -1054,6 +1055,10 @@ class NotebookController extends ChangeNotifier {
     }
     return _settle();
   }
+
+  /// For a copy of the project. A save finds out by itself that something
+  /// else changed the file.
+  late final OpenDocument _document = OpenDocument(save: () async => await flush() ? null : 'the open notebook');
 
   /// Wait for the running save and save again until nothing is unsaved;
   /// false after a failure.
@@ -2181,6 +2186,7 @@ class NotebookController extends ChangeNotifier {
     _disposed = true;
     _saveTimer?.cancel();
     app.removeBeforeProjectChange(_beforeProjectChange);
+    app.removeDocument(_document);
     app.removeListener(_onApp);
     // The last chance for edits: the write is handed to the engine at once,
     // or follows the one still running.

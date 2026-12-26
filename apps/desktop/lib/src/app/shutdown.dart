@@ -24,11 +24,14 @@ class UnsavedWork {
 Future<List<UnsavedWork>> saveOpenWork(AppScope scope, {Duration limit = const Duration(seconds: 5)}) async {
   await commitFocusedField();
   Future<bool> bounded(Future<bool> save) => save.timeout(limit, onTimeout: () => false);
+  // While Git changes files no save starts, and a pull can take long. What
+  // has nothing to save does not wait for it.
+  Future<bool> document(bool unsaved, Future<bool> Function() flush) async => !unsaved || await bounded(flush());
   final saved = await Future.wait(<Future<bool>>[
     scope.notebooks.flush(limit: limit),
-    bounded(scope.prep.flush()),
-    bounded(scope.pipelines.flush()),
-    bounded(scope.modeler.flush()),
+    document(scope.prep.dirty || scope.prep.saving, scope.prep.flush),
+    document(scope.pipelines.dirty || scope.pipelines.saving, scope.pipelines.flush),
+    document(scope.modeler.dirty || scope.modeler.saving, scope.modeler.flush),
     bounded(scope.openTabs.save()),
     bounded(scope.python.flushNotes()),
   ]);

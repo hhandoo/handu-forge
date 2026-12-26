@@ -197,18 +197,22 @@ class SourceControlController extends ChangeNotifier {
 
   /// Runs [op] as the one operation in progress, then refreshes. Returns its
   /// result, or null if it failed (the error is in the Messages panel).
-  Future<T?> _run<T>(String label, Future<T> Function() op, {String? done, bool refreshAfter = true}) async {
+  /// [changesFiles] says that [op] writes files of the project, so what is
+  /// open must be saved before it and read again after it.
+  Future<T?> _run<T>(String label, Future<T> Function() op, {String? done, bool refreshAfter = true, bool changesFiles = false}) async {
     if (busy != null) {
       return null;
     }
     busy = label;
     _notify();
     try {
-      final out = await op();
+      final out = changesFiles ? await app.changeFiles(op) : await op();
       if (done != null) {
         app.notify(done);
       }
       return out;
+    } on ProjectChangeCancelled {
+      return null; // The person was told why.
     } catch (e) {
       app.notify(describeError(e), isError: true);
       return null;
@@ -244,6 +248,7 @@ class SourceControlController extends ChangeNotifier {
   Future<void> discard(List<String> paths) => _run(
     'Discarding…',
     () => engine.gitDiscard(paths),
+    changesFiles: true,
     done: paths.length == 1 ? 'Changes to ${paths.single} discarded' : 'Changes discarded',
   );
 
@@ -378,20 +383,26 @@ class SourceControlController extends ChangeNotifier {
   // ---- branches and merges -------------------------------------------------------------
 
   Future<bool> createBranch(String name, {String? from, bool checkout = true}) async =>
-      await _run('Creating the branch…', () async {
-        await engine.gitCreateBranch(name.trim(), from: from, checkout: checkout);
-        return true;
-      }, done: checkout ? 'Switched to the new branch ${name.trim()}' : 'Branch ${name.trim()} created') ??
+      await _run(
+        'Creating the branch…',
+        () async {
+          await engine.gitCreateBranch(name.trim(), from: from, checkout: checkout);
+          return true;
+        },
+        changesFiles: checkout,
+        done: checkout ? 'Switched to the new branch ${name.trim()}' : 'Branch ${name.trim()} created',
+      ) ??
       false;
 
-  Future<void> checkout(String name) => _run('Switching branch…', () => engine.gitCheckout(name), done: 'Switched to $name');
+  Future<void> checkout(String name) =>
+      _run('Switching branch…', () => engine.gitCheckout(name), changesFiles: true, done: 'Switched to $name');
 
   /// The page confirms first; [force] deletes a branch that is not merged.
   Future<void> deleteBranch(String name, {bool force = false}) =>
       _run('Deleting the branch…', () => engine.gitDeleteBranch(name, force: force), done: 'Branch $name deleted');
 
   Future<GitMergeDto?> merge(String branch) async {
-    final r = await _run('Merging…', () => engine.gitMerge(branch));
+    final r = await _run('Merging…', () => engine.gitMerge(branch), changesFiles: true);
     if (r != null) {
       _reportMerge(r, 'Merge of $branch');
     }
@@ -413,19 +424,24 @@ class SourceControlController extends ChangeNotifier {
   }
 
   Future<void> resolve(String path, String how) =>
-      _run('Resolving…', () => engine.gitResolve(path, how), done: 'Conflict in $path resolved');
+      _run('Resolving…', () => engine.gitResolve(path, how), changesFiles: true, done: 'Conflict in $path resolved');
 
   /// The page confirms first: the merged changes are lost.
-  Future<void> abortMerge() => _run('Aborting the merge…', engine.gitAbortMerge, done: 'Merge aborted');
+  Future<void> abortMerge() => _run('Aborting the merge…', engine.gitAbortMerge, changesFiles: true, done: 'Merge aborted');
 
   // ---- stashes -------------------------------------------------------------------------
 
-  Future<void> stashSave(String message, {bool includeUntracked = true}) =>
-      _run('Stashing…', () => engine.gitStashSave(message, includeUntracked: includeUntracked), done: 'Changes stashed');
+  Future<void> stashSave(String message, {bool includeUntracked = true}) => _run(
+    'Stashing…',
+    () => engine.gitStashSave(message, includeUntracked: includeUntracked),
+    changesFiles: true,
+    done: 'Changes stashed',
+  );
 
   Future<void> stashApply(int index, {required bool pop}) => _run(
     pop ? 'Popping the stash…' : 'Applying the stash…',
     () => engine.gitStashApply(index, pop: pop),
+    changesFiles: true,
     done: pop ? 'Stash popped' : 'Stash applied',
   );
 
@@ -461,7 +477,7 @@ class SourceControlController extends ChangeNotifier {
   Future<void> fetch(String remote) => _run('Fetching from $remote…', () => engine.gitFetch(remote), done: 'Fetched from $remote');
 
   Future<GitMergeDto?> pull(String remote) async {
-    final r = await _run('Pulling from $remote…', () => engine.gitPull(remote));
+    final r = await _run('Pulling from $remote…', () => engine.gitPull(remote), changesFiles: true);
     if (r != null) {
       _reportMerge(r, 'Pull from $remote');
     }

@@ -29,6 +29,7 @@ class ModelerController extends ChangeNotifier {
     this.validateDelay = const Duration(milliseconds: 250),
   }) {
     app.addBeforeProjectChange(_beforeProjectChange);
+    app.addDocument(_document);
     app.addListener(_onApp);
     _projectPath = app.project?.path;
   }
@@ -175,6 +176,33 @@ class ModelerController extends ChangeNotifier {
     }
   }
 
+  late final OpenDocument _document = OpenDocument(save: _saveForCopy, reload: _reload);
+
+  Future<String?> _saveForCopy() async {
+    endDrag();
+    return await flush() ? null : 'the data model "${model?.name}"';
+  }
+
+  /// Something else, such as a pull, changed the project's files. The page
+  /// shows what the file holds now, and closes the data model if it is gone. When
+  /// the file is the same, the steps for undo stay.
+  Future<void> _reload() async {
+    if (model case final open?) {
+      try {
+        final doc = ModelDoc.fromJson(await engine.loadModel(open.id));
+        if (ModelHistory(doc).json != _saver.saved) {
+          _open(doc);
+          app.notify('The data model "${doc.name}" was changed on disk and is shown as it is there now.');
+        }
+      } catch (e) {
+        _reset();
+        _notify();
+        app.notify('The data model "${open.name}" was closed: its file cannot be read any more. ${describeError(e)}', isError: true);
+      }
+    }
+    unawaited(refresh());
+  }
+
   // ---- model list -------------------------------------------------------------
 
   Future<void> refresh() async {
@@ -232,9 +260,16 @@ class ModelerController extends ChangeNotifier {
   Future<void> _openInstead(Future<String> Function() read, {String? project}) async {
     final from = project ?? _projectPath;
     await _saveOpenModel(from);
-    final doc = ModelDoc.fromJson(await read());
+    var files = app.filesVersion;
+    var doc = ModelDoc.fromJson(await read());
     // The open model could still be edited while the engine worked.
     await _saveOpenModel(from);
+    while (files != app.filesVersion) {
+      // What was read may be older than the file is now.
+      files = app.filesVersion;
+      doc = ModelDoc.fromJson(await engine.loadModel(doc.id));
+      await _saveOpenModel(from);
+    }
     _open(doc);
   }
 
@@ -339,10 +374,15 @@ class ModelerController extends ChangeNotifier {
   }) => _working(() async {
     final from = project ?? _projectPath;
     await _saveOpenModel(from);
+    final files = app.filesVersion;
     final r = await _import(job, connectionId, database, tables, name, null, onProgress);
     if (r != null) {
-      final doc = ModelDoc.fromJson(r.modelJson);
+      var doc = ModelDoc.fromJson(r.modelJson);
       await _saveOpenModel(from);
+      if (files != app.filesVersion) {
+        doc = ModelDoc.fromJson(await engine.loadModel(doc.id));
+        await _saveOpenModel(from);
+      }
       _open(doc);
       await refresh();
     }
@@ -1058,6 +1098,7 @@ class ModelerController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     app.removeBeforeProjectChange(_beforeProjectChange);
+    app.removeDocument(_document);
     app.removeListener(_onApp);
     _validateTimer?.cancel();
     // Best effort: what a save calls back does nothing after this.

@@ -36,6 +36,7 @@ class PrepController extends ChangeNotifier {
     this.refreshDelay = const Duration(milliseconds: 300),
   }) {
     app.addBeforeProjectChange(_beforeProjectChange);
+    app.addDocument(_document);
     app.addListener(_onApp);
     _projectPath = app.project?.path;
   }
@@ -200,6 +201,32 @@ class PrepController extends ChangeNotifier {
     }
   }
 
+  late final OpenDocument _document = OpenDocument(save: _saveForCopy, reload: _reload);
+
+  Future<String?> _saveForCopy() async {
+    return await flush() ? null : 'the recipe "${recipe?.name}"';
+  }
+
+  /// Something else, such as a pull, changed the project's files. The page
+  /// shows what the file holds now, and closes the recipe if it is gone. When
+  /// the file is the same, the steps for undo stay.
+  Future<void> _reload() async {
+    if (recipe case final open?) {
+      try {
+        final doc = RecipeDoc.fromJson(await engine.loadRecipe(open.id));
+        if (doc.toJson() != _saver.saved) {
+          _open(doc);
+          app.notify('The recipe "${doc.name}" was changed on disk and is shown as it is there now.');
+        }
+      } catch (e) {
+        _reset();
+        _notify();
+        app.notify('The recipe "${open.name}" was closed: its file cannot be read any more. ${describeError(e)}', isError: true);
+      }
+    }
+    unawaited(refresh());
+  }
+
   // ---- recipe list ------------------------------------------------------------------------
 
   Future<void> refresh() async {
@@ -260,9 +287,16 @@ class PrepController extends ChangeNotifier {
   Future<void> _openInstead(Future<String> Function() read, {String? project}) async {
     final from = project ?? _projectPath;
     await _saveOpen(from);
-    final doc = RecipeDoc.fromJson(await read());
+    var files = app.filesVersion;
+    var doc = RecipeDoc.fromJson(await read());
     // The open recipe could still be edited while the engine worked.
     await _saveOpen(from);
+    while (files != app.filesVersion) {
+      // What was read may be older than the file is now.
+      files = app.filesVersion;
+      doc = RecipeDoc.fromJson(await engine.loadRecipe(doc.id));
+      await _saveOpen(from);
+    }
     _open(doc);
   }
 
@@ -813,6 +847,7 @@ class PrepController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     app.removeBeforeProjectChange(_beforeProjectChange);
+    app.removeDocument(_document);
     app.removeListener(_onApp);
     _refreshTimer?.cancel();
     // Best effort: what a save calls back does nothing after this.
