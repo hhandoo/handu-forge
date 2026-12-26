@@ -2,11 +2,21 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-27
 
-This version changes how the app looks and starts, gives each kind of data its own folder, adds a Python page and a code editor for notebooks, and rebuilds the Data Modeler's import and comparison. It also closes many ways in which edits could be lost. Tested on Linux only so far.
+In short:
 
-**Before you upgrade:** data of an install from before the rename to handuFORGE, and of every earlier version on Windows and macOS, is offered to be moved to its new folder at the first start. The old folder is never changed or deleted by the app (ADR-0062). If you go back to 0.2.1 afterwards on Linux, turn the background runtime off and on in the app. On Windows and macOS, 0.2.1 opens the old folder, without what you did since the move.
+- a new look, and one title bar on Linux;
+- a Python page, and a real code editor in notebooks;
+- a rebuilt import and comparison in the Data Modeler;
+- a separate folder for each kind of data, and an offer to move what earlier versions stored;
+- many ways in which edits could be lost are closed.
+
+Developed and tried on Linux. On Windows and macOS the engine's tests and a start of the installed app run automatically, but nobody has used this version there by hand yet.
+
+**Before you upgrade:** close the app first. Install this version by hand from the files below: the in-app updater offers only signed releases, and this one is not signed. If you run schedules in the background with the AppImage, click **Remove** and then **Start with the system** under Settings > Background runtime once afterwards.
+
+**Your data:** data of an install from before the rename to handuFORGE, and of every earlier version on Windows and macOS, is offered to be moved to its new folder at the first start. The old folder is never changed or deleted by the app (ADR-0062). If you go back to 0.2.1 afterwards on Linux, turn the background runtime off and on in the app. On Windows and macOS, 0.2.1 opens the old folder, without what you did since the move.
 
 ### Added
 
@@ -51,6 +61,7 @@ This version changes how the app looks and starts, gives each kind of data its o
 ### Security
 
 - A saved password is only used for the server, sign-in method and TLS settings it was saved for. Changing one of these asks for the password again, and the engine refuses to keep it otherwise (HDS-174).
+- Planning a package installation no longer follows an address that a wheel file names as its source, or a link in a web page beside the wheels. `pip` could contact that address, or run code from a folder, before you had confirmed anything. Such a wheel is now refused by name (HDS-247).
 - A project whose database log files are symbolic links is refused, like one whose database is a link (HDS-219).
 - The Python that comes with the app can no longer be changed by package operations in the app, and `pip` refuses to change it (HDS-162).
 - SQL Studio no longer runs statements on a connection that was chosen, or opened again, after they were checked. A result can be exported only from the session it came from (HDS-177).
@@ -72,6 +83,8 @@ This version changes how the app looks and starts, gives each kind of data its o
 - The start page fits a small window with very large text (HDS-224).
 - Pipelines and Data Modeler: two fingers on a trackpad pan the view, also above a box (HDS-239). The lineage view zooms out further than one step.
 - **Edits are kept.** Notebooks, recipes, pipelines and data models that cannot be saved stay open with their edits, and so does the project; a notice says why. Saves never overlap. Switching projects saves everything into its own project first. Closing the app saves open work, also what is still being typed, and asks when something cannot be saved. An update is not installed over unsaved work (HDS-150 to HDS-152, HDS-169 to HDS-173, HDS-188).
+- **Git and open documents:** a recipe, pipeline or data model that is open is saved before Git changes files, and read again afterwards. Before, the next edit wrote the old text over what a pull, a merge, another branch or a stash had brought (HDS-245).
+- **Back up** saves what is open first, and names what could not be saved (HDS-246).
 - **Nothing crosses from one project to the next.** A recipe or pipeline that is still being opened, made, imported or deleted when the project changes is left as it was, and a notice says so. Neither can be edited while the project changes (HDS-200, HDS-201). A pipeline run that is just starting uses the recipes of its own project. A notebook cell that ends just before the project changes keeps its result (HDS-202).
 - Pipelines and Data Modeler: fitting the diagram keeps the boxes out from under the overview map (HDS-199). Zooming out goes on below 80 %, and the zoom buttons and the map keep the zoom of a fitted diagram (HDS-203).
 - Building from source with a pinned Rust version no longer needs a network when that version is installed (HDS-198).
@@ -82,6 +95,7 @@ This version changes how the app looks and starts, gives each kind of data its o
 - Connections: settings saved while a connection is being opened, such as read-only, are no longer ignored (HDS-175). Moving a saved password to another vault no longer loses it. A typing error in the port is reported instead of being read as 0. A refused save says why inside the dialog.
 - An empty handuFORGE data folder no longer hides the data of an earlier version (HDS-149). Network settings saved by another version no longer stop the start.
 - Linux packages: scheduled notebooks run by the background runtime find the bundled Python and Spark (HDS-179).
+- Linux: after an upgrade with the `.deb`, a background runtime that still runs the replaced program is ended and starts again on the new one (HDS-249). Settings says when the background runtime is of another version than the app, as after replacing an AppImage (HDS-248).
 - Linux: a crash when the app was closed while starting (HDS-178). The desktop entry no longer says that the app opens files (HDS-168).
 - Ctrl+W closes the query tab in use and never a tab of a hidden page (HDS-184). A document tab's menu acts on its own tab (HDS-185). Delete removes the step or box with the keyboard focus (HDS-186).
 - Source control loads the history after a change of project, shows an error with "Try again" when the state cannot be read, and keeps a commit message typed while a commit runs (HDS-189).
