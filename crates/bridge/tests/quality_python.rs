@@ -4,9 +4,8 @@
 //! Python with ipykernel, pyarrow and pandas); skipped otherwise. (A
 //! separate test binary, so the app state is this test's alone.)
 
-use hds_bridge::api::notebooks as nb;
 use hds_bridge::api::quality::{self as q, QualityRuleDto};
-use hds_bridge::api::{app, projects, warehouse as wh};
+use hds_bridge::api::{app, projects, python, warehouse as wh};
 
 fn python_rule(asset: &str, code: &str) -> QualityRuleDto {
     QualityRuleDto {
@@ -75,7 +74,7 @@ fn python_rules_run_in_a_kernel_against_a_warehouse_table() {
         run.results[0].result.message
     );
 
-    nb::python_set_interpreter(Some(py)).expect("python");
+    python::python_set_interpreter(Some(py)).expect("python");
     let run = q::quality_run(None, vec![]).expect("run");
     let r = &run.results[0].result;
     assert_eq!(r.status, "failed", "{}", r.message);

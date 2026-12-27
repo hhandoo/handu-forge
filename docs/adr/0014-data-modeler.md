@@ -1,6 +1,6 @@
 # ADR-0014: Data Modeler: JSON model documents checked by a Rust engine
 
-- **Status:** Accepted
+- **Status:** Accepted. The document format, undo and unknown fields are changed by [ADR-0070](0070-model-format-2-and-native-types.md).
 - **Date:** 2026-12-18
 
 ## Context

@@ -2,7 +2,10 @@
 //!
 //! Version history lives in `models/.history/<id>/`: an explicit "save
 //! version" writes a labelled snapshot there, and deleting a model moves its
-//! file there instead of removing it, so a delete can be undone by hand.
+//! file there instead of removing it, so a delete can be undone by hand. The
+//! first save that needs format 2 keeps an exact copy of the older file there.
+//! A file that cannot be read as a model stays beside the one that replaces
+//! it, as `<id>.unreadable-<time>.json`.
 
 use std::fs;
 use std::io::Write;
@@ -10,25 +13,35 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use hds_core::fs_guard;
+use hds_file_engine::export::Target;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{DataModel, MODEL_FORMAT_VERSION};
+use crate::model::{DataModel, Dialect, MODEL_FORMAT_VERSION};
 
 pub const EXTENSION: &str = ".hdm.json";
-/// Larger files are refused rather than parsed into memory.
-pub const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
+/// Larger files are refused rather than parsed into memory, and never
+/// written.
+pub const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 const HISTORY: &str = ".history";
+const BEFORE_FORMAT_2: &str = "before-format-2-";
+const STAMP: &str = "%Y%m%dT%H%M%S%.3fZ";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("{0}")]
     Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Export(#[from] hds_file_engine::FileEngineError),
     #[error("not a valid model file: {0}")]
     Format(String),
     #[error(
         "this model was saved by a newer version of handuFORGE (format {0}); update the app to open it"
     )]
     TooNew(u32),
+    #[error(
+        "this model targets {0:?}, a database this version of handuFORGE does not know; update the app to open it"
+    )]
+    UnknownDialect(String),
     #[error("model file is larger than {} MB", MAX_FILE_BYTES / 1024 / 1024)]
     TooLarge,
     #[error("invalid model id {0:?}")]
@@ -89,10 +102,68 @@ pub fn model_path(dir: &Path, id: &str) -> StoreResult<PathBuf> {
 
 /// Only a regular file is read, and at most [`MAX_FILE_BYTES`] of it: a
 /// link to a device or a pipe in a shared project is refused (F44).
-fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> StoreResult<T> {
-    let bytes =
-        fs_guard::read_regular_bounded(path, MAX_FILE_BYTES)?.ok_or(StoreError::TooLarge)?;
-    serde_json::from_slice(&bytes).map_err(|e| StoreError::Format(e.to_string()))
+fn read_bytes(path: &Path) -> StoreResult<Vec<u8>> {
+    fs_guard::read_regular_bounded(path, MAX_FILE_BYTES)?.ok_or(StoreError::TooLarge)
+}
+
+fn parse<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> StoreResult<T> {
+    serde_json::from_slice(bytes).map_err(|e| StoreError::Format(e.to_string()))
+}
+
+/// The parts of a file that say whether this version can read the rest.
+#[derive(Deserialize)]
+struct Probe {
+    #[serde(default)]
+    format_version: u32,
+    #[serde(default)]
+    dialect: serde_json::Value,
+    /// Set in a [`VersionFile`].
+    #[serde(default)]
+    model: Option<Box<Probe>>,
+}
+
+impl Probe {
+    fn check(&self) -> StoreResult<()> {
+        if self.format_version > MODEL_FORMAT_VERSION {
+            return Err(StoreError::TooNew(self.format_version));
+        }
+        match self.dialect.as_str() {
+            Some(d) if serde_json::from_value::<Dialect>(self.dialect.clone()).is_err() => {
+                Err(StoreError::UnknownDialect(d.into()))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+fn parse_model(bytes: &[u8]) -> StoreResult<DataModel> {
+    parse::<Probe>(bytes)?.check()?;
+    parse(bytes)
+}
+
+/// A file of the history: a snapshot with its label, or the plain copy of an
+/// older model file.
+fn parse_version(path: &Path, bytes: &[u8]) -> StoreResult<VersionFile> {
+    let probe: Probe = parse(bytes)?;
+    if let Some(model) = &probe.model {
+        model.check()?;
+        return parse(bytes);
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let name = name.strip_suffix(EXTENSION).unwrap_or(name);
+    let (label, stamp) = match name.strip_prefix(BEFORE_FORMAT_2) {
+        Some(stamp) => ("Before format 2", stamp),
+        None => (name, name),
+    };
+    let saved_at = chrono::NaiveDateTime::parse_from_str(stamp, STAMP);
+    Ok(VersionFile {
+        label: label.into(),
+        saved_at: saved_at.map_or(String::new(), |t| t.and_utc().to_rfc3339()),
+        model: parse_model(bytes)?,
+    })
 }
 
 /// The folder a models folder is checked against: its parent, the project
@@ -102,49 +173,114 @@ fn base_of(dir: &Path) -> &Path {
     dir.parent().unwrap_or(dir)
 }
 
-fn check_version(model: &DataModel) -> StoreResult<()> {
-    if model.format_version > MODEL_FORMAT_VERSION {
-        Err(StoreError::TooNew(model.format_version))
-    } else {
-        Ok(())
-    }
-}
-
 pub fn load_model(path: &Path) -> StoreResult<DataModel> {
-    let model: DataModel = read_json(path)?;
-    check_version(&model)?;
+    let model = parse_model(&read_bytes(path)?)?;
     check_id(&model.id)?;
     Ok(model)
 }
 
-/// Write `value` to `path` via a temporary file in the same directory, so a
-/// crash leaves either the old or the new file, never a partial one. With a
-/// `base`, the folders from it down to `path` are created and checked
-/// without following links.
-fn write_atomic<T: Serialize>(base: Option<&Path>, path: &Path, value: &T) -> StoreResult<()> {
+fn to_bytes<T: Serialize>(value: &T) -> StoreResult<Vec<u8>> {
+    let mut bytes =
+        serde_json::to_vec_pretty(value).map_err(|e| StoreError::Format(e.to_string()))?;
+    bytes.push(b'\n');
+    // It could not be opened again.
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(StoreError::TooLarge);
+    }
+    Ok(bytes)
+}
+
+/// `model` in the lowest format version that holds it, so that older
+/// versions of the app open it when they can.
+fn in_required_version(model: &DataModel) -> DataModel {
+    DataModel {
+        format_version: model.required_version(),
+        ..model.clone()
+    }
+}
+
+/// Write `bytes` to `path` via a temporary file in the same directory, so a
+/// crash leaves either the old or the new file, never a partial one. The
+/// folders from `base` down to `path` are created and checked without
+/// following links.
+fn write_atomic(base: &Path, path: &Path, bytes: &[u8]) -> StoreResult<()> {
     let dir = path
         .parent()
         .ok_or_else(|| StoreError::Format("no parent directory".into()))?;
-    match base {
-        Some(base) => {
-            fs_guard::create_dir_all_within(base, dir)?;
-            fs_guard::check_within(base, path)?;
-        }
-        None => fs::create_dir_all(dir)?,
-    }
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer_pretty(&mut tmp, value).map_err(|e| StoreError::Format(e.to_string()))?;
-    tmp.write_all(b"\n")?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(path).map_err(|e| StoreError::Io(e.error))?;
+    fs_guard::create_dir_all_within(base, dir)?;
+    fs_guard::check_within(base, path)?;
+    temporary(dir, bytes)?
+        .persist(path)
+        .map_err(|e| StoreError::Io(e.error))?;
     Ok(())
 }
 
+fn temporary(dir: &Path, bytes: &[u8]) -> StoreResult<tempfile::NamedTempFile> {
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    Ok(tmp)
+}
+
+/// Write an export where the user chose, whole or not at all. An existing
+/// file is refused unless `overwrite` says that the user agreed.
+pub(crate) fn write_export(dest: &Path, bytes: &[u8], overwrite: bool) -> StoreResult<()> {
+    let target = Target::prepare(dest, overwrite)?.ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the file already exists")
+    })?;
+    let mut out = target.writer()?;
+    out.write_all(bytes)?;
+    out.flush()?;
+    // As safe as the disk allows: macOS refuses this on some mounts, where
+    // the export must work too.
+    let _ = out.get_ref().sync_all();
+    target.commit()?;
+    Ok(())
+}
+
+/// Keep `old`, the bytes of a file that is about to be replaced, as `copy`.
+fn keep_copy(base: &Path, copy: &Path, old: &[u8]) -> StoreResult<()> {
+    write_atomic(base, copy, old)?;
+    if read_bytes(copy)? != old {
+        return Err(StoreError::Format(
+            "the copy of the older model file differs from it; nothing was saved".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Save `model` in the lowest format that holds it. When that replaces a
+/// file of an older format, the file is first copied to the history as it
+/// is, and one that cannot be read as a model (it may hold the marks of a
+/// Git conflict) or is another model to a file beside it; nothing is saved
+/// unless that copy is there and equal. A file of a newer format is never
+/// replaced.
 pub fn save_model(dir: &Path, model: &DataModel) -> StoreResult<PathBuf> {
     let path = model_path(dir, &model.id)?;
-    let mut model = model.clone();
-    model.format_version = MODEL_FORMAT_VERSION;
-    write_atomic(Some(base_of(dir)), &path, &model)?;
+    let base = base_of(dir);
+    let model = in_required_version(model);
+    let bytes = to_bytes(&model)?;
+    fs_guard::check_within(base, &path)?;
+    if fs::symlink_metadata(&path).is_ok() {
+        let old = read_bytes(&path)?;
+        match parse_model(&old) {
+            Err(e @ StoreError::TooNew(_)) => return Err(e),
+            Ok(m) if m.id == model.id => {
+                if m.format_version < 2 && model.format_version >= 2 {
+                    let name = format!("{BEFORE_FORMAT_2}{}{EXTENSION}", stamp());
+                    keep_copy(base, &history_dir(dir, &model.id)?.join(name), &old)?;
+                }
+            }
+            // Unreadable, or another model under this name (its id may not
+            // be allowed, or differ only in case where the system ignores
+            // that). The copy has no name that is listed as a model.
+            _ => {
+                let name = format!("{}.unreadable-{}.json", model.id, stamp());
+                keep_copy(base, &dir.join(name), &old)?;
+            }
+        }
+    }
+    write_atomic(base, &path, &bytes)?;
     Ok(path)
 }
 
@@ -206,7 +342,7 @@ fn history_dir(dir: &Path, id: &str) -> StoreResult<PathBuf> {
 }
 
 fn stamp() -> String {
-    Utc::now().format("%Y%m%dT%H%M%S%.3fZ").to_string()
+    Utc::now().format(STAMP).to_string()
 }
 
 /// Write a labelled snapshot of `model` to its history.
@@ -215,9 +351,9 @@ pub fn save_version(dir: &Path, model: &DataModel, label: &str) -> StoreResult<P
     let file = VersionFile {
         label: label.trim().to_string(),
         saved_at: Utc::now().to_rfc3339(),
-        model: model.clone(),
+        model: in_required_version(model),
     };
-    write_atomic(Some(base_of(dir)), &path, &file)?;
+    write_atomic(base_of(dir), &path, &to_bytes(&file)?)?;
     Ok(path)
 }
 
@@ -236,7 +372,8 @@ pub fn list_versions(dir: &Path, id: &str) -> StoreResult<Vec<VersionSummary>> {
         if !path.to_string_lossy().ends_with(EXTENSION) {
             continue;
         }
-        if let Ok(v) = read_json::<VersionFile>(&path) {
+        let version = read_bytes(&path).and_then(|b| parse_version(&path, &b));
+        if let Ok(v) = version {
             out.push(VersionSummary {
                 path: path.display().to_string(),
                 label: v.label,
@@ -244,7 +381,8 @@ pub fn list_versions(dir: &Path, id: &str) -> StoreResult<Vec<VersionSummary>> {
             });
         }
     }
-    out.sort_by(|a, b| b.path.cmp(&a.path));
+    let time = |v: &VersionSummary| chrono::DateTime::parse_from_rfc3339(&v.saved_at).ok();
+    out.sort_by(|a, b| time(b).cmp(&time(a)).then_with(|| b.path.cmp(&a.path)));
     Ok(out)
 }
 
@@ -260,9 +398,7 @@ pub fn load_version(dir: &Path, path: &Path) -> StoreResult<DataModel> {
             "not a version of a model in this project".into(),
         ));
     }
-    let v: VersionFile = read_json(&real)?;
-    check_version(&v.model)?;
-    Ok(v.model)
+    Ok(parse_version(&real, &read_bytes(&real)?)?.model)
 }
 
 /// Move model `id` into its history instead of deleting it.
@@ -284,7 +420,7 @@ pub fn delete_model(dir: &Path, id: &str) -> StoreResult<PathBuf> {
                 saved_at: Utc::now().to_rfc3339(),
                 model: m,
             };
-            write_atomic(Some(base), &dest, &file)?;
+            write_atomic(base, &dest, &to_bytes(&file)?)?;
             fs::remove_file(&path)?;
         }
         // Unreadable files are moved as they are, never destroyed.
@@ -307,16 +443,10 @@ pub fn import_model(dir: &Path, source: &Path) -> StoreResult<DataModel> {
     Ok(model)
 }
 
-/// Write the model to `dest` (an export). Refuses to overwrite.
-pub fn export_model(model: &DataModel, dest: &Path) -> StoreResult<()> {
-    if dest.exists() {
-        return Err(StoreError::Io(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "the file already exists",
-        )));
-    }
-    // An export goes where the user chose.
-    write_atomic(None, dest, model)
+/// Write the model to `dest` (an export). An existing file is refused unless
+/// `overwrite` says that the user agreed.
+pub fn export_model(model: &DataModel, dest: &Path, overwrite: bool) -> StoreResult<()> {
+    write_export(dest, &to_bytes(&in_required_version(model))?, overwrite)
 }
 
 #[cfg(test)]
@@ -525,17 +655,171 @@ mod tests {
     }
 
     #[test]
-    fn import_renames_on_collision_and_export_never_overwrites() {
+    fn import_renames_on_collision_and_export_overwrites_only_when_asked() {
         let dir = tempfile::tempdir().expect("tmp");
         let m = shop();
         let external = dir.path().join("out.hdm.json");
-        export_model(&m, &external).expect("export");
-        assert!(export_model(&m, &external).is_err());
+        fs::write(&external, "something else").expect("write");
+        let refused = export_model(&m, &external, false).expect_err("exists");
+        assert!(refused.to_string().contains("already exists"), "{refused}");
+        assert_eq!(
+            fs::read_to_string(&external).expect("read"),
+            "something else"
+        );
+        export_model(&m, &external, true).expect("agreed to");
+        assert_eq!(load_model(&external).expect("load"), m);
+        assert_eq!(fs::read_dir(dir.path()).expect("ls").count(), 1);
         let project = dir.path().join("models");
         assert_eq!(import_model(&project, &external).expect("import").id, "m1");
         assert_eq!(
             import_model(&project, &external).expect("import").id,
             "m1-2"
         );
+    }
+
+    /// A file as version 1 of the format wrote it, by the code of that time.
+    const VERSION_1: &[u8] = include_bytes!("../tests/data/version1.hdm.json");
+
+    /// `dir/models` with the version 1 file in it.
+    fn project_with_version_1(dir: &Path) -> (PathBuf, PathBuf) {
+        let models = dir.join("models");
+        fs::create_dir(&models).expect("mkdir");
+        let path = models.join("m1.hdm.json");
+        fs::write(&path, VERSION_1).expect("write");
+        (models, path)
+    }
+
+    #[test]
+    fn version_1_files_stay_as_they_are_until_format_2_is_needed() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let (models, path) = project_with_version_1(dir.path());
+        let mut m = load_model(&path).expect("load");
+        assert_eq!(m.required_version(), 1);
+        save_model(&models, &m).expect("save");
+        assert_eq!(fs::read(&path).expect("read"), VERSION_1);
+        assert!(list_versions(&models, "m1").expect("list").is_empty());
+
+        m.entities[0].notes.push("From the import".into());
+        save_model(&models, &m).expect("save format 2");
+        assert_eq!(load_model(&path).expect("load").format_version, 2);
+        let versions = list_versions(&models, "m1").expect("list");
+        assert_eq!(versions.len(), 1);
+        assert_eq!(versions[0].label, "Before format 2");
+        let copy = Path::new(&versions[0].path);
+        assert_eq!(fs::read(copy).expect("read"), VERSION_1, "the exact bytes");
+        let old = load_version(&models, copy).expect("restore");
+        assert!(old.entities[0].notes.is_empty());
+
+        // Once per change of format; later versions come first.
+        save_model(&models, &m).expect("save again");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        save_version(&models, &m, "later").expect("version");
+        let labels: Vec<String> = list_versions(&models, "m1")
+            .expect("list")
+            .into_iter()
+            .map(|v| v.label)
+            .collect();
+        assert_eq!(labels, ["later", "Before format 2"]);
+
+        // Without the new properties the older format is enough again.
+        save_model(&models, &old).expect("save the restored model");
+        assert_eq!(fs::read(&path).expect("read"), VERSION_1);
+    }
+
+    /// A file that cannot be read as a model, say with the marks of a Git
+    /// conflict, may hold work: it stays beside the one that replaces it.
+    #[test]
+    fn an_unreadable_file_is_kept_beside_the_new_one() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let (models, path) = project_with_version_1(dir.path());
+        let m = load_model(&path).expect("load");
+        let text = String::from_utf8(VERSION_1.to_vec()).expect("text");
+        let conflict = format!("<<<<<<< HEAD\n{text}=======\n{text}>>>>>>> theirs\n");
+        let other = |id: &str| {
+            let of_other = DataModel {
+                id: id.into(),
+                ..m.clone()
+            };
+            serde_json::to_vec(&of_other).expect("json")
+        };
+        let kept = || -> Vec<Vec<u8>> {
+            let files = fs::read_dir(&models).expect("ls").flatten();
+            files
+                .filter(|e| e.file_name().to_string_lossy().contains("unreadable"))
+                .map(|e| fs::read(e.path()).expect("read"))
+                .collect()
+        };
+        for (n, old) in [
+            conflict.into_bytes(),
+            b"{\"format_version\": 1}".to_vec(),
+            text.replace("\"sqlite\"", "\"later\"").into_bytes(),
+            vec![0xff, 0xfe, 0],
+            // Readable, but of another model, or refused for its id.
+            other("m2"),
+            other("../m1"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            fs::write(&path, &old).expect("write");
+            save_model(&models, &m).expect("save");
+            assert_eq!(load_model(&path).expect("load"), m);
+            assert_eq!(kept().len(), n + 1, "one copy each");
+            assert!(kept().contains(&old), "the exact bytes");
+            save_model(&models, &m).expect("save again");
+            assert_eq!(kept().len(), n + 1, "a readable file needs no copy");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let list = list_models(&models).expect("list");
+        assert_eq!(list.len(), 1, "the copies are not listed as models");
+        assert!(list_versions(&models, "m1").expect("versions").is_empty());
+    }
+
+    /// Without the copy there is no save.
+    #[test]
+    fn a_failed_copy_fails_the_save() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let (models, path) = project_with_version_1(dir.path());
+        fs::write(models.join(HISTORY), "in the way").expect("write");
+        let mut m = load_model(&path).expect("load");
+        save_model(&models, &m).expect("format 1 needs no copy");
+        m.entities[0].notes.push("n".into());
+        assert!(save_model(&models, &m).is_err());
+        assert_eq!(fs::read(&path).expect("read"), VERSION_1);
+    }
+
+    #[test]
+    fn newer_files_and_unknown_dialects_are_told_apart_and_not_replaced() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let (models, path) = project_with_version_1(dir.path());
+        let m = load_model(&path).expect("load");
+        let text = String::from_utf8(VERSION_1.to_vec()).expect("text");
+        let newer = text
+            .replace("\"format_version\": 1", "\"format_version\": 3")
+            .replace("\"sqlite\"", "\"later\"");
+        fs::write(&path, &newer).expect("write");
+        assert!(matches!(load_model(&path), Err(StoreError::TooNew(3))));
+        assert!(matches!(
+            save_model(&models, &m),
+            Err(StoreError::TooNew(3))
+        ));
+        assert_eq!(fs::read_to_string(&path).expect("read"), newer);
+        fs::write(&path, text.replace("\"sqlite\"", "\"later\"")).expect("write");
+        let error = load_model(&path).expect_err("unknown dialect");
+        assert!(matches!(&error, StoreError::UnknownDialect(d) if d == "later"));
+        assert!(error.to_string().contains("\"later\""), "{error}");
+        assert!(import_model(&dir.path().join("other"), &path).is_err());
+        assert!(!dir.path().join("other").exists());
+    }
+
+    /// A model that could not be opened again is not written.
+    #[test]
+    fn models_over_the_limit_are_not_saved() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let (models, path) = project_with_version_1(dir.path());
+        let mut m = load_model(&path).expect("load");
+        m.description = "x".repeat(MAX_FILE_BYTES as usize);
+        assert!(matches!(save_model(&models, &m), Err(StoreError::TooLarge)));
+        assert_eq!(fs::read(&path).expect("read"), VERSION_1);
     }
 }

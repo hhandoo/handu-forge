@@ -11,6 +11,10 @@ import '../connections/database_location_dialog.dart';
 import '../engine/engine.dart';
 import 'model_doc.dart';
 import 'modeler_controller.dart';
+import 'table_list.dart';
+
+/// Wide enough for a line of SQL; the other dialogs use [HdsSize]'s widths.
+const double _sqlDialogWidth = 760;
 
 /// Ask for a new model's name and target database. Returns (name, dialect).
 Future<(String, String)?> askNewModel(BuildContext context) =>
@@ -40,36 +44,39 @@ class _NewModelDialogState extends State<_NewModelDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('New data model'),
-    content: SizedBox(
-      width: 380,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          TextField(
+  Widget build(BuildContext context) => HdsDialog(
+    title: 'New data model',
+    width: HdsSize.dialogSm,
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        HdsField(
+          label: 'Name',
+          child: TextField(
             key: const ValueKey<String>('new-model-name'),
             controller: _name,
             autofocus: true,
-            decoration: const InputDecoration(labelText: 'Name'),
+            onChanged: (_) => setState(() {}),
             onSubmitted: (_) => _ok(),
           ),
-          const SizedBox(height: HdsSpace.lg),
-          DropdownButtonFormField<String>(
+        ),
+        const SizedBox(height: HdsSpace.lg),
+        HdsField(
+          label: 'Target database',
+          child: DropdownButtonFormField<String>(
             key: const ValueKey<String>('new-model-dialect'),
             initialValue: _dialect,
-            decoration: const InputDecoration(labelText: 'Target database'),
             items: <DropdownMenuItem<String>>[
               for (final d in ModelDoc.dialects) DropdownMenuItem<String>(value: d, child: Text(ModelDoc.dialectLabel(d))),
             ],
             onChanged: (String? v) => setState(() => _dialect = v ?? _dialect),
           ),
-        ],
-      ),
+        ),
+      ],
     ),
     actions: <Widget>[
       TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
-      FilledButton(onPressed: _ok, child: const Text('Create')),
+      FilledButton(onPressed: _name.text.trim().isEmpty ? null : _ok, child: const Text('Create model')),
     ],
   );
 }
@@ -99,146 +106,66 @@ class _RelationshipDialogState extends State<_RelationshipDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final items = <DropdownMenuItem<String>>[
-      for (final e in widget.model.entities) DropdownMenuItem<String>(value: e.id, child: Text(e.qualifiedName)),
-    ];
     final parent = _parent == null ? null : widget.model.entity(_parent!);
     final noKey = parent != null && parent.primaryKey.isEmpty && _cardinality != 'many_to_many';
-    return AlertDialog(
-      title: const Text('Add relationship'),
-      content: SizedBox(
-        width: 420,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            DropdownButtonFormField<String>(
+    return HdsDialog(
+      title: 'Add relationship',
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          HdsField(
+            label: 'Parent',
+            helper: 'The table referred to, on the "one" side',
+            child: TablePickerField(
               key: const ValueKey<String>('rel-parent'),
-              initialValue: _parent,
-              decoration: const InputDecoration(labelText: 'Parent (referenced, "one" side)'),
-              items: items,
-              onChanged: (String? v) => setState(() => _parent = v),
+              model: widget.model,
+              value: _parent,
+              title: 'Parent table',
+              onChanged: (String v) => setState(() => _parent = v),
             ),
-            const SizedBox(height: HdsSpace.lg),
-            DropdownButtonFormField<String>(
+          ),
+          const SizedBox(height: HdsSpace.lg),
+          HdsField(
+            label: 'Child',
+            helper: 'The table that holds the foreign key',
+            child: TablePickerField(
               key: const ValueKey<String>('rel-child'),
-              initialValue: _child,
-              decoration: const InputDecoration(labelText: 'Child (holds the foreign key)'),
-              items: items,
-              onChanged: (String? v) => setState(() => _child = v),
+              model: widget.model,
+              value: _child,
+              title: 'Child table',
+              onChanged: (String v) => setState(() => _child = v),
             ),
-            const SizedBox(height: HdsSpace.lg),
-            DropdownButtonFormField<String>(
+          ),
+          const SizedBox(height: HdsSpace.lg),
+          HdsField(
+            label: 'Cardinality',
+            helper: noKey
+                ? 'The parent has no primary key, so no foreign key column can be added. Add a key first or pair columns by hand.'
+                : _cardinality == 'many_to_many'
+                ? 'A many-to-many relationship has no columns until it is resolved into a bridge table.'
+                : 'A foreign key column for each parent key column is added to the child unless one with that name exists.',
+            child: DropdownButtonFormField<String>(
               key: const ValueKey<String>('rel-kind'),
               initialValue: _cardinality,
-              decoration: const InputDecoration(labelText: 'Cardinality'),
               items: <DropdownMenuItem<String>>[
                 for (final c in RelationshipDoc.cardinalities)
                   DropdownMenuItem<String>(value: c, child: Text(RelationshipDoc.cardinalityLabel(c))),
               ],
               onChanged: (String? v) => setState(() => _cardinality = v ?? _cardinality),
             ),
-            const SizedBox(height: HdsSpace.lg),
-            Text(
-              noKey
-                  ? 'The parent has no primary key, so no foreign key column can be added. Add a key first or pair columns by hand.'
-                  : _cardinality == 'many_to_many'
-                  ? 'A many-to-many relationship has no columns until it is resolved into a bridge table.'
-                  : 'A foreign key column for each parent key column is added to the child unless one with that name exists.',
-              style: context.text.bodySmall?.copyWith(color: context.hds.textMuted),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
       actions: <Widget>[
         TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
         FilledButton(
           onPressed: _parent == null || _child == null ? null : () => Navigator.of(context).pop((_parent!, _child!, _cardinality)),
-          child: const Text('Add'),
+          child: const Text('Add relationship'),
         ),
       ],
     );
   }
-}
-
-/// Show suggested relationships; returns the ones the user ticked.
-Future<List<RelationshipSuggestionDto>?> chooseSuggestions(
-  BuildContext context,
-  ModelDoc model,
-  List<RelationshipSuggestionDto> suggestions,
-) => showDialog<List<RelationshipSuggestionDto>>(
-  context: context,
-  builder: (BuildContext context) => _SuggestionsDialog(model: model, suggestions: suggestions),
-);
-
-class _SuggestionsDialog extends StatefulWidget {
-  const _SuggestionsDialog({required this.model, required this.suggestions});
-
-  final ModelDoc model;
-  final List<RelationshipSuggestionDto> suggestions;
-
-  @override
-  State<_SuggestionsDialog> createState() => _SuggestionsDialogState();
-}
-
-class _SuggestionsDialogState extends State<_SuggestionsDialog> {
-  final Set<int> _chosen = <int>{};
-
-  String _describe(RelationshipSuggestionDto s) {
-    final p = widget.model.entity(s.parentId);
-    final c = widget.model.entity(s.childId);
-    final pc = p?.column(s.parentColumnId)?.name ?? '?';
-    final cc = c?.column(s.childColumnId)?.name ?? '?';
-    return '${p?.name ?? '?'}.$pc  →  ${c?.name ?? '?'}.$cc  (${RelationshipDoc.cardinalityLabel(s.cardinality).toLowerCase()})';
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Suggested relationships'),
-    content: SizedBox(
-      width: 560,
-      child: widget.suggestions.isEmpty
-          ? const Text('No likely relationships were found from column names and types.')
-          : Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Text(
-                  'Suggestions are guesses from column names and types. Nothing is added until you choose.',
-                  style: context.text.bodySmall?.copyWith(color: context.hds.textMuted),
-                ),
-                const SizedBox(height: HdsSpace.md),
-                Flexible(
-                  child: ListView(
-                    shrinkWrap: true,
-                    children: <Widget>[
-                      for (var i = 0; i < widget.suggestions.length; i++)
-                        CheckboxListTile(
-                          key: ValueKey<String>('suggestion-$i'),
-                          dense: true,
-                          value: _chosen.contains(i),
-                          title: Text(_describe(widget.suggestions[i])),
-                          subtitle: Text(widget.suggestions[i].reason),
-                          onChanged: (bool? v) => setState(() => v == true ? _chosen.add(i) : _chosen.remove(i)),
-                        ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-    ),
-    actions: <Widget>[
-      TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
-      if (widget.suggestions.isNotEmpty)
-        FilledButton(
-          onPressed: _chosen.isEmpty
-              ? null
-              : () =>
-                    Navigator.of(context).pop(<RelationshipSuggestionDto>[for (final i in _chosen.toList()..sort()) widget.suggestions[i]]),
-          child: Text(_chosen.isEmpty ? 'Add' : 'Add ${_chosen.length}'),
-        ),
-    ],
-  );
 }
 
 /// Show generated DDL with its warnings, or the errors that block it.
@@ -257,27 +184,35 @@ class _DdlDialog extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.hds;
     final ddl = result.ddl;
-    return AlertDialog(
-      title: Text(ddl == null ? 'DDL cannot be generated yet' : 'DDL (${ModelDoc.dialectLabel(controller.model?.dialect ?? '')})'),
+    return HdsDialog(
+      title: ddl == null ? 'DDL cannot be generated yet' : 'DDL for ${ModelDoc.dialectLabel(controller.model?.dialect ?? '')}',
+      width: _sqlDialogWidth,
+      scrollable: false,
       content: SizedBox(
-        width: 720,
-        height: 480,
+        height: ddl == null ? null : 480,
         child: Column(
+          mainAxisSize: ddl == null ? MainAxisSize.min : MainAxisSize.max,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             if (result.issues.isNotEmpty)
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 140),
-                child: ListView(shrinkWrap: true, children: <Widget>[for (final i in result.issues) IssueTile(issue: i)]),
+              Flexible(
+                // Warnings leave most of the height to the script.
+                flex: ddl == null ? 1 : 0,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: ddl == null ? 480 : 120),
+                  child: ListView(shrinkWrap: true, children: <Widget>[for (final i in result.issues) IssueTile(issue: i)]),
+                ),
               ),
+            if (result.issues.isNotEmpty && ddl != null) const SizedBox(height: HdsSpace.md),
             if (ddl != null)
               Expanded(
                 child: Container(
                   decoration: BoxDecoration(
                     color: c.canvas,
                     border: Border.all(color: c.border),
+                    borderRadius: BorderRadius.circular(HdsRadius.md),
                   ),
-                  padding: const EdgeInsets.all(HdsSpace.md),
+                  padding: const EdgeInsets.all(HdsSpace.lg),
                   child: SingleChildScrollView(
                     child: SelectableText(ddl, key: const ValueKey<String>('ddl-text'), style: context.mono),
                   ),
@@ -296,7 +231,7 @@ class _DdlDialog extends StatelessWidget {
                 AppScope.of(context).app.notify('DDL copied');
               }
             },
-            icon: const Icon(Icons.copy, size: 16),
+            icon: const Icon(Icons.copy),
             label: const Text('Copy'),
           ),
           FilledButton.icon(
@@ -307,7 +242,7 @@ class _DdlDialog extends StatelessWidget {
                 Navigator.of(context).pop();
               }
             },
-            icon: const Icon(Icons.play_arrow, size: 16),
+            icon: const Icon(Icons.play_arrow),
             label: const Text('Apply to connection…'),
           ),
         ],
@@ -326,14 +261,22 @@ class IssueTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.hds;
     final error = issue.severity == 'error';
-    return ListTile(
-      dense: true,
-      visualDensity: VisualDensity.compact,
-      onTap: onTap,
-      leading: Icon(error ? Icons.error_outline : Icons.warning_amber_outlined, size: 16, color: error ? c.danger : c.warning),
-      title: Text(issue.message),
-      trailing: Text(issue.code, style: context.text.bodySmall?.copyWith(color: c.textMuted)),
+    const padding = EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.sm);
+    final row = Row(
+      children: <Widget>[
+        Icon(
+          error ? Icons.error_outline : Icons.warning_amber_outlined,
+          size: HdsSize.iconSm,
+          color: error ? c.danger : c.warning,
+          semanticLabel: error ? 'Error' : 'Warning',
+        ),
+        const SizedBox(width: HdsSpace.md),
+        Expanded(child: Text(issue.message)),
+        const SizedBox(width: HdsSpace.lg),
+        Text(issue.code, style: context.text.bodySmall?.copyWith(color: c.textMuted)),
+      ],
     );
+    return onTap == null ? Padding(padding: padding, child: row) : HdsPressable(onPressed: onTap, padding: padding, radius: 0, child: row);
   }
 }
 
@@ -369,7 +312,7 @@ Future<bool> applyDdlFlow(BuildContext context, String ddl) async {
   }
   try {
     final r = await scope.engine.executeOnConnection(target.connectionId, target.database, ddl, 1);
-    scope.app.notify('DDL applied to $name: ${r.statementsExecuted} statement${r.statementsExecuted == 1 ? '' : 's'} in ${r.elapsedMs} ms');
+    scope.app.notify('DDL applied to $name: ${countOf(r.statementsExecuted, 'statement')} in ${r.elapsedMs} ms');
     return true;
   } catch (e) {
     scope.app.notify('DDL failed on $name: ${describeError(e)}', isError: true);
@@ -433,17 +376,16 @@ class _MigrationDialogState extends State<MigrationDialog> {
   bool _working = false;
 
   Future<void> _toggleDrops(bool value) async {
-    setState(() {
-      _dropTables = value;
-      _working = true;
-    });
+    setState(() => _working = true);
     final plan = await widget.controller.compareWithDatabase(widget.connectionId, widget.database, widget.schema, dropMissingTables: value);
     if (!mounted) {
       return;
     }
     setState(() {
       _working = false;
+      // A failed comparison leaves the old plan, and the choice it was made for.
       if (plan != null) {
+        _dropTables = value;
         _plan = plan;
       }
     });
@@ -458,10 +400,10 @@ class _MigrationDialogState extends State<MigrationDialog> {
       context,
       title: 'Change ${widget.database.isEmpty ? name : '${widget.database} on $name'}?',
       message:
-          'This runs ${steps.length} statement${steps.length == 1 ? '' : 's'} in order. '
+          'This runs ${countOf(steps.length, 'statement')} in order. '
           '${risky == 0 ? '' : '$risky of them may lose data (dropped columns or tables, narrower types); back up the database first. '}'
           'If a statement fails, the ones before it stay applied.',
-      confirm: risky == 0 ? 'Run ${steps.length} statement${steps.length == 1 ? '' : 's'}' : 'Run, including $risky that may lose data',
+      confirm: risky == 0 ? 'Run ${countOf(steps.length, 'statement')}' : 'Run, including $risky that may lose data',
     );
     if (!ok || !mounted) {
       return;
@@ -470,7 +412,7 @@ class _MigrationDialogState extends State<MigrationDialog> {
     try {
       final script = steps.map((MigrationStepDto s) => s.sql).join('\n');
       final r = await scope.engine.executeOnConnection(widget.connectionId, widget.database.isEmpty ? null : widget.database, script, 1);
-      scope.app.notify('Database updated on $name: ${r.statementsExecuted} statement${r.statementsExecuted == 1 ? '' : 's'}');
+      scope.app.notify('Database updated on $name: ${countOf(r.statementsExecuted, 'statement')}');
       if (mounted) {
         Navigator.of(context).pop();
       }
@@ -488,11 +430,12 @@ class _MigrationDialogState extends State<MigrationDialog> {
     final plan = _plan;
     final blocked = plan.issues.isNotEmpty;
     final same = !blocked && plan.steps.isEmpty && plan.manual.isEmpty;
-    return AlertDialog(
-      title: Text(blocked ? 'Fix the model first' : (same ? 'The database matches the model' : 'Changes to the database')),
+    return HdsDialog(
+      title: blocked ? 'Fix the model first' : (same ? 'The database matches the model' : 'Changes to the database'),
+      width: _sqlDialogWidth,
+      scrollable: false,
       content: SizedBox(
-        width: 760,
-        height: 500,
+        height: 480,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
@@ -500,7 +443,6 @@ class _MigrationDialogState extends State<MigrationDialog> {
             if (!blocked)
               CheckboxListTile(
                 key: const ValueKey<String>('migration-drop-tables'),
-                dense: true,
                 contentPadding: EdgeInsets.zero,
                 controlAffinity: ListTileControlAffinity.leading,
                 value: _dropTables,
@@ -512,37 +454,31 @@ class _MigrationDialogState extends State<MigrationDialog> {
                 key: const ValueKey<String>('migration-plan'),
                 children: <Widget>[
                   for (final i in plan.issues) IssueTile(issue: i),
-                  if (same) const Padding(padding: EdgeInsets.all(HdsSpace.lg), child: Text('Nothing to change.')),
+                  if (plan.untested && plan.steps.isNotEmpty)
+                    _PlanRow(
+                      icon: Icons.info_outline,
+                      color: c.info,
+                      title: 'Changes to this kind of database have not been tested against a server. Read the script before you run it.',
+                    ),
+                  if (same)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: HdsSpace.lg),
+                      child: Text('Nothing to change.'),
+                    ),
                   for (final s in plan.steps)
-                    ListTile(
-                      dense: true,
-                      leading: Icon(
-                        s.destructive ? Icons.warning_amber_outlined : Icons.check_circle_outline,
-                        size: 16,
-                        color: s.destructive ? c.danger : c.success,
-                      ),
-                      title: Row(
-                        children: <Widget>[
-                          Flexible(child: Text(s.summary)),
-                          if (s.destructive) ...<Widget>[
-                            const SizedBox(width: HdsSpace.sm),
-                            const StatusBadge(label: 'May lose data', tone: HdsTone.danger),
-                          ],
-                        ],
-                      ),
-                      subtitle: SelectableText(s.sql, style: context.mono.copyWith(fontSize: HdsType.small)),
+                    _PlanRow(
+                      icon: s.destructive ? Icons.warning_amber_outlined : Icons.add_circle_outline,
+                      color: s.destructive ? c.danger : c.textMuted,
+                      title: s.summary,
+                      badge: s.destructive ? const StatusBadge(label: 'May lose data', tone: HdsTone.danger) : null,
+                      sql: s.sql,
                     ),
                   if (plan.manual.isNotEmpty) ...<Widget>[
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(HdsSpace.lg, HdsSpace.lg, HdsSpace.lg, HdsSpace.xs),
-                      child: Text('Not changed automatically', style: context.text.titleSmall),
+                    const Padding(
+                      padding: EdgeInsets.only(top: HdsSpace.lg, bottom: HdsSpace.xs),
+                      child: HdsSectionLabel('Not changed automatically'),
                     ),
-                    for (final m in plan.manual)
-                      ListTile(
-                        dense: true,
-                        leading: Icon(Icons.info_outline, size: 16, color: c.info),
-                        title: Text(m),
-                      ),
+                    for (final m in plan.manual) _PlanRow(icon: Icons.info_outline, color: c.info, title: m),
                   ],
                 ],
               ),
@@ -560,14 +496,14 @@ class _MigrationDialogState extends State<MigrationDialog> {
                 AppScope.of(context).app.notify('Migration script copied');
               }
             },
-            icon: const Icon(Icons.copy, size: 16),
+            icon: const Icon(Icons.copy),
             label: const Text('Copy script'),
           ),
           FilledButton.icon(
             key: const ValueKey<String>('apply-migration'),
             onPressed: _working ? null : _apply,
-            icon: const Icon(Icons.play_arrow, size: 16),
-            label: Text('Apply ${plan.steps.length} change${plan.steps.length == 1 ? '' : 's'}…'),
+            icon: const Icon(Icons.play_arrow),
+            label: Text('Apply ${countOf(plan.steps.length, 'change')}…'),
           ),
         ],
       ],
@@ -575,83 +511,211 @@ class _MigrationDialogState extends State<MigrationDialog> {
   }
 }
 
-/// Pick an open connection and database, then import its schema.
-Future<void> reverseEngineerFlow(BuildContext context, ModelerController ctl) async {
-  final scope = AppScope.of(context);
-  final target = await showDialog<DatabaseLocation>(
-    context: context,
-    builder: (BuildContext context) => DatabaseLocationDialog(
-      connections: scope.connections,
-      engine: scope.engine,
-      title: 'Import a model from a database',
-      confirm: 'Import',
-      writable: false,
-      askSchema: true,
+/// A line of a migration plan: what changes, and the statement for it.
+class _PlanRow extends StatelessWidget {
+  const _PlanRow({required this.icon, required this.color, required this.title, this.badge, this.sql});
+
+  final IconData icon;
+  final Color color;
+  final String title;
+  final Widget? badge;
+  final String? sql;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: HdsSpace.sm),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.only(top: 3),
+          child: Icon(icon, size: HdsSize.iconSm, color: color),
+        ),
+        const SizedBox(width: HdsSpace.md),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Flexible(child: Text(title)),
+                  if (badge != null) ...<Widget>[const SizedBox(width: HdsSpace.md), badge!],
+                ],
+              ),
+              if (sql != null) SelectableText(sql!, style: context.mono.copyWith(color: context.hds.textMuted)),
+            ],
+          ),
+        ),
+      ],
     ),
   );
-  if (target == null || !context.mounted) {
-    return;
-  }
-  final DatabaseLocation(connectionId: id, database: db, :schema) = target;
-  final database = db;
-  final name = scope.connections.profile(id)?.name ?? database;
-  final r = await ctl.reverseEngineer(id, database, schema, schema == null ? '$name $database' : '$name $database.$schema');
+}
+
+/// Turn the open model into one for [dialect], after showing what that
+/// changes.
+Future<void> convertModelFlow(BuildContext context, ModelerController ctl, String dialect) async {
+  final before = ctl.state;
+  final r = await ctl.convertTo(dialect);
   if (r == null) {
     return;
   }
-  final notes = <String>[
-    if (r.truncated > 0) '${r.truncated} tables were left out (import limit)',
-    if (r.unresolvedForeignKeys.isNotEmpty) '${r.unresolvedForeignKeys.length} foreign keys point outside the import',
-  ];
-  scope.app.notify('Imported "${ctl.model?.name}"${notes.isEmpty ? '' : '. ${notes.join('; ')}.'}');
+  // A type that both write the same way is no news.
+  final changes = r.changes.where((TypeChangeDto t) => t.from != t.to || t.loss != null).toList();
+  if (changes.isEmpty && r.notes.isEmpty) {
+    ctl.apply(r.modelJson, before);
+    return;
+  }
+  if (!context.mounted) {
+    return;
+  }
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (BuildContext context) => _ConvertDialog(controller: ctl, dialect: dialect, changes: changes, notes: r.notes),
+  );
+  if (ok ?? false) {
+    ctl.apply(r.modelJson, before);
+  }
+}
+
+class _ConvertDialog extends StatelessWidget {
+  const _ConvertDialog({required this.controller, required this.dialect, required this.changes, required this.notes});
+
+  final ModelerController controller;
+  final String dialect;
+  final List<TypeChangeDto> changes;
+  final List<String> notes;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.hds;
+    final label = controller.dialect(dialect)?.label ?? ModelDoc.dialectLabel(dialect);
+    // Those that lose something come first.
+    final sorted = <TypeChangeDto>[
+      ...changes.where((TypeChangeDto t) => t.loss != null),
+      ...changes.where((TypeChangeDto t) => t.loss == null),
+    ];
+    final losses = changes.where((TypeChangeDto t) => t.loss != null).length;
+    String name(TypeChangeDto t) {
+      final e = controller.index.entity(t.entityId);
+      return '${e?.qualifiedName ?? t.entityId}.${e?.column(t.columnId)?.name ?? t.columnId}';
+    }
+
+    final rows = <Widget Function()>[
+      if (notes.isNotEmpty) ...<Widget Function()>[
+        () => const HdsSectionLabel('To look at'),
+        for (final n in notes) () => _PlanRow(icon: Icons.info_outline, color: c.info, title: n),
+      ],
+      if (changes.isNotEmpty) ...<Widget Function()>[
+        () => Padding(
+          padding: const EdgeInsets.only(top: HdsSpace.md),
+          child: HdsSectionLabel('Types', count: changes.length),
+        ),
+        for (final t in sorted)
+          () => _PlanRow(
+            icon: t.loss == null ? Icons.swap_horiz : Icons.warning_amber_outlined,
+            color: t.loss == null ? c.textMuted : c.warning,
+            title: t.loss == null ? name(t) : '${name(t)}: ${t.loss}',
+            sql: t.from == t.to ? t.to : '${t.from} → ${t.to}',
+          ),
+      ],
+    ];
+    return HdsDialog(
+      title: 'Convert the model to $label?',
+      width: 640,
+      scrollable: false,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: HdsSpace.md,
+        children: <Widget>[
+          Text(
+            '${losses == 0
+                ? 'No type loses anything.'
+                : losses == 1
+                ? '1 type cannot hold everything the old one could.'
+                : '$losses types cannot hold everything the old ones could.'} '
+            'Only the model changes, no database. Undo brings the old one back.',
+          ),
+          Flexible(
+            child: ListView.builder(
+              key: const ValueKey<String>('convert-changes'),
+              shrinkWrap: rows.length < 30,
+              itemCount: rows.length,
+              itemBuilder: (BuildContext context, int i) => rows[i](),
+            ),
+          ),
+        ],
+      ),
+      actions: <Widget>[
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
+        FilledButton(
+          key: const ValueKey<String>('convert-apply'),
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('Convert'),
+        ),
+      ],
+    );
+  }
 }
 
 /// Save a named version or restore an earlier one.
 Future<void> showVersions(BuildContext context, ModelerController ctl) async {
-  final versions = await ctl.versions();
+  final app = AppScope.of(context).app;
+  final project = app.project?.path;
+  final List<ModelVersionDto> versions;
+  try {
+    versions = await ctl.versions();
+  } catch (e) {
+    app.notify('Could not list versions: ${describeError(e)}', isError: true);
+    return;
+  }
   if (!context.mounted) {
     return;
   }
+  String name(ModelVersionDto v) => v.label.isEmpty ? '(no label)' : v.label;
   await showDialog<void>(
     context: context,
-    builder: (BuildContext context) => AlertDialog(
-      title: const Text('Model versions'),
-      content: SizedBox(
-        width: 480,
-        child: versions.isEmpty
-            ? const Text('No versions saved yet. Save one to keep a snapshot you can return to.')
-            : ListView(
-                shrinkWrap: true,
-                children: <Widget>[
-                  for (final v in versions)
-                    ListTile(
-                      dense: true,
-                      title: Text(v.label.isEmpty ? '(no label)' : v.label),
-                      subtitle: Text(v.savedAt),
-                      trailing: TextButton(
-                        onPressed: () async {
-                          final ok = await ctl.restoreVersion(v.path);
-                          if (ok && context.mounted) {
-                            Navigator.of(context).pop();
-                            AppScope.of(context).app.notify('Restored "${v.label}". Undo returns to the previous state.');
-                          }
-                        },
-                        child: const Text('Restore'),
-                      ),
+    builder: (BuildContext context) => HdsDialog(
+      title: 'Model versions',
+      width: HdsSize.dialogLg,
+      scrollable: false,
+      content: versions.isEmpty
+          ? const Text('No versions saved yet. Save one to keep a snapshot you can return to.')
+          : ListView(
+              shrinkWrap: true,
+              children: <Widget>[
+                for (final v in versions)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: HdsSpace.xs),
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(child: Text(name(v), maxLines: 2, overflow: TextOverflow.ellipsis)),
+                        const SizedBox(width: HdsSpace.lg),
+                        Text(describeTime(v.savedAt), style: context.text.bodySmall?.copyWith(color: context.hds.textMuted)),
+                        const SizedBox(width: HdsSpace.md),
+                        TextButton(
+                          onPressed: () async {
+                            if (await ctl.restoreVersion(v.path, project: project)) {
+                              app.notify('Restored "${name(v)}". Undo returns to the previous state.');
+                              if (context.mounted) {
+                                Navigator.of(context).pop();
+                              }
+                            }
+                          },
+                          child: const Text('Restore'),
+                        ),
+                      ],
                     ),
-                ],
-              ),
-      ),
+                  ),
+              ],
+            ),
       actions: <Widget>[
         TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Close')),
         FilledButton(
           onPressed: () async {
-            final label = await askText(context, title: 'Save version', label: 'Label', confirm: 'Save');
-            if (label != null && label.trim().isNotEmpty) {
-              await ctl.saveVersion(label.trim());
-              if (context.mounted) {
-                Navigator.of(context).pop();
-              }
+            final label = await askText(context, title: 'Save version', label: 'Label', confirm: 'Save version');
+            if (label != null && label.trim().isNotEmpty && await ctl.saveVersion(label.trim(), project: project) && context.mounted) {
+              Navigator.of(context).pop();
             }
           },
           child: const Text('Save version…'),

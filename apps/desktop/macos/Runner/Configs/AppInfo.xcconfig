@@ -11,4 +11,4 @@ PRODUCT_NAME = handuFORGE
 PRODUCT_BUNDLE_IDENTIFIER = com.handu.handuforge
 
 // The copyright displayed in application information
-PRODUCT_COPYRIGHT = Copyright © 2026 Handu Corporation. Licensed under Apache-2.0.
+PRODUCT_COPYRIGHT = Copyright © 2026 handuFORGE contributors. Licensed under Apache-2.0.

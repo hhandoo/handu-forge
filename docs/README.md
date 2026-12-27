@@ -19,7 +19,7 @@
 | **Foundations** | [Overview](architecture/overview.md) · [Project format](architecture/project-format.md) · [Storage and migrations](architecture/storage-and-migrations.md) |
 | **Data** | [Data Explorer](architecture/data-explorer.md) · [Connections](architecture/connections.md) · [SQL Studio](architecture/sql-studio.md) · [Data Preparation](architecture/data-prep.md) · [Data Modeler](architecture/data-modeler.md) · [Warehouse](architecture/warehouse.md) |
 | **Automation** | [Notebooks](architecture/notebooks.md) · [Pipelines](architecture/pipelines.md) · [Scheduler](architecture/scheduler.md) |
-| **Governance** | [Catalogue](architecture/catalog.md) · [Lineage](architecture/lineage.md) · [Data quality](architecture/quality.md) · [Source control](architecture/source-control.md) |
+| **Governance** | [Catalog](architecture/catalog.md) · [Lineage](architecture/lineage.md) · [Data quality](architecture/quality.md) · [Source control](architecture/source-control.md) |
 | **Security** | [Security design](architecture/security.md) · [Threat model](architecture/threat-model.md) · [Network policy](architecture/network-policy.md) · [Updater](architecture/updater.md) · [Security scan of 2026-12-22](security/scan-2026-12-22.md) |
 | **Decisions** | [Architecture decision records](adr/README.md) |
 
@@ -29,6 +29,7 @@
 | --- | --- |
 | [Contributing](../CONTRIBUTING.md) | Ground rules, workflow and checks |
 | [Building](development/building.md) | Toolchains and builds for each system |
+| [Interface design](DESIGN.md) | Colours, type, spacing and widgets, and the tests that check them |
 | [Testing](development/testing.md) | Test layers and how to run them |
 | [Dependencies](development/dependencies.md) | Third-party libraries and their licences |
 | [Bundled Python and Spark](development/bundled-python.md) | How the Linux runtimes are put together |

@@ -1,0 +1,41 @@
+[package]
+name = "hds-relocate"
+description = "Moves the data of an earlier version of the app to the folders used now: copied, checked and corrected beside the new place, then switched to in one step. The original is never changed."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+hds-core.workspace = true
+hds-metadata.workspace = true
+hds-scheduler.workspace = true
+hds-project.workspace = true
+hds-governance.workspace = true
+hds-kernel.workspace = true
+hds-warehouse.workspace = true
+hds-service.workspace = true
+chrono.workspace = true
+fs4.workspace = true
+hex.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+walkdir.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+[dev-dependencies]
+hds-file-engine.workspace = true
+hds-runtime.workspace = true
+
+[lints]
+workspace = true

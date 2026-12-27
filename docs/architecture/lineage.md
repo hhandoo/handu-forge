@@ -23,7 +23,7 @@ The Lineage tab of the Catalogue workspace shows where an asset's data comes fro
 | Notebook `hds.sql` | each table in the SQL → notebook | Inferred | "hds.sql in a notebook run (tables read from its SQL)" |
 | Notebook SQL cell (when it succeeds) | each table and file it reads → notebook → each it writes | Inferred | "SQL cell in a notebook run (tables read from its SQL)" |
 | Data model (physical) | model table → catalogued table with the same name and engine | Inferred | "designed in model “X” (same name)" |
-| Declared in the catalogue | the listed assets → asset → the listed assets | Declared | "declared in the catalogue" |
+| Declared in the catalogue | the listed assets → asset → the listed assets | Declared | "declared in the catalog" |
 
 - **Observed** means the app did it and recorded exactly what it touched.
 - **Declared** means it is written down (a definition the app runs, or a person's declaration) but has not been seen.

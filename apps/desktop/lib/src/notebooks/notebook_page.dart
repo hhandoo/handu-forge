@@ -1,15 +1,21 @@
 import 'dart:async';
+import 'dart:math' show max;
 
 import 'package:design_system/design_system.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app/app_controller.dart' show Workspace;
 import '../app/scope.dart';
 import '../connections/connection_dialogs.dart' show confirmAction;
 import '../engine/engine.dart';
 import '../source_control/source_control_dialogs.dart' show askFields;
+import 'notebook_cell.dart';
+import 'notebook_conflict.dart';
 import 'notebook_controller.dart';
-import 'notebook_outputs.dart';
+import 'notebook_find.dart';
+import 'notebook_keys.dart';
 
 /// Notebooks workspace: Jupyter notebooks in the project, run by a local
 /// Python kernel, with SQL cells run in a warehouse.
@@ -23,21 +29,52 @@ class NotebookPage extends StatefulWidget {
 class _NotebookPageState extends State<NotebookPage> {
   NotebookController? _ctl;
 
+  /// Whether the conflict that keeps the notebook open was asked about.
+  bool _asked = false;
+
+  @override
+  void dispose() {
+    _ctl?.removeListener(_onNotebook);
+    super.dispose();
+  }
+
+  /// Leaving the notebook needs a decision about a file that something else
+  /// changed: ask at once. Otherwise the banner offers it, so a save on its
+  /// own never opens a dialog over what is being typed.
+  void _onNotebook() {
+    final ctl = _ctl;
+    final ask = ctl != null && ctl.conflict && ctl.leaving;
+    if (ask && !_asked) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && ctl.conflict && ctl.leaving) {
+          unawaited(showNotebookConflict(context, ctl));
+        }
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+    _asked = ask;
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final ctl = AppScope.of(context).notebooks;
     if (!identical(ctl, _ctl)) {
-      _ctl = ctl;
-      unawaited(ctl.ensureLoaded());
+      _ctl?.removeListener(_onNotebook);
+      _ctl = ctl..addListener(_onNotebook);
+      _onNotebook();
+      // Another page may have changed the environments since.
+      unawaited(ctl.loaded ? ctl.refreshEnvironments() : ctl.ensureLoaded());
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final ctl = AppScope.of(context).notebooks;
+    final scope = AppScope.of(context);
+    final ctl = scope.notebooks;
     return ListenableBuilder(
-      listenable: ctl,
+      // The app for the line numbers.
+      listenable: Listenable.merge(<Listenable>[ctl, scope.app]),
       builder: (BuildContext context, _) {
         final c = context.hds;
         if (!ctl.hasProject) {
@@ -108,8 +145,8 @@ class _Sidebar extends StatelessWidget {
   Widget build(BuildContext context) {
     final ctl = controller;
     final c = context.hds;
-    final idle = ctl.busy == null;
-    return ListView(
+    final idle = ctl.canNavigate;
+    final list = ListView(
       children: <Widget>[
         PanelHeader(
           title: 'Notebooks',
@@ -130,28 +167,34 @@ class _Sidebar extends StatelessWidget {
         ),
         if (ctl.notebooks.isEmpty)
           Padding(
-            padding: const EdgeInsets.all(HdsSpace.md),
+            padding: const EdgeInsets.all(HdsSpace.lg),
             child: Text('No notebooks in this project yet.', style: TextStyle(color: c.textMuted)),
           ),
         for (final n in ctl.notebooks)
-          ListTile(
-            key: ValueKey<String>('nb-item-${n.name}'),
-            dense: true,
+          _SideRow(
+            rowKey: ValueKey<String>('nb-item-${n.name}'),
+            icon: n.error == null ? Icons.description_outlined : Icons.error_outline,
+            iconColor: n.error == null ? null : c.danger,
+            title: n.name,
+            subtitle: n.error ?? (n.cells == 1 ? '1 cell' : '${n.cells} cells'),
             selected: n.path == ctl.path,
-            selectedTileColor: c.selection,
-            leading: Icon(n.error == null ? Icons.description_outlined : Icons.error_outline, size: 18),
-            title: Text(n.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: Text(n.error ?? (n.cells == 1 ? '1 cell' : '${n.cells} cells'), maxLines: 1, overflow: TextOverflow.ellipsis),
-            onTap: idle && n.error == null ? () => unawaited(ctl.open(n.path)) : null,
-            trailing: ToolbarIconButton(
-              key: ValueKey<String>('nb-delete-${n.name}'),
-              icon: Icons.delete_outline,
-              tooltip: 'Remove notebook',
-              onPressed: idle ? () => _delete(context, ctl, n) : null,
-            ),
+            onPressed: idle && n.error == null ? () => unawaited(ctl.open(n.path)) : null,
+            actions: <Widget>[
+              ToolbarIconButton(
+                key: ValueKey<String>('nb-delete-${n.name}'),
+                icon: Icons.delete_outline,
+                tooltip: 'Remove notebook',
+                onPressed: idle ? () => _delete(context, ctl, n) : null,
+              ),
+            ],
           ),
-        const SizedBox(height: HdsSpace.md),
-        _PythonPanel(controller: ctl),
+      ],
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Expanded(child: list),
+        _PythonLine(controller: ctl),
       ],
     );
   }
@@ -162,6 +205,7 @@ class _Sidebar extends StatelessWidget {
       title: 'Remove notebook "${n.name}"?',
       message: 'The file is moved to "notebooks/.history" in the project. Nothing is erased.',
       confirm: 'Remove',
+      destructive: true,
     );
     if (ok) {
       await ctl.delete(n.path);
@@ -169,379 +213,125 @@ class _Sidebar extends StatelessWidget {
   }
 }
 
-class _PythonPanel extends StatelessWidget {
-  const _PythonPanel({required this.controller});
+/// A row of the side panel: what it is, a quiet second line and its actions.
+class _SideRow extends StatelessWidget {
+  const _SideRow({
+    required this.rowKey,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.actions,
+    this.iconColor,
+    this.selected = false,
+    this.onPressed,
+  });
 
-  final NotebookController controller;
+  final Key rowKey;
+  final IconData icon;
+  final Color? iconColor;
+  final String title;
+  final String subtitle;
+  final bool selected;
+
+  /// Null for a row that only holds actions, or that cannot be used now.
+  final VoidCallback? onPressed;
+  final List<Widget> actions;
 
   @override
   Widget build(BuildContext context) {
-    final ctl = controller;
     final c = context.hds;
-    final py = ctl.python;
-    final idle = ctl.busy == null;
-    final source = switch (py?.source) {
-      'configured' => 'chosen in this app',
-      'bundled' => 'bundled with the app',
-      'development' => 'from HDS_PYTHON',
-      _ => 'not set up',
-    };
-    String pkg(String name, String? v) => '$name ${v ?? 'not installed'}';
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        PanelHeader(
-          title: 'Python',
-          actions: <Widget>[
-            ToolbarIconButton(
-              key: const ValueKey<String>('nb-python-limits'),
-              icon: Icons.speed,
-              tooltip: 'Kernel limits',
-              onPressed: idle && py != null ? () => _limits(context, py) : null,
-            ),
-            ToolbarIconButton(
-              key: const ValueKey<String>('nb-python-network'),
-              icon: py?.networkBlockSetting ?? false ? Icons.public_off : Icons.public,
-              tooltip: py?.networkBlockSetting ?? false ? 'Allow network access for Python' : 'Block network access for Python',
-              onPressed: idle && py != null ? () => controller.setBlockNetwork(!py.networkBlockSetting) : null,
-            ),
-            ToolbarIconButton(
-              key: const ValueKey<String>('nb-python-choose'),
-              icon: Icons.tune,
-              tooltip: 'Choose the Python interpreter',
-              onPressed: idle ? () => _choose(context) : null,
-            ),
-          ],
-        ),
-        Padding(
-          key: const ValueKey<String>('nb-python-status'),
-          padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md, vertical: HdsSpace.xs),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Row(
+    return ColoredBox(
+      color: selected ? c.selection : Colors.transparent,
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: HdsPressable(
+              key: rowKey,
+              selected: selected,
+              marker: true,
+              radius: 0,
+              padding: const EdgeInsets.fromLTRB(HdsSpace.lg, HdsSpace.sm, HdsSpace.xs, HdsSpace.sm),
+              onPressed: onPressed,
+              child: Row(
                 children: <Widget>[
-                  StatusBadge(
-                    label: py == null
-                        ? 'Checking'
-                        : ctl.pythonReady
-                        ? 'Python ${py.version}'
-                        : 'Not ready',
-                    tone: ctl.pythonReady ? HdsTone.success : HdsTone.warning,
-                    dot: true,
-                  ),
-                  const SizedBox(width: HdsSpace.sm),
-                  Flexible(
-                    child: Text(
-                      source,
-                      style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
+                  Icon(icon, size: HdsSize.iconMd, color: iconColor ?? c.textMuted),
+                  const SizedBox(width: HdsSpace.md),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        Text(
+                          subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: context.text.bodySmall?.copyWith(color: c.textMuted),
+                        ),
+                      ],
                     ),
                   ),
                 ],
               ),
-              if (py?.executable != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: HdsSpace.xs),
-                  child: Text(
-                    py!.executable!,
-                    style: context.mono.copyWith(fontSize: HdsType.caption),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              if (py?.executable != null)
-                Text(
-                  '${pkg('ipykernel', py!.ipykernel)} · ${pkg('pyarrow', py.pyarrow)} · ${pkg('pandas', py.pandas)}',
-                  style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
-                ),
-              if (py?.problem != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: HdsSpace.xs),
-                  child: Text(
-                    py!.problem!,
-                    style: TextStyle(color: c.warning, fontSize: HdsType.small),
-                  ),
-                ),
-              if (py != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: HdsSpace.xs),
-                  child: Text(
-                    limitsLabel(py),
-                    key: const ValueKey<String>('nb-python-limits-label'),
-                    style: TextStyle(color: py.limitsEnforced ? c.textMuted : c.warning, fontSize: HdsType.small),
-                  ),
-                ),
-              if (py != null)
-                Text(
-                  networkLabel(py),
-                  key: const ValueKey<String>('nb-python-network-label'),
-                  style: TextStyle(
-                    color: py.networkBlocked && !py.networkBlockAvailable ? c.warning : c.textMuted,
-                    fontSize: HdsType.small,
-                  ),
-                ),
-            ],
-          ),
-        ),
-        PanelHeader(
-          title: 'Environments',
-          actions: <Widget>[
-            ToolbarIconButton(
-              key: const ValueKey<String>('nb-env-new'),
-              icon: Icons.add,
-              tooltip: 'New environment',
-              onPressed: idle && ctl.pythonReady ? () => _newEnv(context) : null,
-            ),
-          ],
-        ),
-        if (ctl.envs.isEmpty)
-          Padding(
-            padding: const EdgeInsets.all(HdsSpace.md),
-            child: Text(
-              'Notebooks use the Python above. An environment adds packages from wheel files, offline.',
-              style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
             ),
           ),
-        for (final e in ctl.envs)
-          ListTile(
-            key: ValueKey<String>('nb-env-${e.name}'),
-            dense: true,
-            leading: const Icon(Icons.inventory_2_outlined, size: 18),
-            title: Text(e.name),
-            subtitle: Text(
-              e.problem ?? 'Python ${e.version ?? '?'}${e.ipykernel == null ? ' · no ipykernel' : ''}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                ToolbarIconButton(
-                  key: ValueKey<String>('nb-env-packages-${e.name}'),
-                  icon: Icons.list_alt,
-                  tooltip: 'Packages',
-                  onPressed: idle
-                      ? () => showDialog<void>(
-                          context: context,
-                          builder: (_) => _PackagesDialog(controller: ctl, env: e.name),
-                        )
-                      : null,
-                ),
-                ToolbarIconButton(
-                  key: ValueKey<String>('nb-env-remove-${e.name}'),
-                  icon: Icons.delete_outline,
-                  tooltip: 'Remove environment',
-                  onPressed: idle ? () => _removeEnv(context, e.name) : null,
-                ),
-              ],
-            ),
-          ),
-      ],
-    );
-  }
-
-  Future<void> _limits(BuildContext context, PythonStatusDto py) async {
-    final v = await showDialog<List<String>>(
-      context: context,
-      builder: (_) => _LimitsDialog(python: py),
-    );
-    if (v == null) {
-      return;
-    }
-    int? parse(String s) => s.trim().isEmpty ? null : int.tryParse(s.trim());
-    final memory = parse(v[0]);
-    final cpu = parse(v[1]);
-    if ((v[0].trim().isNotEmpty && memory == null) || (v[1].trim().isNotEmpty && cpu == null)) {
-      controller.app.notify('Limits need whole numbers', isError: true);
-      return;
-    }
-    await controller.setLimits(memoryMb: memory, cpuSecs: cpu);
-  }
-
-  Future<void> _choose(BuildContext context) async {
-    final dialogs = AppScope.of(context).dialogs;
-    final ctl = controller;
-    final choice = await showDialog<String>(
-      context: context,
-      builder: (BuildContext context) => AlertDialog(
-        title: const Text('Python for notebooks'),
-        content: const SizedBox(
-          width: 460,
-          child: Text(
-            'Choose a Python 3.11+ interpreter (python3, or python.exe on Windows) that has ipykernel installed; '
-            'pyarrow and pandas are needed for hds.table and hds.write. The app does not search your computer '
-            'for Python and does not download packages.',
-          ),
-        ),
-        actions: <Widget>[
-          TextButton(onPressed: () => Navigator.pop(context, 'clear'), child: const Text('Clear Choice')),
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-          FilledButton(
-            key: const ValueKey<String>('nb-python-pick'),
-            onPressed: () => Navigator.pop(context, 'pick'),
-            child: const Text('Choose File…'),
-          ),
+          ...actions,
+          const SizedBox(width: HdsSpace.xs),
         ],
       ),
     );
-    if (choice == 'clear') {
-      await ctl.setInterpreter(null);
-    } else if (choice == 'pick') {
-      final p = await dialogs.openLocation(label: 'Python interpreter');
-      if (p != null) {
-        await ctl.setInterpreter(p);
-      }
-    }
-  }
-
-  Future<void> _newEnv(BuildContext context) async {
-    final v = await askFields(
-      context,
-      title: 'New Python environment',
-      confirm: 'Create',
-      fields: const <String>['Name'],
-      message:
-          'A virtual environment made from the Python above, in the app\'s data folder. It can use the packages '
-          'already installed there (such as ipykernel), and you add more from wheel files.',
-    );
-    if (v != null && v[0].trim().isNotEmpty) {
-      await controller.createEnv(v[0], inherit: true);
-    }
-  }
-
-  Future<void> _removeEnv(BuildContext context, String name) async {
-    final ok = await confirmAction(
-      context,
-      title: 'Remove environment "$name"?',
-      message: 'Its folder is moved to "python-envs/.deleted" in the app\'s data folder. Nothing is erased.',
-      confirm: 'Remove',
-    );
-    if (ok) {
-      await controller.retireEnv(name);
-    }
   }
 }
 
-class _PackagesDialog extends StatefulWidget {
-  const _PackagesDialog({required this.controller, required this.env});
+/// Which Python runs the notebooks. It is set up in the Python workspace.
+class _PythonLine extends StatelessWidget {
+  const _PythonLine({required this.controller});
 
   final NotebookController controller;
-  final String env;
-
-  @override
-  State<_PackagesDialog> createState() => _PackagesDialogState();
-}
-
-class _PackagesDialogState extends State<_PackagesDialog> {
-  List<PythonPackageDto>? _packages;
-
-  @override
-  void initState() {
-    super.initState();
-    // After the first frame: listing marks the controller busy, which rebuilds the page.
-    WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_reload()));
-  }
-
-  Future<void> _reload() async {
-    final p = await widget.controller.packages(widget.env);
-    if (mounted) {
-      setState(() => _packages = p ?? <PythonPackageDto>[]);
-    }
-  }
-
-  Future<void> _installWheel() async {
-    final dialogs = AppScope.of(context).dialogs;
-    final p = await dialogs.openLocation(label: 'Wheel files', extensions: const <String>['whl']);
-    if (p != null && await widget.controller.install(widget.env, wheels: <String>[p])) {
-      await _reload();
-    }
-  }
-
-  Future<void> _installRequirements() async {
-    final dialogs = AppScope.of(context).dialogs;
-    final req = await dialogs.openLocation(label: 'Requirements file', extensions: const <String>['txt']);
-    if (req == null || !mounted) {
-      return;
-    }
-    final folder = await dialogs.folder(confirm: 'Use This Folder of Wheels');
-    if (folder != null && await widget.controller.install(widget.env, requirements: req, findLinks: <String>[folder])) {
-      await _reload();
-    }
-  }
-
-  Future<void> _export() async {
-    final dialogs = AppScope.of(context).dialogs;
-    final dest = await dialogs.saveLocation(suggestedName: 'requirements.txt', label: 'Requirements', extensions: const <String>['txt']);
-    if (dest != null) {
-      await widget.controller.exportEnv(widget.env, dest);
-    }
-  }
-
-  Future<void> _uninstall(PythonPackageDto p) async {
-    final ok = await confirmAction(
-      context,
-      title: 'Remove ${p.name}?',
-      message: 'It is uninstalled from "${widget.env}". You can install it again from its wheel file.',
-      confirm: 'Remove',
-    );
-    if (ok && await widget.controller.uninstall(widget.env, p.name)) {
-      await _reload();
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
     final c = context.hds;
-    final pkgs = _packages;
-    return AlertDialog(
-      title: Text('Packages in "${widget.env}"'),
-      content: SizedBox(
-        width: 520,
-        height: 420,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Text(
-              'Packages are installed offline, from wheel files or a requirements file with a folder of wheels. Nothing is downloaded.',
-              style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
-            ),
-            const SizedBox(height: HdsSpace.md),
-            Expanded(
-              child: pkgs == null
-                  ? const HdsLoadingView()
-                  : ListView(
-                      children: <Widget>[
-                        for (final p in pkgs)
-                          ListTile(
-                            key: ValueKey<String>('nb-pkg-${p.name}'),
-                            dense: true,
-                            title: Text(p.name),
-                            subtitle: Text(p.local ? p.version : '${p.version} · from the base Python'),
-                            trailing: p.local && p.name != 'pip'
-                                ? ToolbarIconButton(
-                                    key: ValueKey<String>('nb-pkg-remove-${p.name}'),
-                                    icon: Icons.delete_outline,
-                                    tooltip: 'Uninstall',
-                                    onPressed: () => _uninstall(p),
-                                  )
-                                : null,
-                          ),
-                      ],
-                    ),
-            ),
-          ],
-        ),
+    final py = controller.python;
+    final ready = controller.pythonReady;
+    final problem = py?.problem ?? (py != null && !ready ? 'No Python is set up' : null);
+    return Container(
+      key: const ValueKey<String>('nb-python-status'),
+      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.sm),
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: c.border)),
       ),
-      actions: <Widget>[
-        TextButton(key: const ValueKey<String>('nb-pkg-export'), onPressed: _export, child: const Text('Export Requirements…')),
-        TextButton(
-          key: const ValueKey<String>('nb-pkg-requirements'),
-          onPressed: _installRequirements,
-          child: const Text('Install Requirements…'),
-        ),
-        TextButton(key: const ValueKey<String>('nb-pkg-wheel'), onPressed: _installWheel, child: const Text('Install Wheel…')),
-        FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
-      ],
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: HdsSpace.md,
+        children: <Widget>[
+          Tooltip(
+            message: problem ?? py?.executable ?? '',
+            child: StatusBadge(
+              label: py == null
+                  ? 'Checking Python'
+                  : ready
+                  ? 'Python ${py.version}'
+                  : 'Python is not ready',
+              tone: py == null
+                  ? HdsTone.neutral
+                  : ready
+                  ? HdsTone.success
+                  : HdsTone.warning,
+              dot: true,
+            ),
+          ),
+          TextButton(
+            key: const ValueKey<String>('nb-python-manage'),
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: HdsSpace.xs),
+              textStyle: context.text.bodySmall?.copyWith(fontWeight: FontWeight.w500),
+            ),
+            onPressed: () => controller.app.setWorkspace(Workspace.python),
+            child: const Text('Manage environments'),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -565,23 +355,170 @@ class _NoNotebook extends StatelessWidget {
       actions: <Widget>[
         FilledButton(
           key: const ValueKey<String>('nb-new-empty'),
-          onPressed: ctl.busy == null ? () => _newNotebook(context, ctl) : null,
-          child: const Text('New Notebook'),
+          onPressed: ctl.canNavigate ? () => _newNotebook(context, ctl) : null,
+          child: const Text('New notebook'),
         ),
-        OutlinedButton(onPressed: ctl.busy == null ? () => _import(context, ctl) : null, child: const Text('Import…')),
+        OutlinedButton(onPressed: ctl.canNavigate ? () => _import(context, ctl) : null, child: const Text('Import…')),
       ],
     );
   }
 }
 
-class _Editor extends StatelessWidget {
+class _Editor extends StatefulWidget {
   const _Editor({required this.controller});
 
   final NotebookController controller;
 
   @override
+  State<_Editor> createState() => _EditorState();
+}
+
+class _EditorState extends State<_Editor> {
+  late NotebookFind _find = NotebookFind(widget.controller);
+  late NotebookKeys _cellKeys = NotebookKeys(widget.controller, onDelete: _delete, onRetype: _retype);
+
+  /// Has the focus when nothing in the editor has it, so that its keys work.
+  final FocusNode _area = FocusNode(debugLabel: 'notebook', skipTraversal: true);
+  String? _path;
+
+  NotebookController get controller => widget.controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _path = controller.path;
+    _enter();
+  }
+
+  @override
+  void didUpdateWidget(_Editor old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.controller, controller)) {
+      _find.dispose();
+      _find = NotebookFind(controller);
+      _cellKeys.dispose();
+      _cellKeys = NotebookKeys(controller, onDelete: _delete, onRetype: _retype);
+    }
+    if (_path != controller.path) {
+      _path = controller.path;
+      _enter();
+    }
+  }
+
+  /// A notebook was opened: the keys are for it, unless something is typed
+  /// elsewhere or a dialog is open.
+  void _enter() => WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (mounted && !_area.hasFocus && (ModalRoute.of(context)?.isCurrent ?? true)) {
+      final now = FocusManager.instance.primaryFocus?.context;
+      if (now?.findAncestorStateOfType<EditableTextState>() == null) {
+        _area.requestFocus();
+      }
+    }
+  });
+
+  @override
+  void dispose() {
+    _find.dispose();
+    _cellKeys.dispose();
+    _area.dispose();
+    super.dispose();
+  }
+
+  /// Deletes a cell and goes on at the one in its place. It can be brought
+  /// back, but not the images attached to a note, which only the file has.
+  Future<void> _delete(String id) async {
+    final ctl = controller;
+    final cell = ctl.cell(id);
+    if (cell == null) {
+      return;
+    }
+    if (cell.running) {
+      ctl.app.notify('A running cell cannot be deleted. Stop it first.', isError: true);
+      return;
+    }
+    if (!cell.runs && cell.source.contains('attachment:')) {
+      final ok = await confirmAction(
+        context,
+        title: 'Delete this cell with its images?',
+        message: 'The text of the cell can be brought back, but not the images attached to it.',
+        confirm: 'Delete',
+        destructive: true,
+      );
+      if (!ok || !mounted || !identical(ctl.cell(id), cell)) {
+        return;
+      }
+    }
+    final selected = ctl.selectedId == id;
+    ctl.deleteCell(id);
+    if (selected) {
+      if (ctl.selectedId case final String next) {
+        ctl.focusOutside(next);
+      } else {
+        _area.requestFocus();
+      }
+    }
+  }
+
+  /// Changes the type of a cell. Only notes have attached images: the file
+  /// loses them when it is saved with the cell as code.
+  Future<bool> _retype(String id, String type) async {
+    final ctl = controller;
+    final cell = ctl.cell(id);
+    if (cell == null || cell.running) {
+      return false;
+    }
+    if (!cell.runs && (type == 'code' || type == 'sql') && cell.source.contains('attachment:')) {
+      final ok = await confirmAction(
+        context,
+        title: 'Make this cell code, without its images?',
+        message: 'Only notes can have attached images. The text stays, but the images are removed from the notebook.',
+        confirm: 'Change type',
+        destructive: true,
+      );
+      if (!ok || !mounted || ctl.locked || !identical(ctl.cell(id), cell)) {
+        return false;
+      }
+    }
+    ctl.setCellType(id, type);
+    return true;
+  }
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    for (final MapEntry<ShortcutActivator, VoidCallback>(key: activator, value: action) in _keys().entries) {
+      if (activator.accepts(event, HardwareKeyboard.instance)) {
+        if (composingNow) {
+          return KeyEventResult.skipRemainingHandlers;
+        }
+        action();
+        return KeyEventResult.handled;
+      }
+    }
+    if (!node.hasPrimaryFocus) {
+      return KeyEventResult.ignored;
+    }
+    final cell = controller.cell(controller.selectedId ?? '');
+    final ran = cell == null ? KeyEventResult.ignored : _cellKeys.run(cell, event);
+    return ran == KeyEventResult.ignored ? _cellKeys.command(event) : ran;
+  }
+
+  Map<ShortcutActivator, VoidCallback> _keys() {
+    final mac = defaultTargetPlatform == TargetPlatform.macOS;
+    return <ShortcutActivator, VoidCallback>{
+      SingleActivator(LogicalKeyboardKey.keyF, control: !mac, meta: mac): _find.show,
+      if (mac)
+        const SingleActivator(LogicalKeyboardKey.keyF, meta: true, alt: true): () => _find.show(replace: true)
+      else
+        const SingleActivator(LogicalKeyboardKey.keyH, control: true): () => _find.show(replace: true),
+      const SingleActivator(LogicalKeyboardKey.f3): () => _find.open ? _find.next() : _find.show(),
+      const SingleActivator(LogicalKeyboardKey.f3, shift: true): () => _find.open ? _find.previous() : _find.show(),
+    };
+  }
+
+  @override
   Widget build(BuildContext context) {
     final ctl = controller;
+    final app = ctl.app;
+    final numbers = app.layout.notebookLineNumbers;
     final c = context.hds;
     final canRun = ctl.trusted && ctl.busy == null;
     final kernelLive = ctl.kernel != null;
@@ -592,157 +529,217 @@ class _Editor extends StatelessWidget {
       KernelState.busy => ('Busy', HdsTone.accent),
       KernelState.dead => ('Stopped', HdsTone.danger),
     };
+    final (String saveLabel, Color saveColor) = switch (ctl.saveState) {
+      SaveState.saved => ('Saved', c.textMuted),
+      SaveState.dirty => ('Unsaved changes', c.textMuted),
+      SaveState.saving => ('Saving…', c.textMuted),
+      SaveState.failed => ('Not saved', c.danger),
+      SaveState.conflict => ('Changed on disk', c.danger),
+    };
     final name = ctl.path!.split('/').last.replaceAll(RegExp(r'\.ipynb$'), '');
-    return Column(
+    final title = <Widget>[
+      const SizedBox(width: HdsSpace.sm),
+      Icon(Icons.menu_book_outlined, size: HdsSize.iconMd, color: c.textMuted),
+      const SizedBox(width: HdsSpace.md),
+      Expanded(
+        child: Text(
+          name,
+          key: const ValueKey<String>('nb-title'),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: context.text.titleSmall,
+        ),
+      ),
+      const SizedBox(width: HdsSpace.md),
+    ];
+    // Gives way before the toolbar runs out of room, for example with large text.
+    Widget state(double width) => ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: width * 0.65),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Flexible(
+            child: StatusBadge(key: const ValueKey<String>('nb-kernel-state'), label: kLabel, tone: kTone, dot: true),
+          ),
+          const SizedBox(width: HdsSpace.md),
+          Flexible(
+            child: Text(
+              saveLabel,
+              key: const ValueKey<String>('nb-save-state'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: context.text.bodySmall?.copyWith(color: saveColor),
+            ),
+          ),
+          const SizedBox(width: HdsSpace.sm),
+        ],
+      ),
+    );
+    final actions = <Widget>[
+      ToolbarIconButton(
+        key: const ValueKey<String>('nb-run'),
+        icon: Icons.play_arrow,
+        tooltip: 'Run cell and go to the next (Shift+Enter)',
+        onPressed: canRun && ctl.selectedId != null ? () => unawaited(ctl.runSelectedAndAdvance()) : null,
+      ),
+      ToolbarIconButton(
+        key: const ValueKey<String>('nb-run-all'),
+        icon: Icons.fast_forward,
+        tooltip: 'Run all cells',
+        onPressed: canRun ? () => unawaited(ctl.runAll()) : null,
+      ),
+      ToolbarIconButton(
+        key: const ValueKey<String>('nb-interrupt'),
+        icon: Icons.stop,
+        tooltip: ctl.interruptUnsupported
+            ? 'A Python cell cannot be stopped on Windows. Restart the kernel instead.'
+            : ctl.runningSql
+            ? 'Stop the SQL cell'
+            : 'Stop the running cell',
+        onPressed: ctl.canInterrupt ? () => unawaited(ctl.interrupt()) : null,
+      ),
+      ToolbarIconButton(
+        key: const ValueKey<String>('nb-restart'),
+        icon: Icons.restart_alt,
+        tooltip: 'Restart kernel',
+        onPressed: kernelLive && ctl.kernelState != KernelState.starting ? () => _restart(context) : null,
+      ),
+      ToolbarIconButton(
+        key: const ValueKey<String>('nb-restart-run-all'),
+        icon: Icons.replay_circle_filled,
+        tooltip: 'Restart kernel and run all cells',
+        onPressed: canRun && ctl.kernelState != KernelState.starting ? () => _restartAndRunAll(context) : null,
+      ),
+      ToolbarIconButton(
+        key: const ValueKey<String>('nb-stop'),
+        icon: Icons.power_settings_new,
+        tooltip: 'Shut down kernel',
+        onPressed: kernelLive && !ctl.running ? () => unawaited(ctl.stopKernel()) : null,
+      ),
+    ];
+    List<Widget> choices(bool narrow) => <Widget>[
+      _BarChoice(
+        key: const ValueKey<String>('nb-environment'),
+        narrow: narrow,
+        tooltip: 'Python environment',
+        none: 'Base Python',
+        value: ctl.environment,
+        values: <String>[for (final e in ctl.envs) e.name],
+        missing: ctl.environmentMissing,
+        onChanged: ctl.running ? null : (String? v) => unawaited(ctl.setEnvironment(v)),
+      ),
+      const SizedBox(width: HdsSpace.md),
+      _BarChoice(
+        key: const ValueKey<String>('nb-warehouse'),
+        narrow: narrow,
+        tooltip: 'Warehouse for SQL cells and hds calls',
+        none: 'No warehouse',
+        value: ctl.warehouse,
+        values: ctl.warehouses,
+        missing: ctl.warehouse != null && !ctl.warehouses.contains(ctl.warehouse),
+        onChanged: ctl.setWarehouse,
+      ),
+    ];
+    const kinds = <(String, String, String)>[
+      ('nb-add-code', 'code', 'Python'),
+      ('nb-add-sql', 'sql', 'SQL'),
+      ('nb-add-markdown', 'markdown', 'Text'),
+    ];
+    final tools = <Widget>[
+      ToolbarIconButton(
+        key: const ValueKey<String>('nb-clear'),
+        icon: Icons.clear_all,
+        tooltip: 'Clear all outputs',
+        onPressed: ctl.running ? null : ctl.clearOutputs,
+      ),
+      ToolbarIconButton(
+        key: const ValueKey<String>('nb-params'),
+        icon: Icons.data_object,
+        tooltip: 'Parameters (hds.params())',
+        onPressed: () => _params(context),
+      ),
+      ToolbarIconButton(
+        key: const ValueKey<String>('nb-line-numbers'),
+        icon: Icons.format_list_numbered,
+        tooltip: numbers ? 'Hide line numbers' : 'Show line numbers',
+        active: numbers,
+        onPressed: () => app.updateLayout(app.layout.copyWith(notebookLineNumbers: !numbers)),
+      ),
+      ToolbarIconButton(
+        key: const ValueKey<String>('nb-find'),
+        icon: Icons.search,
+        tooltip: defaultTargetPlatform == TargetPlatform.macOS ? 'Find and replace (Cmd+F)' : 'Find and replace (Ctrl+F)',
+        onPressed: _find.show,
+      ),
+    ];
+    Widget editor(double width) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        HdsToolbar(
-          children: <Widget>[
-            const Icon(Icons.menu_book_outlined, size: 16),
-            const SizedBox(width: HdsSpace.sm),
-            Flexible(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 220),
-                child: Text(name, key: const ValueKey<String>('nb-title'), maxLines: 1, overflow: TextOverflow.ellipsis),
-              ),
-            ),
-            const ToolbarSeparator(),
-            ToolbarIconButton(
-              key: const ValueKey<String>('nb-run'),
-              icon: Icons.play_arrow,
-              tooltip: 'Run cell and select the next (Shift+Enter)',
-              onPressed: canRun && ctl.selectedId != null ? () => unawaited(ctl.runSelectedAndAdvance()) : null,
-            ),
-            ToolbarIconButton(
-              key: const ValueKey<String>('nb-run-all'),
-              icon: Icons.fast_forward,
-              tooltip: 'Run all cells',
-              onPressed: canRun ? () => unawaited(ctl.runAll()) : null,
-            ),
-            ToolbarIconButton(
-              key: const ValueKey<String>('nb-interrupt'),
-              icon: Icons.stop,
-              tooltip: 'Interrupt',
-              onPressed: ctl.running && kernelLive ? () => unawaited(ctl.interrupt()) : null,
-            ),
-            ToolbarIconButton(
-              key: const ValueKey<String>('nb-restart'),
-              icon: Icons.restart_alt,
-              tooltip: 'Restart kernel',
-              onPressed: kernelLive && ctl.kernelState != KernelState.starting ? () => _restart(context) : null,
-            ),
-            ToolbarIconButton(
-              key: const ValueKey<String>('nb-stop'),
-              icon: Icons.power_settings_new,
-              tooltip: 'Shut down kernel',
-              onPressed: kernelLive && !ctl.running ? () => unawaited(ctl.stopKernel()) : null,
-            ),
-            const ToolbarSeparator(),
-            Flexible(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 180),
-                child: Tooltip(
-                  message: 'Python environment',
-                  child: DropdownButton<String?>(
-                    key: const ValueKey<String>('nb-environment'),
-                    value: ctl.environment,
-                    isDense: true,
-                    isExpanded: true,
-                    underline: const SizedBox.shrink(),
-                    items: <DropdownMenuItem<String?>>[
-                      const DropdownMenuItem<String?>(child: Text('Base Python', overflow: TextOverflow.ellipsis)),
-                      for (final e in ctl.envs)
-                        DropdownMenuItem<String?>(
-                          value: e.name,
-                          child: Text(e.name, overflow: TextOverflow.ellipsis),
-                        ),
-                    ],
-                    onChanged: ctl.running ? null : (String? v) => unawaited(ctl.setEnvironment(v)),
+        // Large text needs more room for one line.
+        if (width >= max(900, MediaQuery.textScalerOf(context).scale(560))) ...<Widget>[
+          HdsToolbar(
+            children: <Widget>[...title, ...choices(false), const ToolbarSeparator(), state(width), const ToolbarSeparator(), ...actions],
+          ),
+          HdsToolbar(
+            children: <Widget>[
+              for (final (String key, String type, String label) in kinds)
+                Tooltip(
+                  message: 'Add a $label cell',
+                  child: TextButton.icon(
+                    key: ValueKey<String>(key),
+                    onPressed: () => ctl.addCell(type),
+                    icon: const Icon(Icons.add, size: HdsSize.iconMd),
+                    label: Text(label),
                   ),
                 ),
-              ),
+              const ToolbarSeparator(),
+              ...tools,
+            ],
+          ),
+        ] else ...<Widget>[
+          HdsToolbar(children: <Widget>[...title, state(width)]),
+          // Wraps, so that everything stays visible.
+          Container(
+            constraints: const BoxConstraints(minHeight: HdsSize.toolbarHeight),
+            padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm, vertical: HdsSpace.xs),
+            alignment: Alignment.centerLeft,
+            decoration: BoxDecoration(
+              color: c.panel,
+              border: Border(bottom: BorderSide(color: c.border)),
             ),
-            const SizedBox(width: HdsSpace.md),
-            Flexible(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 180),
-                child: Tooltip(
-                  message: 'Warehouse for SQL cells and hds calls',
-                  child: DropdownButton<String?>(
-                    key: const ValueKey<String>('nb-warehouse'),
-                    value: ctl.warehouses.contains(ctl.warehouse) ? ctl.warehouse : null,
-                    isDense: true,
-                    isExpanded: true,
-                    underline: const SizedBox.shrink(),
-                    items: <DropdownMenuItem<String?>>[
-                      const DropdownMenuItem<String?>(child: Text('No warehouse', overflow: TextOverflow.ellipsis)),
-                      for (final w in ctl.warehouses)
-                        DropdownMenuItem<String?>(
-                          value: w,
-                          child: Text(w, overflow: TextOverflow.ellipsis),
-                        ),
-                    ],
-                    onChanged: ctl.setWarehouse,
-                  ),
+            child: Wrap(
+              spacing: HdsSpace.lg,
+              runSpacing: HdsSpace.xs,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                Row(mainAxisSize: MainAxisSize.min, children: actions),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    MenuAnchor(
+                      menuChildren: <Widget>[
+                        for (final (String key, String type, String label) in kinds)
+                          MenuItemButton(key: ValueKey<String>(key), onPressed: () => ctl.addCell(type), child: Text('$label cell')),
+                      ],
+                      builder: (BuildContext context, MenuController menu, _) => TextButton.icon(
+                        key: const ValueKey<String>('nb-add'),
+                        onPressed: () => menu.isOpen ? menu.close() : menu.open(),
+                        icon: const Icon(Icons.add, size: HdsSize.iconMd),
+                        label: const Text('Add'),
+                      ),
+                    ),
+                    ...tools,
+                  ],
                 ),
-              ),
+                Row(mainAxisSize: MainAxisSize.min, children: choices(true)),
+              ],
             ),
-            const Spacer(),
-            StatusBadge(key: const ValueKey<String>('nb-kernel-state'), label: kLabel, tone: kTone, dot: true),
-            const SizedBox(width: HdsSpace.md),
-            Text(
-              ctl.saving
-                  ? 'Saving…'
-                  : ctl.dirty
-                  ? 'Unsaved'
-                  : 'Saved',
-              key: const ValueKey<String>('nb-save-state'),
-              style: TextStyle(color: ctl.saveError != null ? c.danger : c.textMuted, fontSize: HdsType.small),
-            ),
-          ],
-        ),
-        HdsToolbar(
-          children: <Widget>[
-            Text(
-              'Add',
-              style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
-            ),
-            const SizedBox(width: HdsSpace.xs),
-            TextButton.icon(
-              key: const ValueKey<String>('nb-add-code'),
-              onPressed: () => ctl.addCell('code'),
-              icon: const Icon(Icons.add, size: 16),
-              label: const Text('Python'),
-            ),
-            TextButton.icon(
-              key: const ValueKey<String>('nb-add-sql'),
-              onPressed: () => ctl.addCell('sql'),
-              icon: const Icon(Icons.add, size: 16),
-              label: const Text('SQL'),
-            ),
-            TextButton.icon(
-              key: const ValueKey<String>('nb-add-markdown'),
-              onPressed: () => ctl.addCell('markdown'),
-              icon: const Icon(Icons.add, size: 16),
-              label: const Text('Text'),
-            ),
-            const ToolbarSeparator(),
-            ToolbarIconButton(
-              key: const ValueKey<String>('nb-clear'),
-              icon: Icons.clear_all,
-              tooltip: 'Clear all outputs',
-              onPressed: ctl.running ? null : ctl.clearOutputs,
-            ),
-            ToolbarIconButton(
-              key: const ValueKey<String>('nb-params'),
-              icon: Icons.data_object,
-              tooltip: 'Parameters (hds.params())',
-              onPressed: () => _params(context),
-            ),
-          ],
-        ),
+          ),
+        ],
         if (ctl.busy != null || ctl.kernelState == KernelState.starting) const HdsActivityBar() else const SizedBox(height: 2),
-        if (!ctl.trusted) _TrustBanner(controller: ctl),
+        if (ctl.conflict)
+          _ConflictBanner(controller: ctl)
+        else ...<Widget>[if (ctl.saveProblem != null) _SaveProblemBanner(controller: ctl), if (!ctl.trusted) _TrustBanner(controller: ctl)],
         if (ctl.runOutputs.isNotEmpty)
           Container(
             key: const ValueKey<String>('nb-run-outputs'),
@@ -755,18 +752,24 @@ class _Editor extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
             ),
           ),
+        NotebookFindBar(find: _find),
         Expanded(
-          child: ListView.builder(
-            key: const ValueKey<String>('nb-cells'),
-            padding: const EdgeInsets.all(HdsSpace.lg),
-            itemCount: ctl.cells.length,
-            itemBuilder: (BuildContext context, int i) {
-              final cell = ctl.cells[i];
-              return _CellView(key: ValueKey<String>('nb-cell-${cell.id}'), controller: ctl, cell: cell, index: i);
-            },
-          ),
+          child: NotebookCells(controller: ctl, find: _find, keys: _cellKeys, lineNumbers: numbers),
         ),
+        if (ctl.deletedShown) _DeletedBar(controller: ctl),
       ],
+    );
+    return AbsorbPointer(
+      absorbing: ctl.locked,
+      child: ExcludeFocus(
+        excluding: ctl.locked,
+        child: Focus(
+          focusNode: _area,
+          includeSemantics: false,
+          onKeyEvent: _onKey,
+          child: LayoutBuilder(builder: (BuildContext context, BoxConstraints box) => editor(box.maxWidth)),
+        ),
+      ),
     );
   }
 
@@ -782,9 +785,78 @@ class _Editor extends StatelessWidget {
     }
   }
 
+  Future<void> _restartAndRunAll(BuildContext context) async {
+    final live = controller.kernel != null && controller.kernelState != KernelState.dead;
+    final ok =
+        !live ||
+        await confirmAction(
+          context,
+          title: 'Restart the kernel and run all cells?',
+          message: 'Every variable and import is lost. A cell that is running is stopped, and then every cell runs again in order.',
+          confirm: 'Restart and run all',
+        );
+    if (ok) {
+      await controller.restartAndRunAll();
+    }
+  }
+
   Future<void> _params(BuildContext context) => showDialog<void>(
     context: context,
     builder: (_) => _ParamsDialog(controller: controller),
+  );
+}
+
+/// A choice in the notebook's toolbar, with names of any length.
+class _BarChoice extends StatelessWidget {
+  const _BarChoice({
+    super.key,
+    required this.narrow,
+    required this.tooltip,
+    required this.none,
+    required this.value,
+    required this.values,
+    required this.missing,
+    required this.onChanged,
+  });
+
+  final bool narrow;
+  final String tooltip;
+
+  /// What no choice is called.
+  final String none;
+  final String? value;
+  final List<String> values;
+
+  /// Whether [value] names something that is not there.
+  final bool missing;
+  final ValueChanged<String?>? onChanged;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: narrow ? 140 : 180,
+    child: Tooltip(
+      message: tooltip,
+      child: DropdownButton<String?>(
+        value: value,
+        isDense: true,
+        isExpanded: true,
+        underline: const SizedBox.shrink(),
+        items: <DropdownMenuItem<String?>>[
+          DropdownMenuItem<String?>(child: Text(none, overflow: TextOverflow.ellipsis)),
+          if (value != null && !values.contains(value))
+            DropdownMenuItem<String?>(
+              value: value,
+              child: Text(missing ? '$value (not found)' : value!, overflow: TextOverflow.ellipsis),
+            ),
+          for (final v in values)
+            DropdownMenuItem<String?>(
+              value: v,
+              child: Text(v, overflow: TextOverflow.ellipsis),
+            ),
+        ],
+        onChanged: onChanged,
+      ),
+    ),
   );
 }
 
@@ -808,28 +880,17 @@ class _ParamsDialogState extends State<_ParamsDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Notebook parameters'),
-    content: SizedBox(
-      width: 460,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          const Text('A JSON object that hds.params() returns. Pipelines will be able to pass their own values.'),
-          const SizedBox(height: HdsSpace.md),
-          TextField(
-            key: const ValueKey<String>('nb-params-json'),
-            controller: _text,
-            maxLines: 8,
-            style: context.mono,
-            decoration: InputDecoration(errorText: _error, border: const OutlineInputBorder()),
-          ),
-        ],
-      ),
+  Widget build(BuildContext context) => HdsDialog(
+    title: 'Notebook parameters',
+    width: HdsSize.dialogLg,
+    content: HdsField(
+      label: 'Values',
+      helper: 'A JSON object that hds.params() returns.',
+      error: _error,
+      child: TextField(key: const ValueKey<String>('nb-params-json'), controller: _text, maxLines: 8, style: context.mono),
     ),
     actions: <Widget>[
-      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+      OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
       FilledButton(
         key: const ValueKey<String>('nb-params-save'),
         onPressed: () {
@@ -846,6 +907,159 @@ class _ParamsDialogState extends State<_ParamsDialog> {
   );
 }
 
+/// The notebook could not be saved: why, and what can be done with the edits.
+/// The notebook stays open and editable meanwhile.
+class _SaveProblemBanner extends StatelessWidget {
+  const _SaveProblemBanner({required this.controller});
+
+  final NotebookController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final ctl = controller;
+    final c = context.hds;
+    final can = ctl.canResolve;
+    final next = !ctl.leaving
+        ? 'Your changes are still here, and saving is tried again.'
+        : 'It stays open until you choose what happens to your changes.';
+    return Container(
+      key: const ValueKey<String>('nb-save-problem'),
+      color: c.danger.withValues(alpha: 0.12),
+      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.sm),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(Icons.error_outline, color: c.danger, size: HdsSize.iconLg),
+              const SizedBox(width: HdsSpace.md),
+              Expanded(child: Text('This notebook is not saved: ${ctl.saveProblem}\n$next', maxLines: 5, overflow: TextOverflow.ellipsis)),
+            ],
+          ),
+          const SizedBox(height: HdsSpace.sm),
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: HdsSpace.sm,
+            runSpacing: HdsSpace.xs,
+            children: <Widget>[
+              if (ctl.leaving)
+                TextButton(key: const ValueKey<String>('nb-save-stay'), onPressed: ctl.stay, child: const Text('Keep editing')),
+              TextButton(
+                key: const ValueKey<String>('nb-save-discard'),
+                onPressed: can ? () => unawaited(ctl.discardChanges()) : null,
+                child: const Text('Discard changes'),
+              ),
+              OutlinedButton(
+                key: const ValueKey<String>('nb-save-copy'),
+                onPressed: can ? () => unawaited(ctl.saveCopy()) : null,
+                child: const Text('Save a copy'),
+              ),
+              FilledButton(
+                key: const ValueKey<String>('nb-save-retry'),
+                onPressed: can ? () => unawaited(ctl.retrySave()) : null,
+                child: const Text('Retry'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Something else changed the notebook's file. The choices, and what each of
+/// them keeps, are in the dialog.
+class _ConflictBanner extends StatelessWidget {
+  const _ConflictBanner({required this.controller});
+
+  final NotebookController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final ctl = controller;
+    final c = context.hds;
+    return Container(
+      key: const ValueKey<String>('nb-conflict-banner'),
+      color: c.danger.withValues(alpha: 0.12),
+      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.sm),
+      child: Row(
+        children: <Widget>[
+          Icon(Icons.error_outline, color: c.danger, size: HdsSize.iconLg),
+          const SizedBox(width: HdsSpace.md),
+          Expanded(
+            child: Text(
+              'Something else changed this notebook on disk. '
+              '${ctl.dirty ? 'Your changes are still here, but are not saved until you choose which version to keep.' : 'What you see here is the earlier version.'}',
+            ),
+          ),
+          const SizedBox(width: HdsSpace.md),
+          FilledButton(
+            key: const ValueKey<String>('nb-conflict-choose'),
+            onPressed: () => unawaited(showNotebookConflict(context, ctl)),
+            child: const Text('Choose…'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Says that a cell was deleted, and brings it back.
+class _DeletedBar extends StatelessWidget {
+  const _DeletedBar({required this.controller});
+
+  final NotebookController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final ctl = controller;
+    final c = context.hds;
+    final n = ctl.deletedCount;
+    final first = ctl.lastDeleted!.source.trim().split('\n').first;
+    return Container(
+      key: const ValueKey<String>('nb-deleted'),
+      decoration: BoxDecoration(
+        color: c.panelAlt,
+        border: Border(top: BorderSide(color: c.border)),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.xs),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Semantics(
+              liveRegion: true,
+              child: Text.rich(
+                TextSpan(
+                  text: n == 1 ? 'Cell deleted' : '$n cells deleted',
+                  children: <InlineSpan>[
+                    TextSpan(
+                      text: '  $first',
+                      style: context.mono.copyWith(color: c.textMuted),
+                    ),
+                  ],
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
+          const SizedBox(width: HdsSpace.md),
+          Tooltip(
+            message: n == 1 ? 'Bring the cell back' : 'Bring back the cell deleted last',
+            child: TextButton(key: const ValueKey<String>('nb-undo-delete'), onPressed: ctl.undoDelete, child: const Text('Undo')),
+          ),
+          ToolbarIconButton(
+            key: const ValueKey<String>('nb-deleted-close'),
+            icon: Icons.close,
+            tooltip: 'Dismiss',
+            onPressed: ctl.dismissDeleted,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _TrustBanner extends StatelessWidget {
   const _TrustBanner({required this.controller});
 
@@ -860,7 +1074,7 @@ class _TrustBanner extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.sm),
       child: Row(
         children: <Widget>[
-          Icon(Icons.shield_outlined, color: c.warning, size: 18),
+          Icon(Icons.shield_outlined, color: c.warning, size: HdsSize.iconLg),
           const SizedBox(width: HdsSpace.md),
           const Expanded(
             child: Text(
@@ -897,296 +1111,9 @@ class _TrustBanner extends StatelessWidget {
     );
     if (ok) {
       await controller.trust();
+      if (context.mounted && controller.conflict) {
+        await showNotebookConflict(context, controller);
+      }
     }
   }
-}
-
-const Map<String, String> _typeLabels = <String, String>{'code': 'Python', 'sql': 'SQL', 'markdown': 'Text', 'raw': 'Raw'};
-
-class _CellView extends StatefulWidget {
-  const _CellView({super.key, required this.controller, required this.cell, required this.index});
-
-  final NotebookController controller;
-  final NbCell cell;
-  final int index;
-
-  @override
-  State<_CellView> createState() => _CellViewState();
-}
-
-class _CellViewState extends State<_CellView> {
-  late final TextEditingController _text = TextEditingController(text: widget.cell.source);
-  final FocusNode _focus = FocusNode();
-  final TextEditingController _input = TextEditingController();
-
-  @override
-  void didUpdateWidget(_CellView old) {
-    super.didUpdateWidget(old);
-    if (_text.text != widget.cell.source) {
-      _text.text = widget.cell.source;
-    }
-  }
-
-  @override
-  void dispose() {
-    _text.dispose();
-    _focus.dispose();
-    _input.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final ctl = widget.controller;
-    final cell = widget.cell;
-    final c = context.hds;
-    final selected = ctl.selectedId == cell.id;
-    final id = cell.id;
-    final waiting = ctl.pendingInput?.cellId == id ? ctl.pendingInput : null;
-    final count = cell.running
-        ? '*'
-        : cell.queued
-        ? '…'
-        : cell.executionCount?.toString() ?? ' ';
-    final showEditor = cell.type != 'markdown' || selected || cell.source.isEmpty;
-    final borderColor = cell.status == 'error'
-        ? c.danger
-        : selected
-        ? c.accent
-        : c.border;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: HdsSpace.md),
-      child: GestureDetector(
-        behavior: HitTestBehavior.translucent,
-        onTap: () => ctl.select(id),
-        child: Container(
-          decoration: BoxDecoration(
-            color: c.panel,
-            border: Border.all(color: borderColor, width: selected ? 1.5 : 1),
-            borderRadius: BorderRadius.circular(HdsRadius.md),
-          ),
-          padding: const EdgeInsets.all(HdsSpace.sm),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Row(
-                children: <Widget>[
-                  SizedBox(
-                    width: 44,
-                    child: Text(
-                      cell.runs ? '[$count]' : '',
-                      key: ValueKey<String>('nb-count-$id'),
-                      style: context.mono.copyWith(color: c.textMuted),
-                    ),
-                  ),
-                  if (cell.runs)
-                    ToolbarIconButton(
-                      key: ValueKey<String>('nb-run-$id'),
-                      icon: Icons.play_arrow,
-                      tooltip: 'Run (Ctrl+Enter)',
-                      onPressed: ctl.trusted && !cell.running && !cell.queued ? () => unawaited(ctl.runCell(id)) : null,
-                    ),
-                  DropdownButton<String>(
-                    key: ValueKey<String>('nb-type-$id'),
-                    value: cell.type,
-                    isDense: true,
-                    underline: const SizedBox.shrink(),
-                    style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
-                    items: <DropdownMenuItem<String>>[
-                      for (final e in _typeLabels.entries) DropdownMenuItem<String>(value: e.key, child: Text(e.value)),
-                    ],
-                    onChanged: cell.running ? null : (String? v) => ctl.setCellType(id, v!),
-                  ),
-                  const Spacer(),
-                  if (cell.elapsedMs != null)
-                    Text(
-                      '${cell.elapsedMs} ms',
-                      key: ValueKey<String>('nb-elapsed-$id'),
-                      style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
-                    ),
-                  ToolbarIconButton(
-                    key: ValueKey<String>('nb-up-$id'),
-                    icon: Icons.arrow_upward,
-                    tooltip: 'Move up',
-                    onPressed: widget.index > 0 ? () => ctl.moveCell(id, -1) : null,
-                  ),
-                  ToolbarIconButton(
-                    key: ValueKey<String>('nb-down-$id'),
-                    icon: Icons.arrow_downward,
-                    tooltip: 'Move down',
-                    onPressed: widget.index < ctl.cells.length - 1 ? () => ctl.moveCell(id, 1) : null,
-                  ),
-                  ToolbarIconButton(
-                    key: ValueKey<String>('nb-delete-cell-$id'),
-                    icon: Icons.delete_outline,
-                    tooltip: 'Delete cell',
-                    onPressed: cell.running ? null : () => ctl.deleteCell(id),
-                  ),
-                ],
-              ),
-              if (showEditor)
-                CallbackShortcuts(
-                  bindings: <ShortcutActivator, VoidCallback>{
-                    const SingleActivator(LogicalKeyboardKey.enter, shift: true): () {
-                      ctl.select(id);
-                      unawaited(ctl.runSelectedAndAdvance());
-                    },
-                    const SingleActivator(LogicalKeyboardKey.enter, control: true): () => unawaited(ctl.runCell(id)),
-                  },
-                  child: TextField(
-                    key: ValueKey<String>('nb-editor-$id'),
-                    controller: _text,
-                    focusNode: _focus,
-                    minLines: 1,
-                    maxLines: null,
-                    style: cell.type == 'markdown' ? null : context.mono,
-                    decoration: InputDecoration(
-                      isDense: true,
-                      filled: true,
-                      fillColor: c.canvas,
-                      border: InputBorder.none,
-                      hintText: switch (cell.type) {
-                        'sql' => 'SELECT … (runs in the notebook\'s warehouse)',
-                        'markdown' => 'Notes in Markdown',
-                        'raw' => 'Raw text (not run)',
-                        _ => 'Python',
-                      },
-                    ),
-                    onTap: () => ctl.select(id),
-                    onChanged: (String v) => ctl.setSource(id, v),
-                  ),
-                )
-              else
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm),
-                  child: SimpleMarkdown(text: cell.source),
-                ),
-              if (cell.outputs.isNotEmpty)
-                Padding(
-                  key: ValueKey<String>('nb-output-$id'),
-                  padding: const EdgeInsets.only(left: 44, top: HdsSpace.xs),
-                  child: CellOutputs(outputs: cell.outputs),
-                ),
-              if (waiting != null)
-                Padding(
-                  padding: const EdgeInsets.only(left: 44, top: HdsSpace.sm),
-                  child: Row(
-                    children: <Widget>[
-                      Text(waiting.prompt.isEmpty ? 'Input:' : waiting.prompt, style: context.mono),
-                      const SizedBox(width: HdsSpace.sm),
-                      Expanded(
-                        child: TextField(
-                          key: const ValueKey<String>('nb-input-field'),
-                          controller: _input,
-                          autofocus: true,
-                          obscureText: waiting.password,
-                          style: context.mono,
-                          decoration: const InputDecoration(isDense: true, border: OutlineInputBorder()),
-                          onSubmitted: (_) => _send(),
-                        ),
-                      ),
-                      const SizedBox(width: HdsSpace.sm),
-                      FilledButton(key: const ValueKey<String>('nb-input-send'), onPressed: _send, child: const Text('Send')),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  void _send() {
-    final v = _input.text;
-    _input.clear();
-    unawaited(widget.controller.replyInput(v));
-  }
-}
-
-/// How the kernel limits read under the Python status.
-String limitsLabel(PythonStatusDto py) {
-  final parts = <String>[
-    if (py.memoryLimitMb != null) 'memory ${py.memoryLimitMb} MiB',
-    if (py.cpuLimitSecs != null) 'processor time ${py.cpuLimitSecs} s',
-  ];
-  if (parts.isEmpty) {
-    return 'Kernels have no memory or processor time limit';
-  }
-  return 'Kernel limits: ${parts.join(' · ')}${py.limitsEnforced ? '' : ' (not enforced on this operating system)'}';
-}
-
-/// Whether kernels may reach the network, and why not (D14, ADR-0047).
-String networkLabel(PythonStatusDto py) {
-  if (!py.networkBlocked) {
-    return 'Network: kernels may reach the network';
-  }
-  final why = py.networkBlockSetting ? '' : ' (offline mode)';
-  if (!py.networkBlockAvailable) {
-    return 'Network: must be blocked$why, which this operating system cannot enforce yet, so kernels will not start';
-  }
-  return 'Network: blocked for kernels and the programs they start$why';
-}
-
-class _LimitsDialog extends StatefulWidget {
-  const _LimitsDialog({required this.python});
-
-  final PythonStatusDto python;
-
-  @override
-  State<_LimitsDialog> createState() => _LimitsDialogState();
-}
-
-class _LimitsDialogState extends State<_LimitsDialog> {
-  late final TextEditingController _memory = TextEditingController(text: widget.python.memoryLimitMb?.toString() ?? '');
-  late final TextEditingController _cpu = TextEditingController(text: widget.python.cpuLimitSecs?.toString() ?? '');
-
-  @override
-  void dispose() {
-    _memory.dispose();
-    _cpu.dispose();
-    super.dispose();
-  }
-
-  void _save() => Navigator.pop(context, <String>[_memory.text, _cpu.text]);
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Kernel limits'),
-    content: SizedBox(
-      width: 460,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            'The operating system holds a kernel to these limits: memory beyond the limit cannot be allocated, and a kernel '
-            'that has used up its processor time is stopped. They apply to notebooks and to Notebook and Python script '
-            'activities, for kernels started from now on. Leave a field empty for no limit.'
-            '${widget.python.limitsEnforced ? '' : ' This operating system does not enforce them yet.'}',
-            style: TextStyle(color: context.hds.textMuted),
-          ),
-          const SizedBox(height: HdsSpace.lg),
-          TextField(
-            key: const ValueKey<String>('nb-limit-memory'),
-            controller: _memory,
-            autofocus: true,
-            decoration: const InputDecoration(labelText: 'Memory (MiB)', hintText: 'At least 512'),
-            onSubmitted: (_) => _save(),
-          ),
-          const SizedBox(height: HdsSpace.md),
-          TextField(
-            key: const ValueKey<String>('nb-limit-cpu'),
-            controller: _cpu,
-            decoration: const InputDecoration(labelText: 'Processor time (seconds)', hintText: 'At least 10'),
-            onSubmitted: (_) => _save(),
-          ),
-        ],
-      ),
-    ),
-    actions: <Widget>[
-      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-      FilledButton(key: const ValueKey<String>('nb-limit-save'), onPressed: _save, child: const Text('Save')),
-    ],
-  );
 }

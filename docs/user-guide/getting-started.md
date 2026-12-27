@@ -2,19 +2,19 @@
 
 ## Open a data file
 
-1. Click **Open Data File** on the start page (or press Ctrl+O / ⌘O).
+1. Click **Open data file** on Home (or press Ctrl+O / ⌘O).
 2. Pick a CSV, TSV, Parquet, JSON, JSON Lines, Excel or ODS file, a text/log file, or an image.
-3. The file opens in a tab in the **Data Explorer**:
+3. The file opens in a tab in the **data explorer**:
    - Scroll freely — rows load in pages as you scroll, so even very large files open quickly.
    - Click a column header to sort (ascending → descending → off).
    - Type in **Search all columns** to filter rows containing the text.
-   - **Profile columns** shows min/max, distinct counts, null percentages and quartiles.
+   - **Profile** shows min/max, distinct counts, null percentages and quartiles.
    - **Show or hide columns** from the columns menu.
    - Select a cell and press Ctrl+C to copy it, Ctrl+Shift+C to copy the row.
 
 ## Query files with SQL
 
-Use **Query this file in a SQL console** on a dataset tab, or **New SQL Console**. The console runs DuckDB SQL over local files, for example:
+Use **Query** on a dataset tab, or **New SQL console**. The console runs DuckDB SQL over local files, for example:
 
 ```sql
 SELECT region, sum(amount) AS total
@@ -27,7 +27,7 @@ Press Ctrl+Enter (⌘Enter) to run; if text is selected only the selection runs.
 
 ## Projects
 
-A project (`.hdw` folder) keeps your saved queries and query history together. Create one with **New Project**, then save queries from a SQL console with the bookmark button. Projects never contain passwords.
+A project (`.hdw` folder) keeps your saved queries and query history together. Create one with **New project**, then save queries from a SQL console with the bookmark button. Projects never contain passwords.
 
 ## Privacy and offline use
 
@@ -35,4 +35,4 @@ handuFORGE has no accounts and sends no telemetry. Under **Settings → Privacy 
 
 ## Updates
 
-Under **Settings → Updates** you can check for updates, choose stable or pre-release builds, and see release history. Updates are only downloaded when you click **Download Update**, are verified before installation, and are never installed without your confirmation.
+Under **Settings → Updates** you can check for updates, choose stable or pre-release builds, and see release history. Updates are only downloaded when you click **Download update**, are verified before installation, and are never installed without your confirmation.

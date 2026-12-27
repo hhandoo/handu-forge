@@ -1451,6 +1451,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs4"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77ef21c1191fc66f6f0b6d38ce4b22d589e42980abb4e27bb6c94e4ff4076d5a"
+dependencies = [
+ "rustix",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "futures"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1685,7 +1695,7 @@ dependencies = [
 
 [[package]]
 name = "hds-connectors"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "duckdb",
@@ -1713,7 +1723,7 @@ dependencies = [
 
 [[package]]
 name = "hds-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "directories",
  "getrandom 0.3.4",
@@ -1732,7 +1742,7 @@ dependencies = [
 
 [[package]]
 name = "hds-credentials"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -1751,7 +1761,7 @@ dependencies = [
 
 [[package]]
 name = "hds-file-engine"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "calamine",
  "duckdb",
@@ -1770,7 +1780,7 @@ dependencies = [
 
 [[package]]
 name = "hds-git"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -1788,7 +1798,7 @@ dependencies = [
 
 [[package]]
 name = "hds-governance"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "getrandom 0.3.4",
@@ -1814,7 +1824,7 @@ dependencies = [
 
 [[package]]
 name = "hds-kernel"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "chrono",
@@ -1822,19 +1832,21 @@ dependencies = [
  "hex",
  "hmac",
  "parking_lot",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "tempfile",
  "thiserror",
  "tokio",
+ "tracing",
  "uuid",
  "zeromq",
 ]
 
 [[package]]
 name = "hds-metadata"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "hds-core",
@@ -1851,7 +1863,7 @@ dependencies = [
 
 [[package]]
 name = "hds-modeler"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "duckdb",
@@ -1868,7 +1880,7 @@ dependencies = [
 
 [[package]]
 name = "hds-prep"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "duckdb",
@@ -1885,7 +1897,7 @@ dependencies = [
 
 [[package]]
 name = "hds-project"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "hds-core",
@@ -1900,8 +1912,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "hds-relocate"
+version = "0.3.0"
+dependencies = [
+ "chrono",
+ "fs4",
+ "hds-core",
+ "hds-file-engine",
+ "hds-governance",
+ "hds-kernel",
+ "hds-metadata",
+ "hds-project",
+ "hds-runtime",
+ "hds-scheduler",
+ "hds-service",
+ "hds-warehouse",
+ "hex",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror",
+ "tracing",
+ "uuid",
+ "walkdir",
+]
+
+[[package]]
 name = "hds-runtime"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "globset",
@@ -1921,7 +1962,7 @@ dependencies = [
 
 [[package]]
 name = "hds-scheduler"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -1937,7 +1978,7 @@ dependencies = [
 
 [[package]]
 name = "hds-service"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1971,7 +2012,7 @@ dependencies = [
 
 [[package]]
 name = "hds-updater"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -1990,7 +2031,7 @@ dependencies = [
 
 [[package]]
 name = "hds-warehouse"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "duckdb",
@@ -2003,11 +2044,12 @@ dependencies = [
 
 [[package]]
 name = "hds_bridge"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
  "chrono-tz",
+ "duckdb",
  "flutter_rust_bridge",
  "git2",
  "hds-connectors",
@@ -2021,16 +2063,19 @@ dependencies = [
  "hds-modeler",
  "hds-prep",
  "hds-project",
+ "hds-relocate",
  "hds-runtime",
  "hds-scheduler",
  "hds-service",
  "hds-updater",
  "hds-warehouse",
+ "hex",
  "iana-time-zone",
  "parking_lot",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "tracing",
  "uuid",

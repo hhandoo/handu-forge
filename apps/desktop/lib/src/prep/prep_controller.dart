@@ -5,6 +5,7 @@ import 'package:data_grid/data_grid.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app/app_controller.dart';
+import '../app/document_saver.dart';
 import '../engine/engine.dart';
 import '../explorer/explorer_tabs.dart' show ExportCancelled;
 import 'recipe_doc.dart';
@@ -23,7 +24,10 @@ const int _sessionBase = 1 << 21;
 ///
 /// Edits change [recipe] in memory, record an undo snapshot, schedule a
 /// save into the project ([autosaveDelay]) and a new check and preview
-/// ([refreshDelay]). The project is saved before it is closed or switched.
+/// ([refreshDelay]). The project is saved before it is closed or switched. A
+/// recipe that cannot be saved stays open, and the project with it, until a
+/// save works or the edits are given up ([discardAndClose]). While the engine
+/// changes the project the recipe cannot be edited ([locked]).
 class PrepController extends ChangeNotifier {
   PrepController(
     this.engine,
@@ -32,6 +36,7 @@ class PrepController extends ChangeNotifier {
     this.refreshDelay = const Duration(milliseconds: 300),
   }) {
     app.addBeforeProjectChange(_beforeProjectChange);
+    app.addDocument(_document);
     app.addListener(_onApp);
     _projectPath = app.project?.path;
   }
@@ -67,18 +72,26 @@ class PrepController extends ChangeNotifier {
   bool counting = false;
   bool running = false;
 
-  bool saving = false;
   bool busy = false;
 
   /// Database tables (or changed sheets) are being read again.
   bool readingSources = false;
-  String? saveError;
 
   final List<String> _undo = <String>[];
   final List<String> _redo = <String>[];
-  String? _savedJson;
+  late final DocumentSaver _saver = DocumentSaver(
+    delay: autosaveDelay,
+    current: () => hasProject ? recipe?.toJson() : null,
+    write: engine.saveRecipe,
+    onError: (String why) {
+      if (!_disposed) {
+        app.notify('Could not save the recipe: $why', isError: true);
+      }
+    },
+    changed: _notify,
+  );
   String? _projectPath;
-  Timer? _saveTimer;
+  int _listSeq = 0;
   Timer? _refreshTimer;
   int _analyzeSeq = 0;
   int _previewSeq = 0;
@@ -91,7 +104,14 @@ class PrepController extends ChangeNotifier {
   bool get hasProject => app.project != null;
   bool get canUndo => _undo.isNotEmpty;
   bool get canRedo => _redo.isNotEmpty;
-  bool get dirty => recipe != null && recipe!.toJson() != _savedJson;
+  bool get dirty => _saver.dirty;
+  bool get saving => _saver.saving;
+
+  /// Why the open recipe is not saved, after a save that failed.
+  String? get saveError => _saver.error;
+
+  /// Whether edits are refused because the engine is changing the project.
+  bool get locked => app.changingProject;
 
   /// Whether the open recipe reads a database table.
   bool get readsTables {
@@ -129,6 +149,9 @@ class PrepController extends ChangeNotifier {
     if (path != _projectPath) {
       _projectPath = path;
       _reset();
+      // What an earlier project held does not belong here.
+      _listSeq++;
+      loadingList = false;
       listLoaded = false;
       recipes = <RecipeSummaryDto>[];
       _notify();
@@ -139,7 +162,6 @@ class PrepController extends ChangeNotifier {
   }
 
   void _reset() {
-    _saveTimer?.cancel();
     _refreshTimer?.cancel();
     _analyzeSeq++;
     _previewSeq++;
@@ -155,8 +177,7 @@ class PrepController extends ChangeNotifier {
     _clearPreview();
     _undo.clear();
     _redo.clear();
-    _savedJson = null;
-    saveError = null;
+    _saver.opened(null);
     _sourceColumns.clear();
   }
 
@@ -170,11 +191,49 @@ class PrepController extends ChangeNotifier {
     counting = false;
   }
 
-  Future<void> _beforeProjectChange() => flush();
+  Future<void> _beforeProjectChange() async {
+    if (!await flush()) {
+      // What can be done about it is on the page.
+      app
+        ..setWorkspace(Workspace.prep)
+        ..notify('The project stays open: the recipe "${recipe?.name}" is not saved.', isError: true);
+      throw const ProjectChangeCancelled();
+    }
+  }
+
+  late final OpenDocument _document = OpenDocument(save: _saveForCopy, read: _read, reload: _reload);
+
+  Future<String?> _saveForCopy() async {
+    return await flush() ? null : 'the recipe "${recipe?.name}"';
+  }
+
+  Future<String?> _read() async => recipe == null ? null : await engine.loadRecipe(recipe!.id);
+
+  /// Something else, such as a pull, changed the project's files. The page
+  /// shows what the file holds now, and closes the recipe if it is gone. When
+  /// the file is the same, the steps for undo stay.
+  Future<void> _reload(String? before) async {
+    if (recipe case final open?) {
+      try {
+        final text = await engine.loadRecipe(open.id);
+        final doc = RecipeDoc.fromJson(text);
+        if (text != before && doc.toJson() != _saver.saved) {
+          _open(doc);
+          app.notify('The recipe "${doc.name}" was changed on disk and is shown as it is there now.');
+        }
+      } catch (e) {
+        _reset();
+        _notify();
+        app.notify('The recipe "${open.name}" was closed: its file cannot be read any more. ${describeError(e)}', isError: true);
+      }
+    }
+    unawaited(refresh());
+  }
 
   // ---- recipe list ------------------------------------------------------------------------
 
   Future<void> refresh() async {
+    final seq = ++_listSeq;
     if (!hasProject) {
       recipes = <RecipeSummaryDto>[];
       listLoaded = true;
@@ -184,33 +243,70 @@ class PrepController extends ChangeNotifier {
     loadingList = true;
     _notify();
     try {
-      recipes = await engine.listRecipes();
+      final found = await engine.listRecipes();
+      if (seq == _listSeq) {
+        recipes = found;
+      }
     } catch (e) {
-      app.notify('Could not list recipes: ${describeError(e)}', isError: true);
+      if (seq == _listSeq) {
+        app.notify('Could not list recipes: ${describeError(e)}', isError: true);
+      }
     } finally {
-      loadingList = false;
-      listLoaded = true;
-      _notify();
+      if (seq == _listSeq) {
+        loadingList = false;
+        listLoaded = true;
+        _notify();
+      }
     }
   }
 
   /// A new recipe that reads [sourceJson] (from [Engine.newRecipeSource] or
-  /// [Engine.newRecipeTableSource]).
-  Future<bool> create(String name, String sourceJson) => _run(() async {
-    await flush();
-    _open(RecipeDoc.fromJson(await engine.createRecipe(name, sourceJson)));
+  /// [Engine.newRecipeTableSource]), in [project], where it was asked for; by
+  /// default the open one.
+  Future<bool> create(String name, String sourceJson, {String? project}) => _run(() async {
+    await _openInstead(() => engine.createRecipe(name, sourceJson), project: project);
     await refresh();
   });
 
-  Future<bool> open(String id) => _run(() async {
-    await flush();
-    _open(RecipeDoc.fromJson(await engine.loadRecipe(id)));
-  });
+  Future<bool> open(String id) => _run(() => _openInstead(() => engine.loadRecipe(id)));
+
+  /// Another recipe may only take the place of a saved one.
+  Future<void> _saveOpen(String? project) async {
+    if (!await flush()) {
+      throw Exception('"${recipe?.name}" is not saved, so it stays open.');
+    }
+    _checkProject(project);
+  }
+
+  /// What was asked for in one project must not happen in the next.
+  void _checkProject(String? project) {
+    if (locked || project != _projectPath) {
+      throw Exception('The project changed meanwhile, so the recipe was left as it was.');
+    }
+  }
+
+  /// Show the recipe [read] returns in place of the open one, if [project] (by
+  /// default the open one) stays open until then.
+  Future<void> _openInstead(Future<String> Function() read, {String? project}) async {
+    final from = project ?? _projectPath;
+    await _saveOpen(from);
+    var files = app.filesVersion;
+    var doc = RecipeDoc.fromJson(await read());
+    // The open recipe could still be edited while the engine worked.
+    await _saveOpen(from);
+    while (files != app.filesVersion) {
+      // What was read may be older than the file is now.
+      files = app.filesVersion;
+      doc = RecipeDoc.fromJson(await engine.loadRecipe(doc.id));
+      await _saveOpen(from);
+    }
+    _open(doc);
+  }
 
   void _open(RecipeDoc doc) {
     _reset();
     recipe = doc;
-    _savedJson = doc.toJson();
+    _saver.opened(doc.toJson());
     _session = _sessionBase + ++_opened;
     selected = doc.steps.isEmpty ? -1 : doc.steps.length - 1;
     _notify();
@@ -218,35 +314,56 @@ class PrepController extends ChangeNotifier {
   }
 
   /// Save pending edits, release the recipe's session and return to the list.
+  /// A recipe that cannot be saved stays open.
   Future<void> close() async {
-    await flush();
-    _reset();
+    if (await closeAll()) {
+      await refresh();
+    }
+  }
+
+  /// Give up the unsaved edits and return to the list; callers confirm first.
+  /// The file keeps what was saved last.
+  Future<void> discardAndClose() async {
+    await _saver.exclusive(() async => _reset());
     _notify();
     await refresh();
   }
 
-  /// Save pending edits and release the session (before the app exits).
-  Future<void> closeAll() async {
-    await flush();
+  /// Save pending edits and release the session (before the app exits). False
+  /// when the recipe cannot be saved; it then stays open.
+  Future<bool> closeAll() async {
+    if (!await flush()) {
+      return false;
+    }
     _reset();
     _notify();
+    return true;
   }
 
   /// Move the recipe's file into the project's history; callers confirm first.
-  Future<bool> delete(String id) => _run(() async {
-    if (recipe?.id == id) {
-      _reset();
+  /// It was asked for in [project], by default the open one.
+  Future<bool> delete(String id, {String? project}) => _run(() async {
+    final from = project ?? _projectPath;
+    // The copy in the history is the file, so it must hold the last edits.
+    if (recipe?.id == id && !await flush()) {
+      throw Exception('"${recipe?.name}" is not saved, so it was not deleted: the copy in the history would lack your changes.');
     }
-    await engine.deleteRecipe(id);
+    await _saver.exclusive(() async {
+      _checkProject(from);
+      await engine.deleteRecipe(id);
+      if (recipe?.id == id) {
+        _reset();
+      }
+    });
     app.notify('Recipe deleted. A copy was kept in the project history.');
     await refresh();
   });
 
-  Future<bool> importFile(String path) => _run(() async {
-    await flush();
-    final doc = RecipeDoc.fromJson(await engine.importRecipeFile(path));
+  /// Copy the recipe file at [path] into [project], where it was asked for (by
+  /// default the open one), and open it.
+  Future<bool> importFile(String path, {String? project}) => _run(() async {
+    await _openInstead(() => engine.importRecipeFile(path), project: project);
     await refresh();
-    _open(doc);
   });
 
   Future<bool> exportFile(String path) => _run(() async {
@@ -263,7 +380,7 @@ class PrepController extends ChangeNotifier {
   /// leaves the recipe as it was records nothing.
   void edit(void Function(RecipeDoc r) change) {
     final r = recipe;
-    if (r == null) {
+    if (r == null || locked) {
       return;
     }
     final before = r.toJson();
@@ -286,7 +403,7 @@ class PrepController extends ChangeNotifier {
     }
     rowCount = null;
     _notify();
-    _scheduleSave();
+    _saver.schedule();
     _scheduleRefresh();
   }
 
@@ -296,7 +413,7 @@ class PrepController extends ChangeNotifier {
 
   void _travel(List<String> from, List<String> to) {
     final r = recipe;
-    if (r == null || from.isEmpty) {
+    if (r == null || from.isEmpty || locked) {
       return;
     }
     to.add(r.toJson());
@@ -429,7 +546,7 @@ class PrepController extends ChangeNotifier {
   /// table is reused.
   String? addSource(String sourceJson) {
     final r = recipe;
-    if (r == null) {
+    if (r == null || locked) {
       return null;
     }
     try {
@@ -709,43 +826,9 @@ class PrepController extends ChangeNotifier {
 
   // ---- persistence ------------------------------------------------------------------------
 
-  void _scheduleSave() {
-    _saveTimer?.cancel();
-    _saveTimer = Timer(autosaveDelay, () => unawaited(_save()));
-  }
-
-  /// Save now if there are unsaved edits.
-  Future<void> flush() async {
-    _saveTimer?.cancel();
-    await _save();
-  }
-
-  Future<void> _save() async {
-    final r = recipe;
-    if (r == null || !hasProject) {
-      return;
-    }
-    final json = r.toJson();
-    if (json == _savedJson) {
-      return;
-    }
-    saving = true;
-    _notify();
-    try {
-      await engine.saveRecipe(json);
-      _savedJson = json;
-      saveError = null;
-    } catch (e) {
-      final msg = describeError(e);
-      if (saveError != msg) {
-        app.notify('Could not save the recipe: $msg', isError: true);
-      }
-      saveError = msg;
-    } finally {
-      saving = false;
-      _notify();
-    }
-  }
+  /// Save now until nothing is unsaved, edits made during a save included.
+  /// False when a save failed. Never throws.
+  Future<bool> flush() => _saver.flush();
 
   /// Runs [action] with [busy] set, reporting failures as notices.
   Future<bool> _run(Future<void> Function() action) async {
@@ -767,13 +850,11 @@ class PrepController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     app.removeBeforeProjectChange(_beforeProjectChange);
+    app.removeDocument(_document);
     app.removeListener(_onApp);
-    _saveTimer?.cancel();
     _refreshTimer?.cancel();
-    if (dirty && hasProject) {
-      // Best effort: the engine call does not touch this controller.
-      unawaited(engine.saveRecipe(recipe!.toJson()).catchError((Object _) {}));
-    }
+    // Best effort: what a save calls back does nothing after this.
+    unawaited(_saver.flush());
     final s = _session;
     if (s != null) {
       unawaited(engine.closeSqlSession(s).catchError((Object _) {}));

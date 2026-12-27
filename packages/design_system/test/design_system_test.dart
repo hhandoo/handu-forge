@@ -25,7 +25,11 @@ void main() {
       ),
     );
     expect(tester.getSize(find.byKey(const Key('left'))).width, 200);
+    Finder line(Color c) => find.byWidgetPredicate((Widget w) => w is Container && w.color == c);
+    expect(tester.getSize(line(HdsColors.light.border)).width, 1);
     await tester.sendKeyEvent(LogicalKeyboardKey.tab); // focus the divider
+    await tester.pump();
+    expect(tester.getSize(line(HdsColors.light.focusRing)).width, HdsSize.focusWidth);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pump();
     expect(tester.getSize(find.byKey(const Key('left'))).width, 216);
@@ -63,6 +67,8 @@ void main() {
     expect(mid.canvas, Color.lerp(dark.canvas, light.canvas, 0.5));
     expect(mid.textMuted, Color.lerp(dark.textMuted, light.textMuted, 0.5));
     expect(mid.danger, Color.lerp(dark.danger, light.danger, 0.5));
+    expect(mid.focusRing, Color.lerp(dark.focusRing, light.focusRing, 0.5));
+    expect(mid.scrim, Color.lerp(dark.scrim, light.scrim, 0.5));
     expect(dark.lerp(null, 0.5), dark);
   });
 
@@ -90,6 +96,36 @@ void main() {
     );
     expect(normal, HdsMotion.medium);
     expect(reduced, Duration.zero);
+  });
+
+  testWidgets('a screen reader can move the divider', (WidgetTester tester) async {
+    final handle = tester.ensureSemantics();
+    for (final sized in SplitPane.values) {
+      double? extent;
+      await tester.pumpWidget(
+        MaterialApp(
+          key: ValueKey<SplitPane>(sized),
+          theme: buildHdsTheme(Brightness.light),
+          home: ResizableSplit(
+            initialExtent: 300,
+            sizedPane: sized,
+            onExtentChanged: (double v) => extent = v,
+            first: const SizedBox(),
+            second: const SizedBox(),
+          ),
+        ),
+      );
+      final divider = find.semantics.byLabel('Resize panel');
+      final first = sized == SplitPane.first ? '38%' : '63%';
+      expect(tester.getSemantics(find.bySemanticsLabel('Resize panel')).value, first);
+      tester.semantics.increase(divider);
+      await tester.pump();
+      expect(extent, sized == SplitPane.first ? 316 : 284, reason: 'the first pane grows');
+      tester.semantics.decrease(divider);
+      await tester.pump();
+      expect(extent, 300);
+    }
+    handle.dispose();
   });
 
   testWidgets('ResizableSplit can size the second pane', (WidgetTester tester) async {
@@ -181,5 +217,29 @@ void main() {
     expect(find.text('1:00:07'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     expect(cancelled, isTrue);
+  });
+
+  testWidgets('ResizableSplit survives a window without any size', (WidgetTester tester) async {
+    // Windows gives a minimized window no size.
+    for (final sized in SplitPane.values) {
+      for (final width in <double>[0, 100]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildHdsTheme(Brightness.light),
+            home: Center(
+              child: SizedBox(
+                width: width,
+                height: 0,
+                child: ResizableSplit(initialExtent: 300, sizedPane: sized, first: const SizedBox(), second: const SizedBox()),
+              ),
+            ),
+          ),
+        );
+        final e = tester.takeException();
+        expect(e, anyOf(isNull, isA<FlutterError>()), reason: 'at most an overflow, at $width px');
+        final value = tester.widgetList<Semantics>(find.byType(Semantics)).map((Semantics s) => s.properties.value).nonNulls.single;
+        expect(value, sized == SplitPane.first ? '100%' : '0%');
+      }
+    }
   });
 }

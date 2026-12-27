@@ -1,6 +1,6 @@
 # Privacy
 
-handuFORGE is a desktop program that runs on your computer. It has no accounts, no sign-up, no telemetry, no analytics, no crash reporting and no usage tracking. Handu Corporation receives nothing from the app.
+handuFORGE is a desktop program that runs on your computer. It has no accounts, no sign-up, no telemetry, no analytics, no crash reporting and no usage tracking. The project's contributors receive nothing from the app.
 
 This page describes what the app stores and what it sends. The rules are enforced in code by one network gate (`docs/architecture/network-policy.md`) and checked by a test that records every connection the app makes (Scenario G).
 
@@ -8,10 +8,10 @@ This page describes what the app stores and what it sends. The rules are enforce
 
 | What | Where | Notes |
 | --- | --- | --- |
-| Settings, saved connection profiles, run history, the audit log, warehouses | The app's data folder (shown in Settings) | Connection profiles hold host, port, database and user name, never passwords. |
+| Settings, saved connection profiles, run history, the audit log, warehouses | The app's data folder (shown in Settings > Storage) | Connection profiles hold host, port, database and user name, never passwords. |
 | Database passwords and Git tokens | The system's credential vault (Keychain, Windows Credential Manager, Secret Service), or the app's encrypted credential file if there is no vault | Never written as plain text. Never put in logs, projects or exports unless you seal an export with a passphrase. |
 | Projects | Folders you choose | Project files hold no passwords. |
-| Logs | `logs/` in the data folder | They hold no SQL text, passwords, tokens or connection settings. Kept for 14 days. |
+| Logs | The app's log folder (shown in Settings > Storage) | They hold no SQL text, passwords, tokens or connection settings. Kept for 14 days. |
 
 Uninstalling the app leaves this data in place. INSTALLATION.md says how to remove it.
 

@@ -24,7 +24,7 @@ class _Gallery extends StatelessWidget {
         children: <Widget>[
           WorkspaceHeader(
             title: 'Orders',
-            subtitle: 'orders.parquet · 12 columns',
+            subtitle: 'orders.parquet, 12 columns',
             icon: Icons.table_chart_outlined,
             actions: <Widget>[
               ToolbarButton(icon: Icons.play_arrow, label: 'Run', primary: true, onPressed: none),
@@ -146,6 +146,132 @@ class _Gallery extends StatelessWidget {
   }
 }
 
+/// The controls in every state, a dialog, and toasts.
+class _Controls extends StatelessWidget {
+  const _Controls();
+
+  @override
+  Widget build(BuildContext context) {
+    void none() {}
+    const gap = SizedBox(height: HdsSpace.lg);
+    return Scaffold(
+      body: HdsToastHost(
+        toasts: Stream<HdsToast>.fromIterable(<HdsToast>[
+          const HdsToast(message: 'Project created'),
+          HdsToast(message: 'Could not save the notebook: the disk is full.', isError: true, actionLabel: 'Retry', onAction: none),
+        ]),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            SizedBox(
+              width: 232,
+              child: HdsPanel(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    const PanelHeader(title: 'Data models'),
+                    const Padding(padding: EdgeInsets.all(HdsSpace.lg), child: HdsSectionLabel('Work', count: 3)),
+                    for (final (i, name) in <String>['Home', 'Data explorer', 'SQL Studio'].indexed)
+                      HdsPressable(
+                        onPressed: none,
+                        selected: i == 0,
+                        marker: true,
+                        autofocus: i == 1,
+                        child: SizedBox(
+                          height: HdsSize.navTileHeight,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg),
+                            child: Align(alignment: Alignment.centerLeft, child: Text(name)),
+                          ),
+                        ),
+                      ),
+                    Padding(
+                      padding: const EdgeInsets.all(HdsSpace.lg),
+                      child: Wrap(
+                        spacing: HdsSpace.md,
+                        runSpacing: HdsSpace.md,
+                        children: <Widget>[
+                          const KeyHint('Ctrl K'),
+                          HdsDot(color: context.hds.success),
+                          Checkbox(value: true, onChanged: (_) {}),
+                          Checkbox(value: false, onChanged: (_) {}),
+                          const Checkbox(value: true, onChanged: null),
+                          RadioGroup<int>(
+                            groupValue: 1,
+                            onChanged: (_) {},
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[Radio<int>(value: 1), Radio<int>(value: 2)],
+                            ),
+                          ),
+                          SegmentedButton<int>(
+                            showSelectedIcon: false,
+                            segments: const <ButtonSegment<int>>[
+                              ButtonSegment<int>(value: 1, label: Text('Light')),
+                              ButtonSegment<int>(value: 2, label: Text('Dark')),
+                            ],
+                            selected: const <int>{1},
+                            onSelectionChanged: (_) {},
+                          ),
+                          ChoiceChip(label: const Text('Selected'), selected: true, onSelected: (_) {}),
+                          ChoiceChip(label: const Text('Other'), selected: false, onSelected: (_) {}),
+                          TextButton(onPressed: none, child: const Text('Quiet')),
+                          const FilledButton(onPressed: null, child: Text('Disabled')),
+                          const HdsProgress(value: 0.4, label: 'Copying'),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            Expanded(
+              child: HdsDialog(
+                title: 'New project',
+                width: HdsSize.dialogLg,
+                leadingActions: <Widget>[TextButton(onPressed: none, child: const Text('Help'))],
+                actions: <Widget>[
+                  OutlinedButton(onPressed: none, child: const Text('Cancel')),
+                  FilledButton(style: HdsButtons.destructive(context), onPressed: none, child: const Text('Delete')),
+                  FilledButton(onPressed: none, child: const Text('Create project')),
+                ],
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    const HdsField(
+                      label: 'Project name',
+                      required: true,
+                      error: 'Enter a name.',
+                      child: TextField(decoration: InputDecoration(hintText: 'Sales')),
+                    ),
+                    gap,
+                    HdsField(
+                      label: 'Location',
+                      helper: 'Creates a folder named after the project here.',
+                      trailing: OutlinedButton(onPressed: none, child: const Text('Browse')),
+                      child: TextFormField(initialValue: '/home/me/projects'),
+                    ),
+                    gap,
+                    HdsField(
+                      label: 'Engine',
+                      child: DropdownButtonFormField<int>(
+                        initialValue: 1,
+                        items: const <DropdownMenuItem<int>>[DropdownMenuItem<int>(value: 1, child: Text('DuckDB'))],
+                        onChanged: (_) {},
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 void main() {
   final linux = Platform.isLinux;
 
@@ -156,13 +282,18 @@ void main() {
   });
 
   for (final brightness in Brightness.values) {
-    testWidgets('surfaces gallery (${brightness.name})', (WidgetTester tester) async {
-      tester.view.physicalSize = const Size(1100, 760);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      await tester.pumpWidget(MaterialApp(debugShowCheckedModeBanner: false, theme: buildHdsTheme(brightness), home: const _Gallery()));
-      await tester.pump(const Duration(milliseconds: 100));
-      await expectLater(find.byType(_Gallery), matchesGoldenFile('goldens/surfaces_${brightness.name}.png'));
-    }, skip: !linux);
+    for (final (name, page) in const <(String, Widget)>[('surfaces', _Gallery()), ('controls', _Controls())]) {
+      testWidgets('$name gallery (${brightness.name})', (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1100, 760);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        FocusManager.instance.highlightStrategy = FocusHighlightStrategy.alwaysTraditional;
+        addTearDown(() => FocusManager.instance.highlightStrategy = FocusHighlightStrategy.automatic);
+        await tester.pumpWidget(MaterialApp(debugShowCheckedModeBanner: false, theme: buildHdsTheme(brightness), home: page));
+        await tester.pump(const Duration(milliseconds: 100));
+        await expectLater(find.byWidget(page), matchesGoldenFile('goldens/${name}_${brightness.name}.png'));
+        await tester.pumpWidget(const SizedBox());
+      }, skip: !linux);
+    }
   }
 }

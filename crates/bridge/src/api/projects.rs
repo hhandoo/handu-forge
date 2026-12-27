@@ -94,7 +94,9 @@ pub fn create_project(parent_dir: String, name: String) -> Result<ProjectSummary
         !file_stem.trim_matches('-').is_empty(),
         "project name must contain letters or digits"
     );
-    let p = Project::create(&PathBuf::from(parent_dir).join(&file_stem), &name)?;
+    let parent_dir = PathBuf::from(parent_dir);
+    super::storage::ensure_projects_dir(&parent_dir)?;
+    let p = Project::create(&parent_dir.join(&file_stem), &name)?;
     st.store
         .lock()
         .touch_recent_project(&p.root().display().to_string(), &p.manifest().name)?;

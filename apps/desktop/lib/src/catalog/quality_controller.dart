@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app/app_controller.dart';
 import '../engine/engine.dart';
+import '../explorer/workspace_parts.dart' show countLabel;
+import 'quality_table.dart';
 
 /// The kinds of check, in the order offered, with their labels.
 const List<(String, String)> qualityKinds = <(String, String)>[
@@ -225,13 +227,13 @@ class QualityController extends ChangeNotifier {
       int count(String s) => r.results.where((QualityRunResultDto x) => x.result.status == s).length;
       final parts = <String>[
         '${count('passed')} passed',
-        if (count('warning') > 0) '${count('warning')} warning(s)',
+        if (count('warning') > 0) countLabel(count('warning'), 'warning'),
         if (count('failed') > 0) '${count('failed')} failed',
         if (count('error') > 0) '${count('error')} could not be checked',
         if (count('skipped') > 0) '${count('skipped')} skipped',
       ];
       app.notify(
-        '${r.cancelled ? 'Stopped' : 'Checked'} ${r.results.length} rule(s): ${parts.join(', ')}',
+        '${r.cancelled ? 'Stopped' : 'Checked'} ${countLabel(r.results.length, 'rule')}: ${parts.join(', ')}',
         isError: count('failed') > 0 || count('error') > 0,
       );
     } catch (e) {
@@ -347,45 +349,11 @@ class QualityController extends ChangeNotifier {
     }
   }
 
-  String _name(String key) => scorecards.where((QualityScorecardDto c) => c.asset == key).firstOrNull?.name ?? qualityTableName(key);
+  String _name(String key) => scorecards.where((QualityScorecardDto c) => c.asset == key).firstOrNull?.name ?? qualityTable(key).table;
 
   @override
   void dispose() {
     _disposed = true;
     super.dispose();
   }
-}
-
-/// The table's own name from its catalogue key.
-String qualityTableName(String key) {
-  final rest = key.contains(':') ? key.substring(key.indexOf(':') + 1) : key;
-  final last = rest.split('/').last;
-  try {
-    return Uri.decodeComponent(last);
-  } on ArgumentError {
-    return last;
-  }
-}
-
-/// Where the table is, from its catalogue key ("warehouse sales · main").
-String qualityTableLocation(String key) {
-  String dec(String s) {
-    try {
-      return Uri.decodeComponent(s);
-    } on ArgumentError {
-      return s;
-    }
-  }
-
-  if (key.startsWith('warehouse:')) {
-    final p = key.substring('warehouse:'.length).split('/').map(dec).toList();
-    return p.length == 3 ? 'warehouse ${p[0]} · ${p[1]}' : key;
-  }
-  if (key.startsWith('connection:')) {
-    final p = key.substring('connection:'.length).split('/').map(dec).toList();
-    if (p.length == 4) {
-      return <String>[p[0], if (p[1].isNotEmpty) p[1], if (p[2].isNotEmpty) p[2]].join(' · ');
-    }
-  }
-  return key;
 }

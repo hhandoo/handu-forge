@@ -10,7 +10,8 @@ pub const APP_NAME: &str = "handuFORGE";
 pub const APP_ID: &str = "com.handu.handuforge";
 /// The application id before the rename to handuFORGE (ADR-0055, ADR-0057).
 pub const LEGACY_APP_ID: &str = "com.handu.datastudio";
-pub const COMPANY: &str = "Handu Corporation";
+/// Who publishes the app, as package metadata names it.
+pub const PUBLISHER: &str = "handuFORGE contributors";
 pub const TAGLINE: &str = "Model. Connect. Explore.";
 
 /// Version of the native engine, taken from the workspace version.

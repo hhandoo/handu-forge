@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use hds_connectors::{Connector, ObjectKind as DbKind, ObjectPath};
+use hds_connectors::{Connector, ObjectKind as DbKind};
 use hds_project::Dataset;
 use hds_warehouse::{ObjectKind as WhKind, Warehouse};
 
@@ -83,7 +83,7 @@ fn warehouse_assets(name: &str, wh: &Warehouse, source: &str) -> GovernanceResul
             WhKind::External => (
                 AssetKind::WarehouseExternal,
                 format!(
-                    "external {} · {}",
+                    "external {}, {}",
                     o.format.as_deref().unwrap_or("files"),
                     o.location.as_deref().unwrap_or("")
                 ),
@@ -94,7 +94,7 @@ fn warehouse_assets(name: &str, wh: &Warehouse, source: &str) -> GovernanceResul
             kind,
             name: o.name.clone(),
             source: source.to_string(),
-            location: format!("warehouse {name} · {}", o.schema),
+            location: format!("warehouse {name}, {}", o.schema),
             detail,
             description: String::new(),
             columns,
@@ -130,62 +130,72 @@ pub fn connection(
         let mut problems = Vec::new();
         let mut truncated = false;
         'schemas: for schema in schemas {
-            let objects = conn
+            let relations: Vec<_> = conn
                 .list_objects(database, schema.as_deref())
-                .map_err(fail)?;
-            for o in objects.into_iter().filter(|o| o.kind.is_relation()) {
-                if out.len() >= max_objects {
+                .map_err(fail)?
+                .into_iter()
+                .filter(|o| o.kind.is_relation())
+                .collect();
+            let schema_s = schema.clone().unwrap_or_default();
+            let location = if schema_s.is_empty() {
+                format!("{connection_name}, {database}")
+            } else {
+                format!("{connection_name}, {database}, {schema_s}")
+            };
+            let mut left = relations.as_slice();
+            // One round reads as many as there is room for. Tables that
+            // cannot be read take no room, so another round may follow.
+            while !left.is_empty() {
+                let room = max_objects.saturating_sub(out.len());
+                if room == 0 {
                     truncated = true;
                     break 'schemas;
                 }
-                let path = ObjectPath {
-                    database: database.to_string(),
-                    schema: schema.clone(),
-                    name: o.name.clone(),
-                };
-                let columns = match conn.describe(&path) {
-                    Ok(d) => d
-                        .columns
-                        .into_iter()
-                        .map(|c| Column {
-                            nullable: Some(c.nullable),
-                            ..Column::new(c.name, c.data_type)
-                        })
-                        .collect(),
-                    Err(e) => {
-                        // Listed but not readable (permissions). Recording
-                        // it without columns would look like every column
-                        // was dropped, so it is left out, and the source
-                        // is not marked complete.
-                        problems.push(format!("{}: {e}", o.name));
-                        continue;
-                    }
-                };
-                let schema_s = schema.clone().unwrap_or_default();
-                let location = if schema_s.is_empty() {
-                    format!("{connection_name} · {database}")
-                } else {
-                    format!("{connection_name} · {database} · {schema_s}")
-                };
-                out.push(Asset {
-                    key: keys::connection(connection_name, database, &schema_s, &o.name),
-                    kind: if o.kind == DbKind::Table {
-                        AssetKind::DbTable
-                    } else {
-                        AssetKind::DbView
-                    },
-                    name: o.name,
-                    source: source.clone(),
-                    location,
-                    detail: match o.kind {
-                        DbKind::Table => "table".into(),
-                        DbKind::MaterializedView => "materialized view".into(),
-                        _ => "view".into(),
-                    },
-                    description: String::new(),
-                    columns,
-                    row_estimate: None,
-                });
+                let (now, later) = left.split_at(room.min(left.len()));
+                left = later;
+                let names: Vec<String> = now.iter().map(|o| o.name.clone()).collect();
+                let described = conn
+                    .describe_many(database, schema.as_deref(), &names)
+                    .map_err(fail)?;
+                for (o, table) in now.iter().zip(described) {
+                    let columns = match table.result {
+                        Ok(d) => d
+                            .columns
+                            .into_iter()
+                            .map(|c| Column {
+                                nullable: Some(c.nullable),
+                                ..Column::new(c.name, c.data_type)
+                            })
+                            .collect(),
+                        Err(e) => {
+                            // Listed but not readable (permissions).
+                            // Recording it without columns would look like
+                            // every column was dropped, so it is left out,
+                            // and the source is not marked complete.
+                            problems.push(format!("{}: {e}", o.name));
+                            continue;
+                        }
+                    };
+                    out.push(Asset {
+                        key: keys::connection(connection_name, database, &schema_s, &o.name),
+                        kind: if o.kind == DbKind::Table {
+                            AssetKind::DbTable
+                        } else {
+                            AssetKind::DbView
+                        },
+                        name: o.name.clone(),
+                        source: source.clone(),
+                        location: location.clone(),
+                        detail: match o.kind {
+                            DbKind::Table => "table".into(),
+                            DbKind::MaterializedView => "materialized view".into(),
+                            _ => "view".into(),
+                        },
+                        description: String::new(),
+                        columns,
+                        row_estimate: None,
+                    });
+                }
             }
         }
         Ok((out, truncated, problems))
@@ -198,8 +208,9 @@ pub fn connection(
                 truncated,
                 error: (!problems.is_empty()).then(|| {
                     format!(
-                        "{} object(s) could not be described: {}",
+                        "{} object{} could not be described: {}",
                         problems.len(),
+                        if problems.len() == 1 { "" } else { "s" },
                         problems.join("; ")
                     )
                 }),
@@ -250,9 +261,9 @@ pub fn project(root: &Path, datasets: &[Dataset]) -> Harvest {
         // project carries: a network path is not looked up, since on
         // Windows the lookup signs in to that server (HDS-088).
         if hds_file_engine::check_local_path(p).is_err() {
-            detail.push_str(" · not on this computer (network share, device or URL): not opened");
+            detail.push_str(", not on this computer (network share, device or URL): not opened");
         } else if !p.exists() {
-            detail.push_str(" · file not found");
+            detail.push_str(", file not found");
         }
         let mut a = asset(
             keys::file(&shown),
@@ -296,7 +307,7 @@ pub fn project(root: &Path, datasets: &[Dataset]) -> Harvest {
                 let detail = match &r.error {
                     Some(e) => format!("cannot be read: {e}"),
                     None => format!(
-                        "from {} · {} step{}",
+                        "from {}, {} step{}",
                         r.input,
                         r.steps,
                         if r.steps == 1 { "" } else { "s" }
@@ -368,7 +379,7 @@ pub fn project(root: &Path, datasets: &[Dataset]) -> Harvest {
                         e.name.clone(),
                         format!("model {}", model.name),
                         format!(
-                            "designed table · {} column{}",
+                            "designed table, {} column{}",
                             e.columns.len(),
                             if e.columns.len() == 1 { "" } else { "s" }
                         ),

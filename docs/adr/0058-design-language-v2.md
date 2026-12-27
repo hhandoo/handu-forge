@@ -1,6 +1,6 @@
 # ADR-0058: Design language v2: chrome that follows the theme, colour for state only, shared tokens everywhere
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0063](0063-design-language-v3.md)
 - **Date:** 2026-12-22
 - **Revises:** [ADR-0018](0018-enterprise-design-system.md) (dark chrome in both themes)
 

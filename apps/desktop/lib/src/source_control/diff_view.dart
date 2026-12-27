@@ -2,6 +2,7 @@ import 'package:design_system/design_system.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine.dart';
+import 'source_control_controller.dart' show countOf;
 
 /// A file's changes: line hunks for text, cell by cell for notebooks, and a
 /// size summary for binary or very large files.
@@ -15,25 +16,29 @@ class DiffView extends StatelessWidget {
     final c = context.hds;
     switch (diff.kind) {
       case 'binary':
-        return _Note(
+        return EmptyState(
           icon: Icons.memory,
-          text: 'Binary file: ${_size(diff.oldSize)} → ${_size(diff.newSize)}. Binary changes are not shown.',
+          title: 'Binary changes are not shown',
+          message: 'The file went from ${_size(diff.oldSize)} to ${_size(diff.newSize)}.',
         );
       case 'too_large':
-        return _Note(icon: Icons.data_array, text: 'Too large to compare here: ${_size(diff.oldSize)} → ${_size(diff.newSize)}.');
+        return EmptyState(
+          icon: Icons.data_array,
+          title: 'Too large to compare here',
+          message: 'The file went from ${_size(diff.oldSize)} to ${_size(diff.newSize)}.',
+        );
       case 'notebook':
         final changed = diff.cells.where((GitCellDto x) => x.status != 'unchanged').length;
         return ListView(
           key: const ValueKey<String>('notebook-diff'),
-          padding: const EdgeInsets.all(HdsSpace.md),
+          padding: const EdgeInsets.all(HdsSpace.lg),
           children: <Widget>[
-            Row(
+            Wrap(
+              spacing: HdsSpace.sm,
+              runSpacing: HdsSpace.xs,
               children: <Widget>[
                 StatusBadge(label: '$changed of ${diff.cells.length} cells changed', tone: HdsTone.info),
-                if (diff.metadataChanged) ...<Widget>[
-                  const SizedBox(width: HdsSpace.sm),
-                  const StatusBadge(label: 'Notebook metadata changed', tone: HdsTone.warning),
-                ],
+                if (diff.metadataChanged) const StatusBadge(label: 'Notebook metadata changed', tone: HdsTone.warning),
               ],
             ),
             const SizedBox(height: HdsSpace.md),
@@ -42,15 +47,29 @@ class DiffView extends StatelessWidget {
         );
       default:
         if (diff.hunks.isEmpty) {
-          return const _Note(icon: Icons.check, text: 'No line changes.');
+          return const EmptyState(icon: Icons.check, title: 'No line changes');
         }
         return ListView(
           key: const ValueKey<String>('text-diff'),
           padding: const EdgeInsets.symmetric(vertical: HdsSpace.sm),
           children: <Widget>[
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md, vertical: HdsSpace.xs),
-              child: Text('+${diff.added}  −${diff.removed}', style: context.mono.copyWith(color: c.textMuted)),
+              padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.xs),
+              child: Row(
+                children: <Widget>[
+                  Text(
+                    '+${diff.added}',
+                    semanticsLabel: '${countOf(diff.added, 'line')} added',
+                    style: context.mono.copyWith(color: c.success),
+                  ),
+                  const SizedBox(width: HdsSpace.md),
+                  Text(
+                    '−${diff.removed}',
+                    semanticsLabel: '${countOf(diff.removed, 'line')} removed',
+                    style: context.mono.copyWith(color: c.danger),
+                  ),
+                ],
+              ),
             ),
             for (final h in diff.hunks) HunkView(hunk: h),
           ],
@@ -70,16 +89,6 @@ String _size(BigInt b) {
   return '${(n / (1024 * 1024)).toStringAsFixed(1)} MB';
 }
 
-class _Note extends StatelessWidget {
-  const _Note({required this.icon, required this.text});
-
-  final IconData icon;
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => EmptyState(icon: icon, title: text);
-}
-
 /// One hunk with old and new line numbers.
 class HunkView extends StatelessWidget {
   const HunkView({super.key, required this.hunk});
@@ -95,7 +104,7 @@ class HunkView extends StatelessWidget {
       children: <Widget>[
         Container(
           color: c.panelAlt,
-          padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md, vertical: HdsSpace.xxs),
+          padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.xxs),
           child: Text(hunk.header, style: mono.copyWith(color: c.info)),
         ),
         for (final l in hunk.lines)
@@ -110,8 +119,9 @@ class HunkView extends StatelessWidget {
               children: <Widget>[
                 _LineNo(l.oldLine),
                 _LineNo(l.newLine),
+                const SizedBox(width: HdsSpace.md),
                 SizedBox(
-                  width: 16,
+                  width: HdsSpace.xl,
                   child: Text(l.kind, style: mono.copyWith(color: c.textMuted)),
                 ),
                 Expanded(child: SelectableText(l.text.replaceAll('\n', ''), style: mono)),
@@ -165,16 +175,16 @@ class _CellCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md, vertical: HdsSpace.xs),
-            child: Row(
+            padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.xs),
+            child: Wrap(
+              spacing: HdsSpace.md,
+              runSpacing: HdsSpace.xs,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: <Widget>[
-                Text('$where · ${cell.cellType}', style: context.text.labelMedium),
-                const SizedBox(width: HdsSpace.sm),
+                Text(where, style: context.text.labelMedium?.copyWith(color: c.text)),
+                Text(cell.cellType, style: context.text.bodySmall?.copyWith(color: c.textMuted)),
                 StatusBadge(label: label, tone: tone),
-                if (cell.outputsChanged) ...<Widget>[
-                  const SizedBox(width: HdsSpace.sm),
-                  const StatusBadge(label: 'Outputs changed', tone: HdsTone.info),
-                ],
+                if (cell.outputsChanged) const StatusBadge(label: 'Outputs changed', tone: HdsTone.info),
               ],
             ),
           ),
@@ -195,7 +205,11 @@ class ConflictView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (conflict.binary) {
-      return const EmptyState(icon: Icons.memory, title: 'A binary file is in conflict. Keep this branch’s version or the merged one.');
+      return const EmptyState(
+        icon: Icons.memory,
+        title: 'A binary file is in conflict',
+        message: 'Its versions cannot be shown side by side. Keep this branch’s version (ours) or the merged one (theirs).',
+      );
     }
     Widget side(String title, String? text) => Expanded(
       child: Column(
@@ -206,7 +220,7 @@ class ConflictView extends StatelessWidget {
             child: text == null
                 ? const EmptyState(icon: Icons.remove_circle_outline, title: 'Not in this version')
                 : SingleChildScrollView(
-                    padding: const EdgeInsets.all(HdsSpace.md),
+                    padding: const EdgeInsets.all(HdsSpace.lg),
                     child: SelectableText(text, style: context.mono),
                   ),
           ),

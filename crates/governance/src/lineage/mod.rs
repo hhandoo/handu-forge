@@ -26,8 +26,7 @@ pub mod observed;
 use serde::{Deserialize, Serialize};
 
 pub use build::{
-    ConnInfo, Engine, ExternalDef, LineageInputs, ViewDef, WarehouseFacts, build, file_key,
-    warehouse_facts,
+    ConnInfo, ExternalDef, LineageInputs, ViewDef, WarehouseFacts, build, file_key, warehouse_facts,
 };
 pub use graph::{FocusedGraph, FocusedNode, around};
 pub use observed::{Direction, Observation};

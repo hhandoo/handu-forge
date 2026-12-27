@@ -1,3 +1,4 @@
+import 'package:design_system/design_system.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/scope.dart';
 import 'package:handu_forge/src/catalog/catalog_controller.dart';
@@ -8,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'catalog_test.dart' show customersKey, key, noticed, ordersKey, pumpCatalog, select, withCatalog;
 import 'fake_engine.dart';
+import 'golden_fonts.dart';
 import 'prep_test.dart' show settle;
 
 const String csvKey = 'file:data/orders.csv';
@@ -39,7 +41,7 @@ FakeEngine withLineage() {
     fakeLineageNode(bigKey, 'warehouse_view', 'big', location: 'sales.main', columns: <String>['id', 'amount']),
   ]);
   e.lineageEdges.addAll(<LineageEdgeDto>[
-    fakeLineageEdge(rawKey, csvKey, 'declared', 'declared in the catalogue'),
+    fakeLineageEdge(rawKey, csvKey, 'declared', 'declared in the catalog'),
     fakeLineageEdge(csvKey, ordersKey, 'observed', 'replace load', observedAt: '2026-12-20T08:00:00.000Z'),
     fakeLineageEdge(ordersKey, pipeKey, 'inferred', 'SQL activity “Daily” reads it (from its SQL)'),
     fakeLineageEdge(pipeKey, dailyKey, 'inferred', 'SQL activity “Daily” writes it (from its SQL)'),
@@ -238,7 +240,7 @@ void main() {
     expect(node('file:inbox/manual.xlsx'), findsOneWidget);
     final link = find.byKey(const ValueKey<String>('lin-link-$ordersKey>$customersKey'));
     expect(find.descendant(of: link, matching: find.text('Declared')), findsOneWidget);
-    expect(find.descendant(of: link, matching: find.textContaining('declared in the catalogue')), findsOneWidget);
+    expect(find.descendant(of: link, matching: find.textContaining('declared in the catalog')), findsOneWidget);
 
     // Opening the dialog again starts from what was saved.
     await tester.tap(find.byKey(key('lin-declare')));
@@ -348,5 +350,29 @@ void main() {
     expect(lineageEvidence('observed'), LineageEvidence.observed);
     expect(lineageEvidence('anything else'), LineageEvidence.inferred);
     expect(lineageDeclarable('run:p/t'), isFalse);
+  });
+
+  testWidgets('the border of a node does not cover its keyboard focus ring', (WidgetTester tester) async {
+    await pumpLineage(tester, withLineage(), ordersKey);
+    // The focus of the graph has the widest border, 2 px; 12 px each side are for the markers.
+    final box = tester.getRect(node(ordersKey));
+    final ring = tester.getRect(find.descendant(of: node(ordersKey), matching: find.byType(HdsFocusRing)));
+    final scale = box.height / lineageNodeHeight;
+    expect(ring.top - box.top, closeTo(2 * scale, 0.01));
+    expect(ring.left - box.left, closeTo((12 + 2) * scale, 0.01));
+  });
+
+  testWidgets('the legend and the zoom buttons share the smallest window', (WidgetTester tester) async {
+    // The real fonts: the test font's letters are too wide for this window.
+    await tester.runAsync(() => loadGoldenFonts('../../packages/design_system/fonts'));
+    await pumpLineage(tester, withLineage(), ordersKey);
+    tester.view.physicalSize = const Size(800, 560);
+    await settle(tester);
+    expect(tester.takeException(), isNull);
+    final legend = tester.getRect(find.byKey(key('lin-legend')));
+    for (final button in <Finder>[find.byTooltip('Zoom out'), find.byTooltip('Zoom in'), find.byKey(key('lin-centre'))]) {
+      expect(legend.overlaps(tester.getRect(button)), isFalse);
+      expect(button.hitTestable(), findsOneWidget);
+    }
   });
 }

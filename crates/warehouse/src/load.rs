@@ -314,6 +314,7 @@ pub struct Scd2Report {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoadRecord {
     pub id: i64,
+    /// When it ended: RFC 3339, UTC.
     pub at: String,
     pub target: String,
     pub operation: String,
@@ -593,7 +594,7 @@ impl Warehouse {
             return Ok(Vec::new());
         }
         let mut stmt = conn.prepare(
-            "SELECT id, CAST(loaded_at AS VARCHAR), target, operation, source, rows_inserted, rows_updated, rows_deleted, \
+            "SELECT id, strftime(loaded_at, '%Y-%m-%dT%H:%M:%S.%gZ'), target, operation, source, rows_inserted, rows_updated, rows_deleted, \
              watermark, elapsed_ms FROM _hds.loads ORDER BY id DESC LIMIT ?",
         )?;
         let rows = stmt.query_map(params![limit as i64], |r| {
@@ -787,7 +788,8 @@ fn check_unique_keys(c: &Connection, keys: &[String]) -> WarehouseResult<()> {
     )?;
     if nulls > 0 {
         return Err(WarehouseError::Invalid(format!(
-            "{nulls} source row(s) have an empty key ({}); keys must not be NULL",
+            "{nulls} source {} an empty key ({}); keys must not be NULL",
+            if nulls == 1 { "row has" } else { "rows have" },
             keys.join(", ")
         )));
     }
@@ -801,7 +803,12 @@ fn check_unique_keys(c: &Connection, keys: &[String]) -> WarehouseResult<()> {
     )?;
     if dups > 0 {
         return Err(WarehouseError::Invalid(format!(
-            "{dups} key value(s) appear more than once in the source ({}); each key must identify one row",
+            "{dups} key {} more than once in the source ({}); each key must identify one row",
+            if dups == 1 {
+                "value appears"
+            } else {
+                "values appear"
+            },
             keys.join(", ")
         )));
     }

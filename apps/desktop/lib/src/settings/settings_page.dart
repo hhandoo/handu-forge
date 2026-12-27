@@ -9,9 +9,12 @@ import '../connections/connection_dialogs.dart' show confirmAction;
 import '../engine/engine.dart';
 import '../scheduler/background_controller.dart';
 import '../shell/actions.dart';
+import '../shell/window_frame.dart';
 import '../updates/update_dialog.dart';
 import 'audit_log.dart';
 import 'components.dart';
+import 'settings_card.dart';
+import 'storage_section.dart';
 
 /// One entry of the settings index (ADR-0058).
 class _SettingsSection {
@@ -26,10 +29,11 @@ class _SettingsSection {
 const List<_SettingsSection> _sections = <_SettingsSection>[
   _SettingsSection('appearance', 'Appearance', Icons.palette_outlined, _Appearance()),
   _SettingsSection('network', 'Privacy & network', Icons.shield_outlined, _Network()),
+  _SettingsSection('storage', 'Storage', Icons.folder_outlined, StorageSection()),
   _SettingsSection('runtime', 'Background runtime', Icons.dns_outlined, _BackgroundRuntime()),
   _SettingsSection('updates', 'Updates', Icons.system_update_alt, _Updates()),
   _SettingsSection('audit', 'Audit log', Icons.receipt_long_outlined, _AuditLogCard()),
-  _SettingsSection('about', 'About & data locations', Icons.info_outline, _About()),
+  _SettingsSection('about', 'About', Icons.info_outline, _About()),
 ];
 
 /// Settings: an index of sections at the left, as in desktop IDEs, and the
@@ -46,6 +50,9 @@ class _SettingsPageState extends State<SettingsPage> {
   final Map<String, GlobalKey> _keys = <String, GlobalKey>{for (final s in _sections) s.id: GlobalKey(debugLabel: s.id)};
   String _current = _sections.first.id;
 
+  /// The jump that is under way, if any: it has marked its own target.
+  Object? _jumping;
+
   @override
   void initState() {
     super.initState();
@@ -60,8 +67,25 @@ class _SettingsPageState extends State<SettingsPage> {
     super.dispose();
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final app = AppScope.of(context).app;
+    if (app.settingsSection case final String id when _keys.containsKey(id)) {
+      app.settingsSection = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          unawaited(_jump(id));
+        }
+      });
+    }
+  }
+
   /// The section whose top is nearest above the top of the view is current.
   void _track() {
+    if (_jumping != null) {
+      return;
+    }
     final view = context.findRenderObject();
     if (view is! RenderBox || !view.attached) {
       return;
@@ -88,14 +112,19 @@ class _SettingsPageState extends State<SettingsPage> {
     if (target == null) {
       return;
     }
+    // The last sections cannot be scrolled to the top of a tall window. The
+    // chosen one stays marked until the list is scrolled again.
+    final jump = _jumping = Object();
     await Scrollable.ensureVisible(target, duration: HdsMotion.of(context, HdsMotion.medium), curve: HdsMotion.standard);
+    if (identical(_jumping, jump)) {
+      _jumping = null;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final c = context.hds;
     return Material(
-      color: c.canvas,
+      color: context.hds.canvas,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -107,23 +136,31 @@ class _SettingsPageState extends State<SettingsPage> {
           Expanded(
             child: LayoutBuilder(
               builder: (BuildContext context, BoxConstraints box) {
-                // Every section is built (there are six), so the index can
+                // Every section is built (there are few), so the index can
                 // jump to one that is not on screen yet.
+                final indexed = box.maxWidth >= 880;
                 final list = SingleChildScrollView(
                   key: const ValueKey<String>('settings-sections'),
                   controller: _scroll,
-                  padding: const EdgeInsets.all(HdsSpace.xl),
+                  // With the sections' own padding their text starts under
+                  // the page title.
+                  padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md, vertical: HdsSpace.lg),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
                       for (final (i, s) in _sections.indexed) ...<Widget>[
                         if (i > 0) const SizedBox(height: HdsSpace.xl),
-                        KeyedSubtree(key: _keys[s.id], child: s.body),
+                        KeyedSubtree(
+                          key: _keys[s.id],
+                          // The first section needs no title of its own beside
+                          // the index, which marks it.
+                          child: indexed && i == 0 ? const _Appearance(titled: false) : s.body,
+                        ),
                       ],
                     ],
                   ),
                 );
-                if (box.maxWidth < 880) {
+                if (!indexed) {
                   return list;
                 }
                 return Row(
@@ -164,34 +201,30 @@ class _SettingsIndex extends StatelessWidget {
           for (final s in _sections)
             Padding(
               padding: const EdgeInsets.only(bottom: HdsSpace.xxs),
-              child: Semantics(
+              child: HdsPressable(
+                key: ValueKey<String>('settings-index-${s.id}'),
                 selected: s.id == current,
-                button: true,
-                child: Material(
-                  color: s.id == current ? c.selection : Colors.transparent,
-                  borderRadius: BorderRadius.circular(HdsRadius.sm),
-                  child: InkWell(
-                    key: ValueKey<String>('settings-index-${s.id}'),
-                    borderRadius: BorderRadius.circular(HdsRadius.sm),
-                    hoverColor: c.hover,
-                    onTap: () => onSelect(s.id),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md, vertical: HdsSpace.sm),
-                      child: Row(
-                        children: <Widget>[
-                          Icon(s.icon, size: HdsSize.iconSm, color: s.id == current ? c.accent : c.textMuted),
-                          const SizedBox(width: HdsSpace.md),
-                          Expanded(
-                            child: Text(
-                              s.label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: context.text.bodyMedium?.copyWith(fontWeight: s.id == current ? FontWeight.w600 : FontWeight.w400),
-                            ),
+                marker: true,
+                onPressed: () => onSelect(s.id),
+                padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg),
+                child: SizedBox(
+                  height: HdsSize.navTileHeight,
+                  child: Row(
+                    children: <Widget>[
+                      Icon(s.icon, size: HdsSize.iconSm, color: s.id == current ? c.accent : c.textMuted),
+                      const SizedBox(width: HdsSpace.md),
+                      Expanded(
+                        child: Text(
+                          s.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: context.text.bodyMedium?.copyWith(
+                            fontWeight: s.id == current ? FontWeight.w500 : FontWeight.w400,
+                            color: s.id == current ? c.text : c.textMuted,
                           ),
-                        ],
+                        ),
                       ),
-                    ),
+                    ],
                   ),
                 ),
               ),
@@ -200,32 +233,6 @@ class _SettingsIndex extends StatelessWidget {
       ),
     );
   }
-}
-
-class _Card extends StatelessWidget {
-  const _Card({required this.title, required this.icon, this.description, this.trailing = const <Widget>[], required this.children});
-
-  final String title;
-  final IconData icon;
-  final String? description;
-  final List<Widget> trailing;
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) => Align(
-    alignment: Alignment.topLeft,
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 900),
-      child: SectionCard(
-        title: title,
-        icon: icon,
-        description: description,
-        trailing: trailing,
-        padding: const EdgeInsets.symmetric(horizontal: HdsSpace.xl, vertical: HdsSpace.sm),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children),
-      ),
-    ),
-  );
 }
 
 /// A setting with a switch; the whole row toggles it.
@@ -238,7 +245,9 @@ Widget _toggle(String title, String description, bool value, ValueChanged<bool>?
 );
 
 class _Appearance extends StatelessWidget {
-  const _Appearance();
+  const _Appearance({this.titled = true});
+
+  final bool titled;
 
   @override
   Widget build(BuildContext context) {
@@ -247,27 +256,91 @@ class _Appearance extends StatelessWidget {
   }
 
   Widget _build(BuildContext context) {
-    final app = AppScope.of(context).app;
-    return _Card(
+    final scope = AppScope.of(context);
+    final app = scope.app;
+    final frame = scope.window.canChooseFrame;
+    return SettingsCard(
       title: 'Appearance',
+      titled: titled,
       icon: Icons.palette_outlined,
       children: <Widget>[
         SettingRow(
           title: 'Theme',
           description: 'Applies to the whole workbench. System follows your desktop setting.',
-          divider: false,
+          divider: frame,
           control: SegmentedButton<ThemeMode>(
             showSelectedIcon: false,
             segments: const <ButtonSegment<ThemeMode>>[
-              ButtonSegment<ThemeMode>(value: ThemeMode.system, label: Text('System'), icon: Icon(Icons.computer, size: 16)),
-              ButtonSegment<ThemeMode>(value: ThemeMode.light, label: Text('Light'), icon: Icon(Icons.light_mode_outlined, size: 16)),
-              ButtonSegment<ThemeMode>(value: ThemeMode.dark, label: Text('Dark'), icon: Icon(Icons.dark_mode_outlined, size: 16)),
+              ButtonSegment<ThemeMode>(value: ThemeMode.system, label: Text('System'), icon: Icon(Icons.computer)),
+              ButtonSegment<ThemeMode>(value: ThemeMode.light, label: Text('Light'), icon: Icon(Icons.light_mode_outlined)),
+              ButtonSegment<ThemeMode>(value: ThemeMode.dark, label: Text('Dark'), icon: Icon(Icons.dark_mode_outlined)),
             ],
             selected: <ThemeMode>{app.themeMode},
             onSelectionChanged: (Set<ThemeMode> s) => app.setThemeMode(s.first),
           ),
         ),
+        if (frame) const _TitleBarRow(),
       ],
+    );
+  }
+}
+
+/// Who draws the window's title bar from the next start on (ADR-0061).
+class _TitleBarRow extends StatefulWidget {
+  const _TitleBarRow();
+
+  @override
+  State<_TitleBarRow> createState() => _TitleBarRowState();
+}
+
+class _TitleBarRowState extends State<_TitleBarRow> {
+  /// The choice while it is being saved.
+  bool? _saving;
+
+  Future<void> _choose(bool system) async {
+    final scope = AppScope.of(context);
+    setState(() => _saving = system);
+    try {
+      await scope.window.setSystemFrameNext(system);
+    } catch (e) {
+      scope.app.notify('Could not save the title bar setting: ${describeError(e)}', isError: true);
+    } finally {
+      if (mounted) {
+        setState(() => _saving = null);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final window = AppScope.of(context).window;
+    return ListenableBuilder(
+      listenable: window,
+      builder: (BuildContext context, _) {
+        final forced = window.frameForcedByEnvironment;
+        // The app draws the buttons exactly when it draws the title bar.
+        final now = window.buttons == WindowButtons.none;
+        final next = window.systemFrameNext;
+        return SettingRow(
+          key: const ValueKey<String>('settings-title-bar'),
+          title: 'Title bar',
+          description: forced
+              ? 'Set by HDS_SYSTEM_FRAME'
+              : next != now
+              ? 'Restart handuFORGE to apply.'
+              : "System uses your desktop's own title bar and buttons. Applies the next time the app starts.",
+          divider: false,
+          control: SegmentedButton<bool>(
+            showSelectedIcon: false,
+            segments: const <ButtonSegment<bool>>[
+              ButtonSegment<bool>(value: false, label: Text('handuFORGE')),
+              ButtonSegment<bool>(value: true, label: Text('System')),
+            ],
+            selected: <bool>{forced ? now : _saving ?? next},
+            onSelectionChanged: forced || _saving != null ? null : (Set<bool> s) => unawaited(_choose(s.first)),
+          ),
+        );
+      },
     );
   }
 }
@@ -289,12 +362,13 @@ class _Network extends StatelessWidget {
       blockDatabaseConnections: blockDb ?? n.blockDatabaseConnections,
       updateChecksEnabled: updates ?? n.updateChecksEnabled,
     );
-    return _Card(
+    return SettingsCard(
       title: 'Privacy & network',
       icon: Icons.shield_outlined,
       description:
           'No accounts, no telemetry and no analytics. The only network traffic the app can start is connections to database '
-          'servers you configure, and checking or downloading updates from the official GitHub Releases page.',
+          'servers you configure, Git sync that you start with your own remotes, and checking or downloading updates from the '
+          'official GitHub Releases page.',
       trailing: <Widget>[
         if (n.offlineMode)
           const StatusBadge(label: 'Offline', tone: HdsTone.warning, icon: Icons.cloud_off_outlined)
@@ -304,7 +378,7 @@ class _Network extends StatelessWidget {
       children: <Widget>[
         _toggle(
           'Offline mode',
-          'Disable all application-initiated networking (update checks and downloads).',
+          'No update checks, no downloads and no Git sync. Database servers have their own switch below.',
           n.offlineMode,
           (bool v) => app.setNetwork(copy(offline: v)),
         ),
@@ -364,7 +438,7 @@ class _UpdatesState extends State<_Updates> {
     final p = u.preferences;
     final s = u.status;
     final offline = app.network.offlineMode;
-    return _Card(
+    return SettingsCard(
       title: 'Updates',
       icon: Icons.system_update_alt,
       description: 'Updates are never installed without your approval, and downloads are verified before they run.',
@@ -378,7 +452,7 @@ class _UpdatesState extends State<_Updates> {
           rows: <(String, String)>[
             ('Installed version', scope.engine.appInfo().version),
             ('Latest known version', s?.latestVersion ?? '—'),
-            ('Last checked', p?.lastCheckAt?.replaceFirst('T', ' ').split('.').first ?? 'never'),
+            ('Last checked', p?.lastCheckAt == null ? 'never' : describeTime(p!.lastCheckAt!)),
             ('Update source', src.configured ? 'github.com/${src.owner}/${src.repository}' : 'Not configured in this build'),
             (
               'Download verification',
@@ -395,13 +469,13 @@ class _UpdatesState extends State<_Updates> {
           children: <Widget>[
             FilledButton.icon(
               onPressed: u.checking || offline || !src.configured ? null : a.checkForUpdates,
-              icon: u.checking ? const HdsSpinner(size: 14, strokeWidth: 2, semanticsLabel: null) : const Icon(Icons.refresh, size: 16),
+              icon: u.checking ? const HdsSpinner(size: HdsSize.iconSm, strokeWidth: 2, semanticsLabel: null) : const Icon(Icons.refresh),
               label: const Text('Check for updates'),
             ),
             if (u.updateAvailable)
               OutlinedButton.icon(
                 onPressed: () => showUpdateDialog(context),
-                icon: Icon(Icons.system_update_alt, size: 16, color: c.accent),
+                icon: Icon(Icons.system_update_alt, color: c.accent),
                 label: Text('Version ${s?.latestVersion} available'),
               ),
             if (src.releasesPage != null)
@@ -432,30 +506,32 @@ class _UpdatesState extends State<_Updates> {
           SettingRow(
             title: 'Automatic check frequency',
             description: 'How often the background check runs, when automatic checks are on.',
-            control: DropdownButton<int>(
-              value: <int>[6, 24, 72, 168].contains(p.frequencyHours) ? p.frequencyHours : 24,
-              items: const <DropdownMenuItem<int>>[
-                DropdownMenuItem<int>(value: 6, child: Text('Every 6 hours')),
-                DropdownMenuItem<int>(value: 24, child: Text('Daily')),
-                DropdownMenuItem<int>(value: 72, child: Text('Every 3 days')),
-                DropdownMenuItem<int>(value: 168, child: Text('Weekly')),
-              ],
-              onChanged: (int? v) =>
-                  u.setPreferences(checkOnStartup: p.checkOnStartup, prerelease: p.prereleaseChannel, frequencyHours: v ?? 24),
+            control: DropdownButtonHideUnderline(
+              child: DropdownButton<int>(
+                isDense: true,
+                value: <int>[6, 24, 72, 168].contains(p.frequencyHours) ? p.frequencyHours : 24,
+                items: const <DropdownMenuItem<int>>[
+                  DropdownMenuItem<int>(value: 6, child: Text('Every 6 hours')),
+                  DropdownMenuItem<int>(value: 24, child: Text('Daily')),
+                  DropdownMenuItem<int>(value: 72, child: Text('Every 3 days')),
+                  DropdownMenuItem<int>(value: 168, child: Text('Weekly')),
+                ],
+                onChanged: (int? v) =>
+                    u.setPreferences(checkOnStartup: p.checkOnStartup, prerelease: p.prereleaseChannel, frequencyHours: v ?? 24),
+              ),
             ),
           ),
           if (p.skippedVersions.isNotEmpty)
-            Row(
-              children: <Widget>[
-                Expanded(child: Text('Skipped versions: ${p.skippedVersions.join(', ')}')),
-                TextButton(onPressed: u.clearSkipped, child: const Text('Clear')),
-              ],
+            SettingRow(
+              title: 'Skipped versions',
+              description: p.skippedVersions.join(', '),
+              control: OutlinedButton(onPressed: u.clearSkipped, child: const Text('Clear')),
             ),
         ],
         const SizedBox(height: HdsSpace.md),
         Row(
           children: <Widget>[
-            Text('Release history', style: context.text.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
+            Text('Release history', style: context.text.titleSmall),
             const Spacer(),
             TextButton(
               onPressed: offline || !src.configured ? null : () => setState(() => _history = scope.engine.releaseHistory()),
@@ -482,7 +558,7 @@ class _UpdatesState extends State<_Updates> {
                     ExpansionTile(
                       dense: true,
                       tilePadding: EdgeInsets.zero,
-                      title: Text('${r.version}${r.prerelease ? '  (pre-release)' : ''}'),
+                      title: Text('${r.version}${r.prerelease ? ' (pre-release)' : ''}'),
                       subtitle: Text(r.publishedAt?.split('T').first ?? ''),
                       children: <Widget>[
                         Align(alignment: Alignment.centerLeft, child: SelectableText(r.notes.isEmpty ? 'No notes.' : r.notes)),
@@ -506,7 +582,7 @@ class _AuditLogCard extends StatelessWidget {
   const _AuditLogCard();
 
   @override
-  Widget build(BuildContext context) => _Card(
+  Widget build(BuildContext context) => SettingsCard(
     title: 'Audit log',
     icon: Icons.fact_check_outlined,
     description:
@@ -520,7 +596,7 @@ class _AuditLogCard extends StatelessWidget {
           child: OutlinedButton.icon(
             key: const Key('settings.auditLog'),
             onPressed: () => showAuditLog(context),
-            icon: const Icon(Icons.open_in_new, size: 18),
+            icon: const Icon(Icons.open_in_new),
             label: const Text('Open the audit log…'),
           ),
         ),
@@ -540,38 +616,28 @@ class _About extends StatelessWidget {
 
   Widget _build(BuildContext context) {
     final scope = AppScope.of(context);
-    final s = scope.app.status;
     final info = scope.engine.appInfo();
-    final c = context.hds;
-    return _Card(
-      title: 'About & data locations',
+    return SettingsCard(
+      title: 'About',
       icon: Icons.info_outline,
       children: <Widget>[
         const SizedBox(height: HdsSpace.sm),
         KeyValueTable(
           selectable: true,
           rows: <(String, String)>[
-            ('Product', '${info.name} — ${info.tagline}'),
+            ('Product', info.name),
             ('Version', '${info.version} (${info.os}/${info.arch})'),
             ('Analytical engine', 'DuckDB ${info.duckdbVersion} (Parquet and JSON built in; no runtime extension downloads)'),
-            ('Application data', s?.dataDir ?? ''),
-            ('Logs (local only)', s?.logDir ?? ''),
-            ('Default projects folder', s?.defaultProjectsDir ?? ''),
           ],
-        ),
-        const SizedBox(height: HdsSpace.sm),
-        Text(
-          'Application data is stored outside the installation directory and is preserved across upgrades. '
-          'Database migrations take a backup first and never delete the original on failure.',
-          style: context.text.bodySmall?.copyWith(color: c.textMuted),
         ),
         const SizedBox(height: HdsSpace.md),
         const Divider(height: 1),
         const SizedBox(height: HdsSpace.md),
         const ComponentsSection(),
+        const SizedBox(height: HdsSpace.md),
         Align(
           alignment: Alignment.centerLeft,
-          child: TextButton(onPressed: AppActions(context).showAbout, child: const Text('Licenses and about…')),
+          child: OutlinedButton(onPressed: AppActions(context).showAbout, child: const Text('Licenses and about…')),
         ),
       ],
     );
@@ -631,9 +697,10 @@ class _BackgroundRuntimeState extends State<_BackgroundRuntime> {
       context,
       title: 'Remove the background runtime?',
       message:
-          'The runtime stops (runs in progress there are cancelled) and its start-up entry is removed. Schedules then '
+          'The runtime stops (runs in progress there are canceled) and its start-up entry is removed. Schedules then '
           'run only while the app is open.',
       confirm: 'Remove',
+      destructive: true,
     );
     if (!ok || !mounted) {
       return;
@@ -667,7 +734,7 @@ class _BackgroundRuntimeState extends State<_BackgroundRuntime> {
         s.binaryPath != null &&
         s.serviceManager != null &&
         (!s.serviceInstalled || (s.serviceOurs && s.startMode == 'manual'));
-    return _Card(
+    return SettingsCard(
       title: 'Background runtime',
       icon: Icons.dns_outlined,
       description:
@@ -683,7 +750,7 @@ class _BackgroundRuntimeState extends State<_BackgroundRuntime> {
             rows: <(String, String)>[
               ('Starts', describeStartMode(s.startMode)),
               if (s.serviceManager != null) ('Start-up entry', s.serviceInstalled ? '${s.servicePath}' : 'none'),
-              if (running) ('Process', 'pid ${s.pid}, version ${s.version}, since ${s.startedAt?.replaceFirst('T', ' ').split('.').first}'),
+              if (running) ('Process', 'pid ${s.pid}, version ${s.version}, since ${describeTime(s.startedAt ?? '')}'),
               if (running) ('Runs in progress', '${s.runsInProgress}'),
               ('Program', s.binaryPath ?? 'Not included in this build'),
             ],
@@ -721,20 +788,20 @@ class _BackgroundRuntimeState extends State<_BackgroundRuntime> {
               FilledButton.icon(
                 key: const ValueKey<String>('bg-install'),
                 onPressed: canInstall && !ctl.busy ? _install : null,
-                icon: const Icon(Icons.play_arrow, size: 16),
+                icon: const Icon(Icons.play_arrow),
                 label: const Text('Start with the system'),
               ),
             if (s != null && s.serviceInstalled && s.serviceOurs)
               OutlinedButton.icon(
                 key: const ValueKey<String>('bg-remove'),
                 onPressed: ctl.busy ? null : _remove,
-                icon: const Icon(Icons.delete_outline, size: 16),
+                icon: const Icon(Icons.delete_outline),
                 label: const Text('Remove'),
               ),
             if (running)
               TextButton(key: const ValueKey<String>('bg-stop'), onPressed: ctl.busy ? null : ctl.stop, child: const Text('Stop now')),
             TextButton(key: const ValueKey<String>('bg-refresh'), onPressed: ctl.busy ? null : ctl.refresh, child: const Text('Refresh')),
-            if (ctl.busy) const HdsSpinner(size: 14, strokeWidth: 2, semanticsLabel: null),
+            if (ctl.busy) const HdsSpinner(size: HdsSize.iconSm, strokeWidth: 2, semanticsLabel: null),
           ],
         ),
         if (ctl.error != null)

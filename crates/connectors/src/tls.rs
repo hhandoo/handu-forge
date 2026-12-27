@@ -1,6 +1,6 @@
 //! rustls client configuration for connectors that use rustls directly
 //! (PostgreSQL). MySQL/MariaDB configure TLS through the `mysql` crate's
-//! own options (see `mysql_conn`).
+//! own options (see `adapters::mysql`).
 
 use crate::{ConnectorError, ConnectorResult, TlsConfig, TlsMode};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};

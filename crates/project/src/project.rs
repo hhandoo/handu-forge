@@ -217,9 +217,12 @@ fn backups_dir(root: &Path) -> PathBuf {
 /// The project database and its migration backups must be the project's
 /// own: a shared project whose `metadata.sqlite`, `history` or
 /// `history/backups` is a symbolic link would have the app migrate another
-/// database, or write the backup copy outside the project (F46).
+/// database, or write the backup copy outside the project (F46). The same
+/// holds for the files SQLite keeps beside the database.
 fn check_own_files(root: &Path) -> ProjectResult<()> {
-    for p in [root.join(METADATA), backups_dir(root)] {
+    let database =
+        ["", "-wal", "-shm", "-journal"].map(|end| root.join(format!("{METADATA}{end}")));
+    for p in database.into_iter().chain([backups_dir(root)]) {
         hds_core::fs_guard::check_within(root, &p).map_err(|e| ProjectError::io(&p, e))?;
     }
     Ok(())
@@ -514,7 +517,11 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let p = Project::create(&dir.path().join("b"), "B").expect("create");
         p.save_query("q", "SELECT 1", "local-duckdb").expect("save");
+        // One left by a program that stopped is copied too; SQLite removes
+        // it when it makes the new database, and never plays it back.
+        std::fs::write(p.root().join("metadata.sqlite-journal"), "x").expect("journal");
         let backup = p.backup(&dir.path().join("backups")).expect("backup");
+        assert!(!backup.join("metadata.sqlite-journal").exists());
         let copy = Project::open(&backup).expect("open backup");
         assert_eq!(copy.saved_queries().expect("list").len(), 1);
         assert_eq!(copy.manifest().id, p.manifest().id);
@@ -619,6 +626,26 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .expect("version");
         assert_eq!(version, 1, "the other project's database was not migrated");
+
+        // The files SQLite keeps beside the database: it would write to
+        // them, or take what is in them for its own.
+        for end in ["-wal", "-shm", "-journal"] {
+            let target = outside.join(format!("file{end}"));
+            std::fs::write(&target, "").expect("target");
+            // Also a link that leads nowhere yet: SQLite would make the file.
+            for to in [target.clone(), outside.join("new")] {
+                let root = old_project(&format!("e{end}{}.hdw", to.exists()));
+                symlink(&to, root.join(format!("{METADATA}{end}"))).expect("link");
+                let e = Project::open(&root).err().expect("refused").to_string();
+                assert!(e.contains("symbolic link"), "{end}: {e}");
+                let e = Project::database_at(&root)
+                    .expect_err("refused")
+                    .to_string();
+                assert!(e.contains("symbolic link"), "{end}: {e}");
+            }
+            assert_eq!(std::fs::read(&target).expect("read"), b"", "{end}");
+            assert!(!outside.join("new").exists(), "{end}");
+        }
 
         // The same old project without links opens and is backed up inside.
         let root = old_project("d.hdw");

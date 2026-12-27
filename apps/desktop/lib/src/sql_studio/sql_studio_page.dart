@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show SemanticsRole;
 
 import 'package:data_grid/data_grid.dart';
 import 'package:design_system/design_system.dart';
@@ -114,6 +115,7 @@ Future<void> closeSqlTab(BuildContext context, SqlStudioController ctl, SqlStudi
           ? 'This query is not saved. Its text will be lost.'
           : 'Changes since the query was last saved will be lost.',
       confirm: 'Close',
+      destructive: true,
     );
     if (!ok || !context.mounted) {
       return;
@@ -136,6 +138,7 @@ Future<void> closeSqlTabs(BuildContext context, SqlStudioController ctl, List<Sq
           ? 'One of them has unsaved text, which will be lost.'
           : '$unsaved of them have unsaved text, which will be lost.',
       confirm: 'Close',
+      destructive: true,
     );
     if (!ok || !context.mounted) {
       return;
@@ -161,7 +164,7 @@ class _TabStrip extends StatelessWidget {
             id: t.id,
             title: t.title,
             icon: t.target is LocalTarget ? Icons.memory : Icons.storage_outlined,
-            tooltip: '${t.title} · ${t.targetLabel}',
+            tooltip: '${t.title}\nRuns on ${t.targetLabel}',
             dirty: t.dirty,
             busy: t.running,
           ),
@@ -234,14 +237,10 @@ class _TabViewState extends State<_TabView> {
   @override
   Widget build(BuildContext context) {
     final c = context.hds;
-    final isMac = Theme.of(context).platform == TargetPlatform.macOS;
-    final mod = isMac ? '⌘' : 'Ctrl';
     return ListenableBuilder(
       listenable: tab,
       builder: (BuildContext context, _) {
         final unavailable = tab.unavailableReason;
-        final canRun = !tab.running && unavailable == null;
-        final session = tab.session;
         final shortcuts = <ShortcutActivator, VoidCallback>{
           const SingleActivator(LogicalKeyboardKey.enter, control: true): () => unawaited(tab.run()),
           const SingleActivator(LogicalKeyboardKey.enter, meta: true): () => unawaited(tab.run()),
@@ -258,118 +257,17 @@ class _TabViewState extends State<_TabView> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            LayoutBuilder(
-              builder: (BuildContext context, BoxConstraints box) {
-                final labels = box.maxWidth >= 860;
-                return HdsToolbar(
-                  children: <Widget>[
-                    _TargetPicker(ctl: widget.ctl, tab: tab),
-                    const ToolbarSeparator(),
-                    ToolbarButton(
-                      icon: Icons.play_arrow,
-                      label: 'Run',
-                      showLabel: labels,
-                      primary: true,
-                      tooltip: 'Run statement at cursor or selection ($mod+Enter)',
-                      onPressed: canRun ? () => unawaited(tab.run()) : null,
-                    ),
-                    const SizedBox(width: HdsSpace.xs),
-                    ToolbarButton(
-                      icon: Icons.fast_forward,
-                      label: 'Run all',
-                      showLabel: labels,
-                      color: c.success,
-                      tooltip: 'Run all statements ($mod+Shift+Enter)',
-                      onPressed: canRun ? () => unawaited(tab.run(RunScope.script)) : null,
-                    ),
-                    ToolbarButton(
-                      icon: Icons.account_tree_outlined,
-                      label: 'Explain',
-                      showLabel: labels,
-                      tooltip: 'Show plan (EXPLAIN, $mod+E). Nothing is executed.',
-                      onPressed: canRun ? () => unawaited(tab.explain()) : null,
-                    ),
-                    ToolbarIconButton(
-                      icon: Icons.stop,
-                      tooltip: 'Cancel (Esc)',
-                      color: c.danger,
-                      onPressed: tab.running ? () => unawaited(tab.cancel()) : null,
-                    ),
-                    const ToolbarSeparator(),
-                    ToolbarIconButton(icon: Icons.format_align_left, tooltip: 'Format ($mod+Shift+F)', onPressed: tab.format),
-                    ToolbarIconButton(
-                      icon: Icons.save_outlined,
-                      tooltip: widget.ctl.hasProject
-                          ? (tab.savedQueryId == null ? 'Save to project ($mod+S)' : 'Save changes ($mod+S)')
-                          : 'Open or create a project to save queries',
-                      onPressed: widget.ctl.hasProject ? () => unawaited(_save()) : null,
-                    ),
-                    if (tab.savedQueryId != null)
-                      ToolbarIconButton(
-                        icon: Icons.bookmark_add_outlined,
-                        tooltip: 'Save as a new query',
-                        onPressed: widget.ctl.hasProject ? () => unawaited(_saveAs()) : null,
-                      ),
-                    ExportMenuButton(
-                      formats: tab.exportFormats,
-                      enabled: tab.exportableSql != null,
-                      busy: tab.exporting,
-                      onCancel: tab.cancelExport,
-                      tooltip: tab.exportableSql == null
-                          ? 'Run a query that returns rows to export it'
-                          : tab.target is LocalTarget
-                          ? 'Export the full result of this statement (ignores the row limit)'
-                          : 'Export the full result: runs this query again on the connection, without the row limit',
-                      onSelected: (ExportFormatDto f) => unawaited(_export(f)),
-                    ),
-                    const ToolbarSeparator(),
-                    Tooltip(
-                      message: 'Most rows each result keeps',
-                      child: DropdownButton<int>(
-                        value: tab.maxRows,
-                        isDense: true,
-                        underline: const SizedBox.shrink(),
-                        style: Theme.of(context).textTheme.bodySmall,
-                        items: sqlRowLimits.map((int v) => DropdownMenuItem<int>(value: v, child: Text('${formatCount(v)} rows'))).toList(),
-                        onChanged: (int? v) => tab.setMaxRows(v ?? 10000),
-                      ),
-                    ),
-                    const SizedBox(width: HdsSpace.sm),
-                    Expanded(
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: <Widget>[
-                          if (session != null || tab.target is LocalTarget)
-                            Flexible(
-                              child: Text(
-                                session != null ? '${session.currentDatabase} · ${session.driver}' : 'DuckDB · local files only',
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontSize: HdsType.small, color: c.textMuted),
-                              ),
-                            ),
-                          if (session?.readOnly ?? false) ...<Widget>[
-                            const SizedBox(width: HdsSpace.sm),
-                            _Badge(label: 'read-only', color: c.warning),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ],
-                );
-              },
-            ),
+            _Toolbar(ctl: widget.ctl, tab: tab, onSave: _save, onSaveAs: _saveAs, onExport: _export),
             if (unavailable != null)
               Container(
-                color: c.warning.withValues(alpha: 0.12),
+                color: HdsTone.warning.tint(c),
                 padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md, vertical: HdsSpace.xs),
                 child: Row(
                   children: <Widget>[
-                    Icon(Icons.link_off, size: 16, color: c.warning),
+                    Icon(Icons.link_off, size: HdsSize.iconMd, color: c.warning),
                     const SizedBox(width: HdsSpace.sm),
-                    Expanded(
-                      child: Text(unavailable, style: const TextStyle(fontSize: HdsType.small)),
-                    ),
-                    TextButton(onPressed: () => widget.ctl.app.setWorkspace(Workspace.connections), child: const Text('Open Connections')),
+                    Expanded(child: Text(unavailable, style: context.text.bodySmall)),
+                    TextButton(onPressed: () => widget.ctl.app.setWorkspace(Workspace.connections), child: const Text('Open connections')),
                   ],
                 ),
               ),
@@ -402,6 +300,198 @@ class _TabViewState extends State<_TabView> {
   }
 }
 
+/// The commands of a tab. A narrow toolbar shows icons only, and a very
+/// narrow one keeps what a run needs and has the rest in a menu.
+class _Toolbar extends StatelessWidget {
+  const _Toolbar({required this.ctl, required this.tab, required this.onSave, required this.onSaveAs, required this.onExport});
+
+  /// From here buttons have their labels.
+  static const double _labelled = 900;
+
+  /// From here every command has its own button.
+  static const double _full = 720;
+
+  final SqlStudioController ctl;
+  final SqlStudioTab tab;
+  final Future<void> Function() onSave;
+  final Future<void> Function() onSaveAs;
+  final Future<void> Function(ExportFormatDto) onExport;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (BuildContext context, BoxConstraints box) =>
+        HdsToolbar(children: box.maxWidth >= _full ? _wide(context, labels: box.maxWidth >= _labelled) : _narrow(context)),
+  );
+
+  bool get _canRun => !tab.running && tab.unavailableReason == null;
+  VoidCallback? get _run => _canRun ? () => unawaited(tab.run()) : null;
+  VoidCallback? get _runAll => _canRun ? () => unawaited(tab.run(RunScope.script)) : null;
+  VoidCallback? get _explain => _canRun && tab.canExplain ? () => unawaited(tab.explain()) : null;
+  VoidCallback? get _save => ctl.hasProject ? () => unawaited(onSave()) : null;
+  VoidCallback? get _saveAs => ctl.hasProject ? () => unawaited(onSaveAs()) : null;
+
+  static bool _isMac(BuildContext context) => Theme.of(context).platform == TargetPlatform.macOS;
+  static String _mod(BuildContext context) => _isMac(context) ? '⌘' : 'Ctrl';
+
+  Widget _runButton(BuildContext context, {required bool labels}) => ToolbarButton(
+    icon: Icons.play_arrow,
+    label: 'Run',
+    showLabel: labels,
+    primary: true,
+    tooltip: 'Run statement at cursor or selection (${_mod(context)}+Enter)',
+    onPressed: _run,
+  );
+
+  Widget _stopButton(BuildContext context) => ToolbarIconButton(
+    icon: Icons.stop,
+    tooltip: 'Cancel (Esc)',
+    color: context.hds.danger,
+    onPressed: tab.running ? () => unawaited(tab.cancel()) : null,
+  );
+
+  Widget _exportButton() => ExportMenuButton(
+    formats: tab.exportFormats,
+    enabled: tab.exportableSql != null,
+    busy: tab.exporting,
+    onCancel: tab.cancelExport,
+    tooltip: tab.exportableSql == null
+        ? (tab.resultsFromElsewhere
+              ? 'These results came from another connection or an earlier session. Run the query again to export it.'
+              : 'Run a query that returns rows to export it')
+        : tab.target is LocalTarget
+        ? 'Export the full result of this statement (ignores the row limit)'
+        : 'Export the full result: runs this query again on the connection, without the row limit',
+    onSelected: (ExportFormatDto f) => unawaited(onExport(f)),
+  );
+
+  List<Widget> _readOnlyBadge() => <Widget>[
+    if (tab.session?.readOnly ?? false) ...const <Widget>[
+      SizedBox(width: HdsSpace.sm),
+      StatusBadge(label: 'Read-only', tone: HdsTone.warning),
+    ],
+  ];
+
+  List<Widget> _wide(BuildContext context, {required bool labels}) {
+    final c = context.hds;
+    final mod = _mod(context);
+    return <Widget>[
+      SizedBox(
+        width: 170,
+        child: _TargetPicker(ctl: ctl, tab: tab),
+      ),
+      const ToolbarSeparator(),
+      _runButton(context, labels: labels),
+      const SizedBox(width: HdsSpace.xs),
+      ToolbarButton(
+        icon: Icons.fast_forward,
+        label: 'Run all',
+        showLabel: labels,
+        tooltip: 'Run all statements ($mod+Shift+Enter)',
+        onPressed: _runAll,
+      ),
+      ToolbarButton(
+        icon: Icons.account_tree_outlined,
+        label: 'Explain',
+        showLabel: labels,
+        tooltip: tab.canExplain
+            ? 'Show plan (EXPLAIN, $mod+E). Nothing is executed.'
+            : 'SQL Studio cannot show plans of ${tab.driverLabel}',
+        onPressed: _explain,
+      ),
+      _stopButton(context),
+      const ToolbarSeparator(),
+      ToolbarIconButton(icon: Icons.format_align_left, tooltip: 'Format ($mod+Shift+F)', onPressed: tab.format),
+      ToolbarIconButton(
+        icon: Icons.save_outlined,
+        tooltip: ctl.hasProject
+            ? (tab.savedQueryId == null ? 'Save to project ($mod+S)' : 'Save changes ($mod+S)')
+            : 'Open or create a project to save queries',
+        onPressed: _save,
+      ),
+      if (tab.savedQueryId != null)
+        ToolbarIconButton(icon: Icons.bookmark_add_outlined, tooltip: 'Save as a new query', onPressed: _saveAs),
+      _exportButton(),
+      const ToolbarSeparator(),
+      Tooltip(
+        message: 'Most rows each result keeps',
+        child: DropdownButton<int>(
+          value: tab.maxRows,
+          isDense: true,
+          underline: const SizedBox.shrink(),
+          style: context.text.bodySmall,
+          items: <DropdownMenuItem<int>>[
+            for (final v in sqlRowLimits) DropdownMenuItem<int>(value: v, child: Text('${formatCount(v)} rows')),
+          ],
+          onChanged: (int? v) => tab.setMaxRows(v ?? 10000),
+        ),
+      ),
+      const SizedBox(width: HdsSpace.sm),
+      Expanded(
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: <Widget>[
+            if (tab.placeLabel case final String place)
+              Flexible(
+                child: Text(
+                  place,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.text.bodySmall?.copyWith(color: c.textMuted),
+                ),
+              ),
+            ..._readOnlyBadge(),
+          ],
+        ),
+      ),
+    ];
+  }
+
+  List<Widget> _narrow(BuildContext context) {
+    final mac = _isMac(context);
+    SingleActivator keys(LogicalKeyboardKey key, {bool shift = false}) => SingleActivator(key, control: !mac, meta: mac, shift: shift);
+    return <Widget>[
+      Expanded(
+        child: _TargetPicker(ctl: ctl, tab: tab),
+      ),
+      ..._readOnlyBadge(),
+      const ToolbarSeparator(),
+      _runButton(context, labels: false),
+      const SizedBox(width: HdsSpace.xs),
+      _stopButton(context),
+      _exportButton(),
+      MenuAnchor(
+        menuChildren: <Widget>[
+          MenuItemButton(shortcut: keys(LogicalKeyboardKey.enter, shift: true), onPressed: _runAll, child: const Text('Run all')),
+          MenuItemButton(shortcut: keys(LogicalKeyboardKey.keyE), onPressed: _explain, child: const Text('Explain')),
+          MenuItemButton(shortcut: keys(LogicalKeyboardKey.keyF, shift: true), onPressed: tab.format, child: const Text('Format')),
+          const Divider(height: 1),
+          MenuItemButton(
+            shortcut: keys(LogicalKeyboardKey.keyS),
+            onPressed: _save,
+            child: Text(tab.savedQueryId == null ? 'Save to project' : 'Save changes'),
+          ),
+          if (tab.savedQueryId != null) MenuItemButton(onPressed: _saveAs, child: const Text('Save as a new query…')),
+          const Divider(height: 1),
+          SubmenuButton(
+            menuChildren: <Widget>[
+              for (final v in sqlRowLimits)
+                RadioMenuButton<int>(
+                  value: v,
+                  groupValue: tab.maxRows,
+                  onChanged: (int? v) => tab.setMaxRows(v ?? 10000),
+                  child: Text('${formatCount(v)} rows'),
+                ),
+            ],
+            child: const Text('Row limit'),
+          ),
+        ],
+        builder: (BuildContext context, MenuController m, _) =>
+            ToolbarIconButton(icon: Icons.more_horiz, tooltip: 'More commands', onPressed: () => m.isOpen ? m.close() : m.open()),
+      ),
+    ];
+  }
+}
+
 class _TargetPicker extends StatelessWidget {
   const _TargetPicker({required this.ctl, required this.tab});
 
@@ -418,54 +508,37 @@ class _TargetPicker extends StatelessWidget {
     final targets = ctl.targets;
     final current = tab.target;
     final all = <SqlTarget>[...targets, if (!targets.contains(current)) current];
+    final place = tab.placeLabel;
     return Tooltip(
-      message: 'Where this tab runs. Open more connections in Connections.',
-      child: SizedBox(
-        width: 170,
-        child: DropdownButton<SqlTarget>(
-          key: const ValueKey<String>('sql-target'),
-          value: current,
-          isDense: true,
-          isExpanded: true,
-          underline: const SizedBox.shrink(),
-          style: Theme.of(context).textTheme.bodySmall,
-          items: <DropdownMenuItem<SqlTarget>>[
-            for (final t in all)
-              DropdownMenuItem<SqlTarget>(
-                value: t,
-                enabled: targets.contains(t),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Icon(t is LocalTarget ? Icons.memory : Icons.storage_outlined, size: 14),
-                    const SizedBox(width: HdsSpace.xs),
-                    Flexible(child: Text(targets.contains(t) ? _label(t) : '${_label(t)} (not open)', overflow: TextOverflow.ellipsis)),
-                  ],
-                ),
+      message: 'Where this tab runs${place == null ? '' : ': $place'}. Open more connections in Connections.',
+      child: DropdownButton<SqlTarget>(
+        key: const ValueKey<String>('sql-target'),
+        value: current,
+        isDense: true,
+        isExpanded: true,
+        underline: const SizedBox.shrink(),
+        style: context.text.bodySmall,
+        items: <DropdownMenuItem<SqlTarget>>[
+          for (final t in all)
+            DropdownMenuItem<SqlTarget>(
+              value: t,
+              enabled: targets.contains(t),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(t is LocalTarget ? Icons.memory : Icons.storage_outlined, size: HdsSize.iconSm),
+                  const SizedBox(width: HdsSpace.sm),
+                  Flexible(
+                    child: Text(targets.contains(t) ? _label(t) : '${_label(t)} (not open)', maxLines: 1, overflow: TextOverflow.ellipsis),
+                  ),
+                ],
               ),
-          ],
-          onChanged: tab.running ? null : (SqlTarget? t) => t == null ? null : tab.setTarget(t),
-        ),
+            ),
+        ],
+        onChanged: tab.running ? null : (SqlTarget? t) => t == null ? null : tab.setTarget(t),
       ),
     );
   }
-}
-
-class _Badge extends StatelessWidget {
-  const _Badge({required this.label, required this.color});
-
-  final String label;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm, vertical: 1),
-    decoration: BoxDecoration(color: color.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(HdsRadius.sm)),
-    child: Text(
-      label,
-      style: TextStyle(fontSize: HdsType.caption, color: color),
-    ),
-  );
 }
 
 // ---- results -------------------------------------------------------------------
@@ -477,7 +550,6 @@ class _Results extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = context.hds;
     final isMac = Theme.of(context).platform == TargetPlatform.macOS;
     if (tab.runs.isEmpty) {
       return EmptyState(
@@ -492,21 +564,7 @@ class _Results extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        if (tab.runs.length > 1)
-          Container(
-            height: 30,
-            decoration: BoxDecoration(
-              color: c.panel,
-              border: Border(bottom: BorderSide(color: c.border)),
-            ),
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              children: <Widget>[
-                for (var i = 0; i < tab.runs.length; i++)
-                  _RunChip(index: i, run: tab.runs[i], active: i == tab.activeRun, onTap: () => tab.selectRun(i)),
-              ],
-            ),
-          ),
+        if (tab.runs.length > 1) _RunTabs(tab: tab),
         Expanded(
           child: _RunBody(tab: tab, run: run),
         ),
@@ -515,6 +573,139 @@ class _Results extends StatelessWidget {
     );
   }
 }
+
+/// One tab for each statement of a run. Tab reaches the one shown; the arrow
+/// keys, Home and End switch. All tabs are equally wide, so that the one
+/// shown can be scrolled to without building the others.
+class _RunTabs extends StatefulWidget {
+  const _RunTabs({required this.tab});
+
+  final SqlStudioTab tab;
+
+  @override
+  State<_RunTabs> createState() => _RunTabsState();
+}
+
+class _RunTabsState extends State<_RunTabs> {
+  static const double _width = 176;
+
+  final ScrollController _scroll = ScrollController();
+  final List<FocusNode> _nodes = <FocusNode>[];
+  int? _shown;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    for (final n in _nodes) {
+      n.dispose();
+    }
+    super.dispose();
+  }
+
+  void _syncNodes() {
+    while (_nodes.length < widget.tab.runs.length) {
+      _nodes.add(FocusNode(debugLabel: 'result ${_nodes.length + 1}'));
+    }
+    while (_nodes.length > widget.tab.runs.length) {
+      final node = _nodes.removeLast();
+      // The tab that uses it is only taken out of the tree after this build.
+      WidgetsBinding.instance.addPostFrameCallback((_) => node.dispose());
+    }
+    for (var i = 0; i < _nodes.length; i++) {
+      _nodes[i].skipTraversal = i != widget.tab.activeRun;
+    }
+  }
+
+  /// Brings the tab of the result shown into view, when it changed.
+  void _reveal() {
+    if (_shown == widget.tab.activeRun) {
+      return;
+    }
+    _shown = widget.tab.activeRun;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) {
+        return;
+      }
+      final p = _scroll.position;
+      final start = widget.tab.activeRun * _width;
+      final least = start + _width - p.viewportDimension;
+      if (start < p.pixels) {
+        _scroll.jumpTo(start);
+      } else if (least > p.pixels) {
+        _scroll.jumpTo(least.clamp(0, start));
+      }
+    });
+  }
+
+  KeyEventResult _onKey(FocusNode _, KeyEvent event) {
+    if (event is KeyUpEvent) {
+      return KeyEventResult.ignored;
+    }
+    final last = widget.tab.runs.length - 1;
+    final from = widget.tab.activeRun;
+    final to = switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowLeft => from - 1,
+      LogicalKeyboardKey.arrowRight => from + 1,
+      LogicalKeyboardKey.home => 0,
+      LogicalKeyboardKey.end => last,
+      _ => null,
+    };
+    if (to == null) {
+      return KeyEventResult.ignored;
+    }
+    if (to >= 0 && to <= last && to != from) {
+      widget.tab.selectRun(to);
+      // One frame scrolls to the tab, the next one has built it.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        WidgetsBinding.instance
+          ..addPostFrameCallback((_) {
+            if (mounted && widget.tab.activeRun < _nodes.length) {
+              _nodes[widget.tab.activeRun].requestFocus();
+            }
+          })
+          ..scheduleFrame();
+      });
+    }
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.hds;
+    final tab = widget.tab;
+    _syncNodes();
+    _reveal();
+    return Container(
+      height: HdsSize.headerHeight,
+      decoration: BoxDecoration(
+        color: c.panel,
+        border: Border(bottom: BorderSide(color: c.border)),
+      ),
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onKeyEvent: _onKey,
+        child: ListView.builder(
+          controller: _scroll,
+          scrollDirection: Axis.horizontal,
+          itemExtent: _width,
+          itemCount: tab.runs.length,
+          itemBuilder: (BuildContext context, int i) =>
+              _RunTab(index: i, run: tab.runs[i], active: i == tab.activeRun, focusNode: _nodes[i], onTap: () => tab.selectRun(i)),
+        ),
+      ),
+    );
+  }
+}
+
+String _statusWord(StatementStatus s) => switch (s) {
+  StatementStatus.pending => 'waiting',
+  StatementStatus.running => 'running',
+  StatementStatus.ok => 'succeeded',
+  StatementStatus.error => 'failed',
+  StatementStatus.cancelled => 'canceled',
+  StatementStatus.skipped => 'not run',
+};
 
 IconData _statusIcon(StatementStatus s) => switch (s) {
   StatementStatus.pending => Icons.schedule,
@@ -525,12 +716,13 @@ IconData _statusIcon(StatementStatus s) => switch (s) {
   StatementStatus.skipped => Icons.remove_circle_outline,
 };
 
-class _RunChip extends StatelessWidget {
-  const _RunChip({required this.index, required this.run, required this.active, required this.onTap});
+class _RunTab extends StatelessWidget {
+  const _RunTab({required this.index, required this.run, required this.active, required this.focusNode, required this.onTap});
 
   final int index;
   final StatementRun run;
   final bool active;
+  final FocusNode focusNode;
   final VoidCallback onTap;
 
   @override
@@ -542,36 +734,35 @@ class _RunChip extends StatelessWidget {
       StatementStatus.cancelled => c.warning,
       _ => c.textMuted,
     };
-    return Tooltip(
-      message: run.sql,
-      waitDuration: const Duration(milliseconds: 600),
-      child: InkWell(
-        onTap: onTap,
+    return HdsPressable(
+      focusNode: focusNode,
+      onPressed: onTap,
+      semanticsRole: SemanticsRole.tab,
+      semanticsLabel: 'Result ${index + 1}, ${_statusWord(run.status)}, ${run.title}',
+      tooltip: run.sql,
+      selected: active,
+      fill: Colors.transparent,
+      hoverColor: c.hover,
+      radius: HdsRadius.sm,
+      child: ExcludeSemantics(
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm),
+          height: HdsSize.headerHeight - 1,
+          padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md),
           decoration: BoxDecoration(
-            color: active ? c.canvas : null,
-            border: Border(
-              right: BorderSide(color: c.border),
-              bottom: BorderSide(color: active ? c.accent : Colors.transparent, width: 2),
-            ),
+            border: Border(bottom: BorderSide(color: active ? c.accent : Colors.transparent, width: 2)),
           ),
           child: Row(
-            mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Icon(_statusIcon(run.status), size: 14, color: color),
-              const SizedBox(width: HdsSpace.xs),
-              Text(
-                '${index + 1}',
-                style: TextStyle(fontSize: HdsType.small, color: c.textMuted),
-              ),
-              const SizedBox(width: HdsSpace.xs),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 200),
+              Icon(_statusIcon(run.status), size: HdsSize.iconSm, color: color),
+              const SizedBox(width: HdsSpace.sm),
+              Text('${index + 1}', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
+              const SizedBox(width: HdsSpace.sm),
+              Expanded(
                 child: Text(
                   run.title,
+                  maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: context.mono.copyWith(fontSize: HdsType.small),
+                  style: context.mono.copyWith(fontSize: HdsType.small, color: active ? c.text : c.textMuted),
                 ),
               ),
             ],
@@ -605,10 +796,10 @@ class _RunBody extends StatelessWidget {
         return const EmptyState(
           icon: Icons.remove_circle_outline,
           title: 'Not run',
-          message: 'An earlier statement failed or the run was cancelled.',
+          message: 'An earlier statement failed or the run was canceled.',
         );
       case StatementStatus.cancelled:
-        return EmptyState(icon: Icons.stop_circle_outlined, title: 'Cancelled', message: run.error);
+        return EmptyState(icon: Icons.stop_circle_outlined, title: 'Canceled', message: run.error);
       case StatementStatus.error:
         return SingleChildScrollView(
           padding: const EdgeInsets.all(HdsSpace.lg),
@@ -658,7 +849,7 @@ class _PlanView extends StatelessWidget {
         Expanded(
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(HdsSpace.md),
-            child: SelectableText(text, style: context.mono.copyWith(fontSize: 12.5)),
+            child: SelectableText(text, style: context.mono),
           ),
         ),
       ],
@@ -675,34 +866,47 @@ class _RunInfo extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.hds;
-    final parts = <String>[];
+    final parts = <(String, Color?)>[];
     if (run.status == StatementStatus.ok) {
       if (run.returnsRows) {
         final n = run.rows!.rows.length;
-        parts.add(run.truncated ? 'First ${formatCount(n)} rows (row limit reached)' : '${formatCount(n)} ${n == 1 ? 'row' : 'rows'}');
+        parts.add(
+          run.truncated
+              ? ('First ${formatCount(n)} rows (row limit reached)', c.warning)
+              : ('${formatCount(n)} ${n == 1 ? 'row' : 'rows'}', null),
+        );
       }
-      parts.add('${run.elapsedMs} ms');
+      parts.add(('${formatCount(run.elapsedMs)} ms', null));
     }
     final done = tab.runs.where((StatementRun r) => r.status == StatementStatus.ok).length;
     if (tab.runs.length > 1) {
-      parts.add('$done of ${tab.runs.length} statements succeeded');
+      parts.add(('$done of ${tab.runs.length} statements succeeded', null));
     }
     if (parts.isEmpty) {
       return const SizedBox.shrink();
     }
     return Container(
-      height: 24,
-      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md),
+      height: HdsSize.statusBarHeight,
       alignment: Alignment.centerLeft,
       decoration: BoxDecoration(
         color: c.panel,
         border: Border(top: BorderSide(color: c.border)),
       ),
-      child: Text(
-        parts.join('   ·   '),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(fontSize: HdsType.small, color: run.truncated ? c.warning : c.textMuted),
+      child: SingleChildScrollView(
+        primary: false,
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md),
+        child: DefaultTextStyle.merge(
+          style: context.text.bodySmall?.copyWith(color: c.textMuted),
+          child: Row(
+            children: <Widget>[
+              for (final (i, (text, color)) in parts.indexed) ...<Widget>[
+                if (i > 0) const SizedBox(width: HdsSpace.xl),
+                StatusItem(text: text, color: color),
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -778,6 +982,7 @@ class _LibraryState extends State<_Library> {
       title: 'Clear query history?',
       message: 'All ${widget.ctl.history.length} history entries of this project are deleted. Saved queries are kept.',
       confirm: 'Clear history',
+      destructive: true,
     );
     if (!ok || !mounted) {
       return;
@@ -824,15 +1029,21 @@ class _LibraryState extends State<_Library> {
               itemCount: items.length,
               itemBuilder: (BuildContext context, int i) {
                 final s = items[i];
-                return ListTile(
-                  dense: true,
-                  leading: const Icon(Icons.bookmark_outline, size: 18),
-                  title: Text(s.name, overflow: TextOverflow.ellipsis),
-                  subtitle: Text(ctl.targetName(s.target), overflow: TextOverflow.ellipsis),
-                  onTap: () => ctl.openSaved(s),
+                return _LibraryRow(
+                  icon: Icons.bookmark_outline,
+                  onPressed: () => ctl.openSaved(s),
+                  lines: <Widget>[
+                    Text(s.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: context.text.bodyMedium),
+                    Text(
+                      ctl.targetName(s.target),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.text.bodySmall?.copyWith(color: c.textMuted),
+                    ),
+                  ],
                   trailing: PopupMenuButton<String>(
                     tooltip: 'More',
-                    iconSize: 18,
+                    iconSize: HdsSize.iconMd,
                     onSelected: (String a) => switch (a) {
                       'rename' => unawaited(_rename(s)),
                       'delete' => unawaited(_delete(s)),
@@ -876,15 +1087,12 @@ class _LibraryState extends State<_Library> {
             onChanged: (int i) => setState(() => _history = i == 1),
           ),
           Padding(
-            padding: const EdgeInsets.all(HdsSpace.sm),
+            padding: const EdgeInsets.all(HdsSpace.md),
             child: TextField(
               controller: _filter,
-              style: const TextStyle(fontSize: HdsType.body),
               decoration: const InputDecoration(
-                isDense: true,
-                prefixIcon: Icon(Icons.search, size: 16),
-                prefixIconConstraints: BoxConstraints(minWidth: 30, minHeight: 28),
-                contentPadding: EdgeInsets.symmetric(horizontal: HdsSpace.md, vertical: 7),
+                prefixIcon: Icon(Icons.search, size: HdsSize.iconMd),
+                prefixIconConstraints: BoxConstraints(minWidth: HdsSize.controlHeight, minHeight: HdsSize.iconButton),
                 hintText: 'Filter saved queries and history',
               ),
             ),
@@ -896,6 +1104,34 @@ class _LibraryState extends State<_Library> {
   }
 }
 
+/// A row of the library: an icon, lines of text and, at the end, a button.
+class _LibraryRow extends StatelessWidget {
+  const _LibraryRow({required this.icon, required this.onPressed, required this.lines, this.iconColor, this.trailing});
+
+  final IconData icon;
+  final Color? iconColor;
+  final VoidCallback onPressed;
+  final List<Widget> lines;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) => HdsPressable(
+    onPressed: onPressed,
+    radius: 0,
+    padding: EdgeInsets.fromLTRB(HdsSpace.lg, HdsSpace.sm, trailing == null ? HdsSpace.lg : HdsSpace.xs, HdsSpace.sm),
+    child: Row(
+      children: <Widget>[
+        Icon(icon, size: HdsSize.iconSm, color: iconColor ?? context.hds.textMuted),
+        const SizedBox(width: HdsSpace.md),
+        Expanded(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: lines),
+        ),
+        ?trailing,
+      ],
+    ),
+  );
+}
+
 class _HistoryTile extends StatelessWidget {
   const _HistoryTile({required this.ctl, required this.entry});
 
@@ -905,33 +1141,34 @@ class _HistoryTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.hds;
-    final (IconData icon, Color color) = switch (entry.status) {
-      'ok' => (Icons.check_circle_outline, c.success),
-      'cancelled' => (Icons.stop_circle_outlined, c.warning),
-      _ => (Icons.error_outline, c.danger),
+    final (StatementStatus status, Color color) = switch (entry.status) {
+      'ok' => (StatementStatus.ok, c.success),
+      'cancelled' => (StatementStatus.cancelled, c.warning),
+      _ => (StatementStatus.error, c.danger),
     };
     final firstLine = entry.sql.trim().split('\n').first;
-    final when = entry.startedAt.length >= 19 ? entry.startedAt.substring(0, 19).replaceFirst('T', ' ') : entry.startedAt;
-    final rows = entry.rowCount == null ? '' : ' · ${formatCount(entry.rowCount!.toInt())} rows';
+    final n = entry.rowCount?.toInt();
+    final quiet = context.text.bodySmall?.copyWith(color: c.textMuted);
+    // What the statement was, where it ran and when; its figures at the end.
+    Widget line(String text, String figure, {TextStyle? style}) => Row(
+      children: <Widget>[
+        Expanded(
+          child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: style ?? quiet),
+        ),
+        if (figure.isNotEmpty) ...<Widget>[const SizedBox(width: HdsSpace.md), Text(figure, style: quiet)],
+      ],
+    );
     return Tooltip(
       message: entry.error == null ? entry.sql : '${entry.sql}\n\n${entry.error}',
-      waitDuration: const Duration(milliseconds: 700),
-      child: ListTile(
-        dense: true,
-        leading: Icon(icon, size: 16, color: color),
-        title: Text(
-          firstLine,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: context.mono.copyWith(fontSize: HdsType.small),
-        ),
-        subtitle: Text(
-          '${ctl.targetName(entry.target)} · $when UTC · ${entry.durationMs} ms$rows',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: HdsType.caption),
-        ),
-        onTap: () => ctl.openHistory(entry),
+      child: _LibraryRow(
+        icon: _statusIcon(status),
+        iconColor: color,
+        onPressed: () => ctl.openHistory(entry),
+        lines: <Widget>[
+          line(firstLine, '', style: context.mono.copyWith(fontSize: HdsType.small)),
+          line(ctl.targetName(entry.target), n == null ? '' : '${formatCount(n)} ${n == 1 ? 'row' : 'rows'}'),
+          line(describeTime(entry.startedAt), '${formatCount(entry.durationMs.toInt())} ms'),
+        ],
       ),
     );
   }

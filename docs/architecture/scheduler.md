@@ -40,7 +40,7 @@ Missed-run policies: `{"policy":"skip"}`, `{"policy":"run_latest"}`, `{"policy":
 ## Diagnostics ("why did or didn't this run?")
 
 - `occurrences(trigger_id)`: every decided occurrence, with `decision` and `reason`. The reasons are `due`, `missed; run by the missed-run policy` and `missed; skipped by the missed-run policy`.
-- `events(trigger_id)`: for example `missed_skipped` ("8 missed occurrence(s) between … and … skipped") and `clock_went_back`.
+- `events(trigger_id)`: for example `missed_skipped` ("8 missed occurrences between … and … skipped by the missed-run policy") and `clock_went_back`.
 - `requests(state)` and `transition_request(id, from, to)`: the work queue, with compare-and-set state changes.
 
 ## DST examples (Europe/Berlin)
@@ -147,7 +147,7 @@ Decision record: [ADR-0028](../adr/0028-background-runtime.md). `hds-runtime` (c
 hds-runtime run ──▶ JobService (holder runtime:<pid>:<random>, runtime.sqlite)
    │                  └─ JobHost → RunHost (UnattendedConnections, DuckDB, recipes)
    └─ local socket <data>/runtime/hds-runtime.sock (0600, token)  ◀── app (bridge api/background.rs), `hds-runtime status|stop` (`raise-event` writes runtime.sqlite, then pokes)
-systemd user unit ~/.config/systemd/user/hds-runtime.service ──starts──▶ hds-runtime run --data-dir … --log-dir … --cache-dir …
+systemd user unit ~/.config/systemd/user/hds-runtime.service ──starts──▶ hds-runtime run --data-dir … --log-dir … --cache-dir … --state-dir …
 ```
 
 ### Who leads
@@ -186,10 +186,15 @@ Linux: a systemd user unit, with `Restart=on-failure`.
   - installed but manual;
   - not installed.
 - The app never turns lingering on.
-- A unit not written by the app is left alone.
-- The unit names `hds-runtime` where the app found it only when that place cannot be changed by other users (no folder above it writable by everyone or by another group, all owned by the user or root). When the app runs from an AppImage (`$APPIMAGE`), or the program is in an AppImage's temporary `/tmp/.mount_…` folder or another folder others can change, it is copied to `<data dir>/bin/hds-runtime` (folder and file 0700), through an exclusively created file whose SHA-256 must match the original, and the unit names the copy. If the data folder itself is in a folder others can change, installing is refused with a message. Settings reports a unit (for example one an earlier version wrote) that names a program in such a folder or a missing one; turning the background runtime off and on again rewrites it (F15, HDS-074). The copy is made when the runtime is installed: after updating the AppImage, turn it off and on again to run the new version. The copy has no Python or Spark next to it, so background notebook runs from an AppImage use the interpreter chosen in Notebooks > Python (or `HDS_PYTHON`) and refuse `hds.spark()` unless `HDS_SPARK_HOME`/`HDS_JAVA_HOME` are set.
+- A unit not written by the app is left alone, also when it is not plain text.
+- A unit written by 0.2.1 or older has no `--state-dir`. It works: the state folder is then the data folder. The other way round, `hds-runtime` 0.2.1 does not start from a unit that has it; after going back, turn the background runtime off and on in the app.
+- The unit names `hds-runtime` where the app found it only when that place cannot be changed by other users (no folder above it writable by everyone or by another group, all owned by the user or root). When the app runs from an AppImage (`$APPIMAGE`), or the program is in an AppImage's temporary `/tmp/.mount_…` folder or another folder others can change, it is copied to `<data dir>/bin/hds-runtime` (folder and file 0700), through an exclusively created file whose SHA-256 must match the original, and the unit names the copy. If the data folder itself is in a folder others can change, installing is refused with a message. Settings reports a unit (for example one an earlier version wrote) that names a program in such a folder or a missing one; turning the background runtime off and on again rewrites it (F15, HDS-074). The copy is made when the runtime is installed: after updating the AppImage, turn it off and on again to run the new version. Until then Settings says that a runtime of another version runs the schedules (HDS-248). After an upgrade of the `.deb`, its `postinst` ends a runtime that systemd started again on the replaced program (HDS-249). In the `.deb` the runtime finds the Python and Spark of the app it belongs to (HDS-179). The copy has no Python or Spark next to it, so background notebook runs from an AppImage use the interpreter chosen in Notebooks > Python (or `HDS_PYTHON`) and refuse `hds.spark()` unless `HDS_SPARK_HOME`/`HDS_JAVA_HOME` are set.
 
 macOS (launchd) and Windows (service or Task Scheduler, with a named pipe for IPC) are not built.
+
+### When the data has moved
+
+Before the data of an earlier version is moved, the runtime finishes its runs and stops; afterwards its unit is written again, and it starts again if it did before. A schedule whose published pipeline names the old folder is turned off and its waiting runs are canceled, with the event `paused_by_move`. Correct the pipeline and save the schedule again ([storage-and-migrations.md](storage-and-migrations.md#moving-the-data-of-earlier-versions)).
 
 ### IPC methods
 

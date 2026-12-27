@@ -38,16 +38,34 @@ handuFORGE is a single-process desktop application: a Flutter UI on top of a Rus
 
 ## Storage
 
+Each kind of data has a folder of its own ([ADR-0062](../adr/0062-separate-folders-and-relocation.md)). All code asks `hds_core::AppPaths` for them.
+
+| Folder | Linux | Windows | macOS |
+| --- | --- | --- | --- |
+| Settings | `~/.config/handuforge` | `%LOCALAPPDATA%\handuFORGE\config` | `~/Library/Application Support/com.handu.handuforge/config` |
+| Data | `~/.local/share/handuforge` | `%LOCALAPPDATA%\handuFORGE\data` | `~/Library/Application Support/com.handu.handuforge/data` |
+| State | `~/.local/state/handuforge` | `%LOCALAPPDATA%\handuFORGE\state` | `~/Library/Application Support/com.handu.handuforge/state` |
+| Logs | `~/.local/state/handuforge/logs` | `%LOCALAPPDATA%\handuFORGE\logs` | `~/Library/Logs/handuFORGE` |
+| Cache | `~/.cache/handuforge` | `%LOCALAPPDATA%\handuFORGE\cache` | `~/Library/Caches/com.handu.handuforge` |
+| New projects | `~/handuFORGE` | `%USERPROFILE%\handuFORGE` | `~/handuFORGE` |
+
+Linux follows `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME`. The person can choose another folder for new projects.
+
 | Data | Location | Format |
 | --- | --- | --- |
-| Preferences (including the window layout and the open-tab list), recent projects, update state, connection profiles | `<data dir>/data/app.sqlite` | SQLite, versioned migrations |
-| Saved passwords | OS credential vault, or `<data dir>/data/credentials.vault.json` (encrypted) | see [security.md](security.md) |
-| Logs (local only) | `<data dir>/logs` | daily rolling JSON, 14 files kept |
-| Downloaded updates | `<cache dir>/updates` | verified artifacts |
-| App DB backups | `<data dir>/backups` | SQLite online backups |
+| Preferences (including the window layout and the open-tab list), recent projects, update state, connection profiles, the audit log | `<data>/app.sqlite` | SQLite, versioned migrations |
+| Schedules and run history | `<data>/runtime.sqlite` | SQLite, versioned migrations |
+| Saved passwords | OS credential vault, or `<data>/credentials.vault.json` (encrypted) | see [security.md](security.md) |
+| Warehouses, Python environments | `<data>/warehouses`, `<data>/python-envs` | see [warehouse.md](warehouse.md), [python-environments.md](python-environments.md) |
+| App DB backups | `<data>/backups` | SQLite online backups |
+| Locks of the programs that use the data | `<data>/hosts`, `<data>/runtime` | in the data folder on purpose: programs that agree on the data find the same locks |
+| The chosen folder for new projects | `<config>/locations.json` | JSON |
+| Files of running kernels | `<state>/kernels` | removed when they end |
+| Logs (local only) | `<logs>` | daily rolling JSON, 14 files kept |
+| Downloaded updates, Spark's working files, the `hds` Python module, pip's cache | `<cache>` | can be deleted while the app is closed |
 | Projects | user-chosen folder `*.hdw` | see [project-format.md](project-format.md) |
 
-The data directory is the OS-standard application data directory (`directories::ProjectDirs` for `com / Handu Corporation / handuFORGE`), or `getApplicationSupportDirectory()` on mobile. `HDS_DATA_DIR` overrides it for development and tests. It is never inside the installation directory, so upgrades and reinstalls leave it untouched.
+`HDS_DATA_DIR` puts everything below one folder: `config`, `data`, `state`, `logs`, `cache` and `projects`. No folder is ever inside the installation directory, so upgrades and reinstalls leave them untouched. Data of versions up to 0.2.1 is used where it is until the person lets the app move it ([storage-and-migrations.md](storage-and-migrations.md#moving-the-data-of-earlier-versions)).
 
 ## Concurrency
 
@@ -60,5 +78,6 @@ The data directory is the OS-standard application data directory (`directories::
 ## Related documents
 
 - [data-explorer.md](data-explorer.md) · [connections.md](connections.md) · [project-format.md](project-format.md) · [storage-and-migrations.md](storage-and-migrations.md)
+- [notebooks.md](notebooks.md) · [python-environments.md](python-environments.md) · [data-modeler.md](data-modeler.md) · [pipelines.md](pipelines.md)
 - [network-policy.md](network-policy.md) · [updater.md](updater.md) · [security.md](security.md)
 - [Architecture decision records](../adr/README.md)

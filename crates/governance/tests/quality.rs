@@ -1775,3 +1775,111 @@ fn triggers_ignore_quality_runs_this_computer_did_not_record() {
             .is_empty()
     );
 }
+
+/// The app's data folder moved, with the project in it: what was approved
+/// and recorded here still counts at the new place, and nothing else does.
+#[test]
+fn marks_follow_a_project_this_computer_moved() {
+    use hds_governance::quality::ProjectQualityRuns;
+    use hds_runtime::QualityRuns;
+    let dir = tempfile::tempdir().expect("tmp");
+    let base = dir.path().canonicalize().expect("real");
+    let old = Project::create(&base.join("old"), "P").expect("project");
+    let files = QualityFiles::new(old.root());
+    let save = |name: &str, sql: &str| {
+        let check = Check::CustomSql { sql: sql.into() };
+        files
+            .save_rule(
+                &Rule::new("warehouse:w/main/t", name, check),
+                SqlDialect::Duckdb,
+                Utc::now(),
+            )
+            .expect("save")
+    };
+    let good = save("good", "SELECT 1 WHERE 1 = 0");
+    let forged = save("forged", "SELECT 2");
+    let elsewhere = save("elsewhere", "SELECT 3");
+    let db = old.database();
+    for rule in [&good, &forged, &elsewhere] {
+        store::approve(db, rule, Utc::now()).expect("approve");
+    }
+    let before = Utc::now() - Duration::seconds(5);
+    let run = |rule: &Rule| hds_governance::quality::RuleRun {
+        rule: rule.clone(),
+        at: Utc::now().to_rfc3339(),
+        outcome: hds_governance::quality::Outcome {
+            status: Status::Failed,
+            checked: Some(1),
+            failed: Some(1),
+            observed: String::new(),
+            message: String::new(),
+            duration_ms: 1,
+            sample: None,
+        },
+    };
+    let now = Utc::now().to_rfc3339();
+    let mine = store::record_run(db, &now, &now, "app", &[run(&good)]).expect("run");
+    let other = store::record_run(db, &now, &now, "app", &[run(&good)]).expect("run");
+    db.execute(
+        "UPDATE quality_approvals SET sql_sha256 = 'v3:' || lower(hex(randomblob(32))) WHERE rule_id = ?1",
+        [&forged.id],
+    )
+    .expect("forge");
+    db.execute(
+        "UPDATE quality_runs SET mark = 'v1:' || lower(hex(randomblob(32))) WHERE id = ?1",
+        [other],
+    )
+    .expect("forge");
+    let old_db = old.root().join("metadata.sqlite");
+    let staged = old
+        .copy_to(&base.join("staged.hdw"))
+        .expect("a third place");
+    drop(old);
+    let new_root = base.join("new.hdw");
+    let new_db = new_root.join("metadata.sqlite");
+    // An approval that was made at another place than the old one.
+    {
+        let db = rusqlite::Connection::open(staged.join("metadata.sqlite")).expect("open");
+        store::approve(&db, &elsewhere, Utc::now()).expect("approve at the third place");
+        let kept = |db: &rusqlite::Connection| -> Vec<(String, String)> {
+            db.prepare("SELECT rule_id, sql_sha256 FROM quality_approvals ORDER BY rule_id")
+                .expect("sql")
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .expect("rows")
+                .collect::<Result<_, _>>()
+                .expect("rows")
+        };
+        let was = kept(&db);
+        let done = store::rebind_marks(&db, &old_db, &new_db).expect("rebind");
+        assert_eq!(
+            (done.runs, done.approvals, done.rules_unreadable),
+            (1, 1, None)
+        );
+        for (a, b) in was.iter().zip(kept(&db)) {
+            assert_eq!(*a == b, a.0 != good.id, "{} is left as it is", a.0);
+        }
+        // Nothing is valid for the old place any more.
+        let again = store::rebind_marks(&db, &old_db, &new_db).expect("again");
+        assert_eq!(again, store::Rebound::default());
+    }
+    std::fs::rename(&staged, &new_root).expect("switch");
+
+    let p = Project::open(&new_root).expect("open");
+    let rules = QualityFiles::new(p.root()).rules().expect("rules");
+    let approved = store::approved_rules(p.database(), &rules).expect("approved");
+    assert_eq!(approved.into_iter().collect::<Vec<_>>(), [&*good.id]);
+    let runs = ProjectQualityRuns
+        .finished_since(p.root(), before, 10)
+        .expect("runs");
+    assert_eq!(runs.iter().map(|r| r.id).collect::<Vec<_>>(), [mine]);
+
+    // Rules that cannot be read are said, not taken for unapproved ones.
+    std::fs::write(p.root().join("catalog/quality.json"), "{").expect("damage");
+    let done = store::rebind_marks(p.database(), &new_db, &old_db).expect("rebind");
+    assert!(done.rules_unreadable.is_some() && done.approvals == 0);
+
+    // A database from before there were marks.
+    let plain = rusqlite::Connection::open_in_memory().expect("memory");
+    let done = store::rebind_marks(&plain, &old_db, &new_db).expect("nothing to do");
+    assert_eq!(done, store::Rebound::default());
+}

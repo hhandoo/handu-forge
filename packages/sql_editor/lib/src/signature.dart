@@ -222,16 +222,16 @@ const List<SqlFunctionSignature> _sqlite = <SqlFunctionSignature>[
   SqlFunctionSignature('group_concat', <String>['expression', 'separator'], returns: 'text', summary: 'Values joined with separator'),
 ];
 
-/// Built-in functions for a driver token (`postgres`, `mysql`, `mariadb`,
-/// `sqlite`, `duckdb`), or the common ones for an unknown driver. A curated
-/// set of frequently used functions, not every function of the engine.
-List<SqlFunctionSignature> builtinSqlFunctions(String? driver) => <SqlFunctionSignature>[
+/// Built-in functions of a dialect; for [SqlDialect.generic] the common ones.
+/// A curated set of frequently used functions, not every function of the
+/// engine.
+List<SqlFunctionSignature> builtinSqlFunctions(SqlDialect dialect) => <SqlFunctionSignature>[
   ..._common,
-  ...switch (driver) {
-    'postgres' => <SqlFunctionSignature>[..._postgresAndDuckDb, ..._postgres],
-    'duckdb' => <SqlFunctionSignature>[..._postgresAndDuckDb, ..._duckDb],
-    'mysql' || 'mariadb' => _mysql,
-    'sqlite' => _sqlite,
-    _ => const <SqlFunctionSignature>[],
+  ...switch (dialect) {
+    SqlDialect.postgres => <SqlFunctionSignature>[..._postgresAndDuckDb, ..._postgres],
+    SqlDialect.duckdb => <SqlFunctionSignature>[..._postgresAndDuckDb, ..._duckDb],
+    SqlDialect.mysql => _mysql,
+    SqlDialect.sqlite => _sqlite,
+    SqlDialect.generic => const <SqlFunctionSignature>[],
   },
 ];

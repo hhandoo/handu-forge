@@ -51,6 +51,15 @@ pub struct KernelSpec {
     pub startup_timeout: Duration,
     /// Operating-system limits on the kernel process (D14).
     pub limits: KernelLimits,
+    /// `python` is the interpreter of a protected runtime itself
+    /// ([`Protected::is_base`](crate::target::Protected::is_base)): `%pip`
+    /// is refused there, and no byte code is written into it.
+    pub protected_base: bool,
+    /// The protected runtime `python` runs from, also through an
+    /// environment
+    /// ([`Protected::runtime_of`](crate::target::Protected::runtime_of)).
+    /// The kernel is refused when it is damaged.
+    pub runtime: Option<PathBuf>,
 }
 
 /// Limits the operating system enforces on a kernel process. They are set
@@ -121,6 +130,9 @@ if sys.version_info < (3, 11) or not sys.flags.safe_path:
                      "only from 3.11 are files beside a notebook kept off the import path "
                      "of the Pythons it starts; choose a newer Python in Notebooks > Python"
                      % sys.version_info[:2])
+if not sys.flags.no_user_site:
+    raise SystemExit("hds: this Python would also use packages installed for the user account; "
+                     "the kernel was not started")
 import runpy
 def _hds_block_network():
     import ctypes, os, platform, struct
@@ -313,6 +325,8 @@ pub struct Kernel {
     /// The private folder of the socket files, when the runtime folder's
     /// path is too long for them. Removed with the kernel.
     _socket_dir: Option<tempfile::TempDir>,
+    /// The lock on its environment, until the process has ended.
+    lease: parking_lot::Mutex<Option<crate::lock::EnvLock>>,
 }
 
 /// Where an `ipc` kernel's socket files go: `<runtime>/k-<id>-<n>`, in the
@@ -448,6 +462,39 @@ get_ipython().register_magic_function(_hds_spark_sql, "cell", "spark_sql")
 del _hds_spark_sql
 "#;
 
+/// Variables of the app's own environment that would lead Python or pip to
+/// other packages, or pip to another folder.
+const LEADS_ELSEWHERE: [&str; 11] = [
+    "PYTHONHOME",
+    "PYTHONSTARTUP",
+    "PYTHONUSERBASE",
+    "PYTHONPYCACHEPREFIX",
+    "VIRTUAL_ENV",
+    "CONDA_PREFIX",
+    "__PYVENV_LAUNCHER__",
+    "PIP_USER",
+    "PIP_TARGET",
+    "PIP_PREFIX",
+    "PIP_BREAK_SYSTEM_PACKAGES",
+];
+
+/// A kernel, and every Python it starts, sees the packages of its own
+/// Python and nothing from the user's site folder (HDS-163); without that
+/// folder pip does not fall back to it either. In the protected runtime
+/// itself `%pip` is refused and no byte code is written. Code in a cell can
+/// undo these variables: they prevent accidents, and the file permissions
+/// of the installation are the barrier.
+fn use_only_its_own_packages(cmd: &mut Command, protected_base: bool) {
+    for name in LEADS_ELSEWHERE {
+        cmd.env_remove(name);
+    }
+    cmd.env("PYTHONNOUSERSITE", "1");
+    if protected_base {
+        cmd.env("PIP_REQUIRE_VIRTUALENV", "1")
+            .env("PYTHONDONTWRITEBYTECODE", "1");
+    }
+}
+
 fn to_zmq(frames: Vec<bytes::Bytes>) -> KernelResult<ZmqMessage> {
     ZmqMessage::try_from(frames).map_err(|e| KernelError::Protocol(e.to_string()))
 }
@@ -478,8 +525,22 @@ fn spawn_reader<S>(
     });
 }
 
+/// Windows opens a console window for a console program that an app without
+/// one starts. Closing it would end the kernel.
+fn without_a_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(crate::process::CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 fn log_tail(path: &Path) -> String {
-    let text = fs::read_to_string(path).unwrap_or_default();
+    // Python on Windows writes it in the code page of the system.
+    let bytes = fs::read(path).unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<&str> = text.trim_end().lines().collect();
     lines[lines.len().saturating_sub(10)..].join("\n")
 }
@@ -497,6 +558,11 @@ impl Kernel {
                     .into(),
             ));
         }
+        if let Some(runtime) = &spec.runtime {
+            crate::integrity::before_kernel(runtime)?;
+        }
+        // Held until the kernel is gone: nobody changes its packages.
+        let lease = crate::lock::for_kernel(&spec.python)?;
         create_private_dir(&spec.runtime_dir)?;
         let startup = spec.runtime_dir.join("ipython/profile_default/startup");
         fs::create_dir_all(&startup).map_err(|e| KernelError::io(&startup, e))?;
@@ -555,8 +621,6 @@ impl Kernel {
             .stdin(Stdio::null())
             .stdout(log)
             .stderr(log_err)
-            .env_remove("PYTHONHOME")
-            .env_remove("PYTHONSTARTUP")
             // The kernel exits if the app does.
             .env("JPY_PARENT_PID", std::process::id().to_string())
             // IPython profile and startup scripts of the app's own, not ~/.ipython.
@@ -566,12 +630,14 @@ impl Kernel {
             // or in any Python it starts (BOOTSTRAP checks it took effect).
             .env("PYTHONSAFEPATH", "1")
             .env("HDS_NOTEBOOK_DIR", &spec.cwd);
+        use_only_its_own_packages(&mut cmd, spec.protected_base);
         let pythonpath = std::env::join_paths(&spec.pythonpath)
             .map_err(|e| KernelError::Start(e.to_string()))?;
         cmd.env("PYTHONPATH", pythonpath);
         for (k, v) in &spec.env {
             cmd.env(k, v);
         }
+        without_a_window(&mut cmd);
         let child = cmd.spawn().map_err(|e| {
             let _ = fs::remove_file(&conn_file);
             KernelError::Start(format!("could not run {}: {e}", spec.python.display()))
@@ -719,6 +785,7 @@ impl Kernel {
             refused,
             info: Value::Null,
             _socket_dir: socket_dir,
+            lease: parking_lot::Mutex::new(lease),
         };
         match kernel.handshake(deadline) {
             Ok(info) => {
@@ -825,7 +892,12 @@ impl Kernel {
     }
 
     pub fn is_alive(&self) -> bool {
-        self.exit_status().is_none()
+        let alive = self.exit_status().is_none();
+        if !alive {
+            // A kernel that crashed does not keep its environment locked.
+            *self.lease.lock() = None;
+        }
+        alive
     }
 
     /// Run `code` and wait until the kernel is idle again.
@@ -980,6 +1052,7 @@ impl Kernel {
             let _ = c.kill();
         }
         let _ = c.wait();
+        *self.lease.lock() = None;
         let _ = fs::remove_file(&self.conn_file);
         // ipykernel removes its socket files when it exits, not when stopped.
         for f in self.conn.socket_files() {
@@ -1027,6 +1100,8 @@ mod tests {
             pythonpath: vec![],
             startup_timeout: Duration::from_secs(60),
             limits: KernelLimits::default(),
+            protected_base: false,
+            runtime: None,
         })
     }
 
@@ -1096,11 +1171,46 @@ mod tests {
                 block_network: true,
                 ..Default::default()
             },
+            protected_base: false,
+            runtime: None,
         };
         let e = Kernel::start_with(spec, Transport::Tcp)
             .err()
             .expect("refused");
         assert!(e.to_string().contains("cannot enforce"), "{e}");
+    }
+
+    #[test]
+    fn a_kernels_environment_leads_to_its_own_packages_only() {
+        let value = |cmd: &Command, name: &str| {
+            cmd.get_envs()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        for protected in [false, true] {
+            let mut cmd = Command::new("python3");
+            use_only_its_own_packages(&mut cmd, protected);
+            for name in LEADS_ELSEWHERE {
+                assert_eq!(value(&cmd, name), Some(None), "{name} is removed");
+            }
+            assert_eq!(value(&cmd, "PYTHONNOUSERSITE"), Some(Some("1".into())));
+            let only_protected = protected.then(|| Some("1".to_string()));
+            for name in ["PIP_REQUIRE_VIRTUALENV", "PYTHONDONTWRITEBYTECODE"] {
+                assert_eq!(value(&cmd, name), only_protected, "{name}");
+            }
+        }
+    }
+
+    /// Python on Windows names files in the code page of the system: `ü` is
+    /// one byte, which is not UTF-8.
+    #[test]
+    fn the_end_of_a_log_is_read_in_any_encoding() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let log = dir.path().join("kernel.log");
+        fs::write(&log, b"File C:\\Users\\M\xfcller\\x.py\nImportError: zmq\n").expect("write");
+        let text = log_tail(&log);
+        assert!(text.ends_with("ImportError: zmq"), "{text}");
+        assert_eq!(log_tail(&dir.path().join("none")), "");
     }
 
     #[test]

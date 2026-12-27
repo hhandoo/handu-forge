@@ -104,7 +104,7 @@ pub struct Asset {
     /// `connection:<name>/<database>`. A scan of a source marks the source's
     /// assets it no longer finds as missing.
     pub source: String,
-    /// Where it is, for people: `warehouse sales · main`, a file path…
+    /// Where it is, for people: `warehouse sales, main`, a file path…
     pub location: String,
     /// A short note: a file's format, a pipeline's activity count…
     pub detail: String,
@@ -201,18 +201,18 @@ pub mod keys {
     /// Checks a key that came from outside (the UI, a catalogue file).
     pub fn check(key: &str) -> Result<(), String> {
         let Some((scheme, rest)) = key.split_once(':') else {
-            return Err(format!("{key:?} is not a catalogue key"));
+            return Err(format!("{key:?} is not a catalog key"));
         };
         let known = matches!(
             scheme,
             "warehouse" | "connection" | "file" | "pipeline" | "notebook" | "recipe" | "model"
         );
         if !known || rest.is_empty() {
-            return Err(format!("{key:?} is not a catalogue key"));
+            return Err(format!("{key:?} is not a catalog key"));
         }
         if key.len() > 1024 || key.chars().any(char::is_control) {
             return Err(
-                "catalogue keys are at most 1024 characters, without control characters".into(),
+                "catalog keys are at most 1024 characters, without control characters".into(),
             );
         }
         Ok(())

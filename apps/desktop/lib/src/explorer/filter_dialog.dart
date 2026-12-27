@@ -2,6 +2,7 @@ import 'package:design_system/design_system.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine.dart';
+import 'workspace_parts.dart';
 
 extension FilterOperatorLabels on FilterOperator {
   String get label => switch (this) {
@@ -50,48 +51,54 @@ class _FilterDialogState extends State<FilterDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Add filter'),
-    content: SizedBox(
-      width: 420,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          DropdownButtonFormField<String>(
+  Widget build(BuildContext context) => HdsDialog(
+    title: 'Add filter',
+    width: HdsSize.dialogSm,
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        HdsField(
+          label: 'Column',
+          child: DropdownButtonFormField<String>(
             initialValue: _column,
-            decoration: const InputDecoration(labelText: 'Column'),
+            isExpanded: true,
             items: <DropdownMenuItem<String>>[
               for (final c in widget.columns)
                 DropdownMenuItem<String>(
                   value: c.name,
-                  child: Text('${c.name}  ·  ${c.dataType}', overflow: TextOverflow.ellipsis),
+                  child: ColumnLabel(name: c.name, type: c.dataType),
                 ),
             ],
             onChanged: (String? v) => setState(() => _column = v ?? _column),
           ),
-          const SizedBox(height: HdsSpace.md),
-          DropdownButtonFormField<FilterOperator>(
+        ),
+        const SizedBox(height: HdsSpace.lg),
+        HdsField(
+          label: 'Condition',
+          child: DropdownButtonFormField<FilterOperator>(
             initialValue: _op,
-            decoration: const InputDecoration(labelText: 'Condition'),
+            isExpanded: true,
             items: <DropdownMenuItem<FilterOperator>>[
               for (final o in FilterOperator.values) DropdownMenuItem<FilterOperator>(value: o, child: Text(o.label)),
             ],
             onChanged: (FilterOperator? v) => setState(() => _op = v ?? _op),
           ),
-          if (_op.needsValue) ...<Widget>[
-            const SizedBox(height: HdsSpace.md),
-            TextField(
+        ),
+        if (_op.needsValue) ...<Widget>[
+          const SizedBox(height: HdsSpace.lg),
+          HdsField(
+            label: 'Value',
+            child: TextField(
               key: const ValueKey<String>('filter-value'),
               controller: _value,
               autofocus: true,
-              decoration: const InputDecoration(labelText: 'Value'),
               onChanged: (_) => setState(() {}),
               onSubmitted: (_) => _submit(),
             ),
-          ],
+          ),
         ],
-      ),
+      ],
     ),
     actions: <Widget>[
       TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),

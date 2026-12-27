@@ -11,6 +11,8 @@ dependencies:
   flutter:
     sdk: flutter
   material_ui: ^1.13.0
+  code_editor:
+    path: ../code_editor
   design_system:
     path: ../design_system
 

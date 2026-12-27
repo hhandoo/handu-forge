@@ -1,0 +1,176 @@
+{
+  "format_version": 2,
+  "id": "format2",
+  "name": "Everything",
+  "description": "Imported from the database",
+  "kind": "physical",
+  "dialect": "sqlite",
+  "entities": [
+    {
+      "id": "e1",
+      "name": "customers",
+      "schema": null,
+      "role": "table",
+      "description": "",
+      "columns": [
+        {
+          "id": "e1c1",
+          "name": "id",
+          "data_type": "INTEGER",
+          "nullable": false,
+          "primary_key": true,
+          "unique": false,
+          "default_value": null,
+          "expression": null,
+          "description": "",
+          "native": "sqlite",
+          "identity": {}
+        },
+        {
+          "id": "e1c2",
+          "name": "code",
+          "data_type": "TEXT",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default_value": null,
+          "expression": null,
+          "description": "",
+          "native": "sqlite",
+          "collation": "NOCASE"
+        },
+        {
+          "id": "e1c3",
+          "name": "region",
+          "data_type": "VARCHAR(20)",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default_value": "'EU'",
+          "expression": null,
+          "description": "",
+          "native": "sqlite"
+        },
+        {
+          "id": "e1c4",
+          "name": "label",
+          "data_type": "TEXT",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default_value": null,
+          "expression": "code || region",
+          "description": "",
+          "native": "sqlite",
+          "stored": true
+        }
+      ],
+      "position": {
+        "x": 0.0,
+        "y": 0.0
+      },
+      "uniques": [
+        {
+          "name": "",
+          "columns": [
+            "e1c2",
+            "e1c3"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "by_region",
+          "columns": [
+            "e1c3",
+            "e1c2"
+          ],
+          "unique": false
+        }
+      ],
+      "checks": [
+        {
+          "name": "long",
+          "expression": "length(code) > 1"
+        }
+      ],
+      "notes": [
+        "label is calculated, but the database did not say how; the model has it as a plain column",
+        "The index by_label uses an expression, or an order or collation of its own; it is not in the model"
+      ]
+    },
+    {
+      "id": "e2",
+      "name": "orders",
+      "schema": null,
+      "role": "table",
+      "description": "",
+      "columns": [
+        {
+          "id": "e2c1",
+          "name": "id",
+          "data_type": "INTEGER",
+          "nullable": false,
+          "primary_key": true,
+          "unique": false,
+          "default_value": null,
+          "expression": null,
+          "description": "",
+          "native": "sqlite"
+        },
+        {
+          "id": "e2c2",
+          "name": "customer_id",
+          "data_type": "INTEGER",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default_value": "1",
+          "expression": null,
+          "description": "",
+          "native": "sqlite"
+        },
+        {
+          "id": "e2c3",
+          "name": "changed",
+          "data_type": "DATETIME",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default_value": null,
+          "expression": null,
+          "description": "",
+          "native": "sqlite",
+          "on_update": "CURRENT_TIMESTAMP"
+        }
+      ],
+      "position": {
+        "x": 368.0,
+        "y": 0.0
+      }
+    }
+  ],
+  "relationships": [
+    {
+      "id": "r1",
+      "name": "",
+      "parent": "e1",
+      "child": "e2",
+      "cardinality": "one_to_many",
+      "columns": [
+        {
+          "parent": "e1c1",
+          "child": "e2c2"
+        }
+      ],
+      "on_delete": "set_default",
+      "on_update": "cascade",
+      "origin": "declared"
+    }
+  ],
+  "source": {
+    "database": "main",
+    "schemas": [],
+    "imported_at": "2026-12-26T00:00:00Z"
+  }
+}

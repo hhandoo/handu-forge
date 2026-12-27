@@ -29,8 +29,8 @@ pub use clock::{Clock, ManualClock, SystemClock};
 pub use engine::{Scheduler, SchedulerConfig, TickReport};
 pub use ledger::{
     Committed, DetectedEvent, EventRow, FinishedRun, HistoryRow, Lease, Ledger, LedgerError,
-    LedgerResult, OccurrenceRow, RUNTIME_MIGRATIONS, RaisedEvent, RequestRow, TargetRow,
-    TriggerRow, fmt_time, parse_time,
+    LedgerResult, OccurrenceRow, PAUSED_BY_MOVE, RUNTIME_MIGRATIONS, RaisedEvent, RequestRow,
+    TargetRow, TriggerRow, checkpoint, fmt_time, parse_time, pause_by_move,
 };
 pub use maintenance::{MAX_WINDOWS, MaintenanceWindow, WindowAction, compile_windows};
 pub use policy::{MissedRunPolicy, Plan, TriggerDefinition, plan};

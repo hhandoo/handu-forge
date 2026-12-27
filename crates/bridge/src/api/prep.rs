@@ -20,7 +20,7 @@ use hds_file_engine::stage::Stager;
 use hds_prep::{At, PrepError, Recipe, Source, TableReader, TableSource};
 
 use crate::api::explorer::{rowset, ExportFormatDto, ExportResultDto, RowSetDto, SqlResultDto};
-use crate::state;
+use crate::{export, state};
 
 pub struct RecipeSummaryDto {
     pub id: String,
@@ -166,7 +166,7 @@ fn file_source(path: String, sheet: Option<String>) -> Result<Source> {
         return Ok(Source {
             id: String::new(),
             name: if names.len() > 1 {
-                format!("{} · {sheet}", stem(&file))
+                format!("{}, {sheet}", stem(&file))
             } else {
                 stem(&file)
             },
@@ -279,10 +279,13 @@ pub fn import_recipe_file(path: String) -> Result<String> {
     )?)
 }
 
-/// Write the recipe to a file outside the project. Never replaces a file.
-pub fn export_recipe_file(recipe_json: String, path: String) -> Result<()> {
-    hds_prep::export_recipe(&parse(&recipe_json)?, &PathBuf::from(path))?;
-    Ok(())
+/// Write the recipe to a file outside the project. An existing file is refused
+/// unless `overwrite` says that the person agreed to replace it.
+pub fn export_recipe_file(recipe_json: String, path: String, overwrite: bool) -> Result<()> {
+    let recipe = parse(&recipe_json)?;
+    export::write_with(&path, overwrite, |p| {
+        Ok(hds_prep::export_recipe(&recipe, p)?)
+    })
 }
 
 // ---- running ------------------------------------------------------------------------------

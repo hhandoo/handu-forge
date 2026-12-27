@@ -10,6 +10,7 @@ import '../engine/engine.dart';
 import 'catalog_controller.dart';
 import 'catalog_page.dart' show catalogKindIcon, catalogTime;
 import 'lineage_controller.dart';
+import 'quality_table.dart';
 
 // ---- layout ---------------------------------------------------------------------------------
 
@@ -20,7 +21,7 @@ const double _rowGap = 18;
 const double _margin = 40;
 
 /// Room on each side of a node for its "more" markers, so all of them can be tapped.
-const double _markerRoom = 11;
+const double _markerRoom = 12;
 
 Rect _withMarkerRoom(Rect r) => Rect.fromLTRB(r.left - _markerRoom, r.top, r.right + _markerRoom, r.bottom);
 
@@ -142,7 +143,7 @@ class LineageView extends StatelessWidget {
               FilledButton(
                 key: const ValueKey<String>('lin-choose-empty'),
                 onPressed: () => _chooseFocus(context, controller),
-                child: const Text('Choose Asset…'),
+                child: const Text('Choose asset…'),
               ),
             ],
           );
@@ -150,7 +151,7 @@ class LineageView extends StatelessWidget {
           body = EmptyState(
             key: const ValueKey<String>('lin-none'),
             icon: Icons.link_off,
-            title: 'No lineage for ${_shortName(lin.focus!)}',
+            title: 'No lineage for ${catalogKeyName(lin.focus!)}',
             message:
                 'Nothing is known about where it comes from or goes. Lineage comes from warehouse loads, views, pipeline '
                 'and recipe definitions and runs, notebooks that ran, data models, and links declared here.',
@@ -158,10 +159,10 @@ class LineageView extends StatelessWidget {
               if (lineageDeclarable(lin.focus!))
                 FilledButton(
                   key: const ValueKey<String>('lin-declare-none'),
-                  onPressed: () => _declareFlow(context, controller, lin.focus!, _shortName(lin.focus!)),
-                  child: const Text('Declare Lineage…'),
+                  onPressed: () => _declareFlow(context, controller, lin.focus!, catalogKeyName(lin.focus!)),
+                  child: const Text('Declare lineage…'),
                 ),
-              TextButton(onPressed: () => _chooseFocus(context, controller), child: const Text('Choose Another Asset…')),
+              TextButton(onPressed: () => _chooseFocus(context, controller), child: const Text('Choose another asset…')),
             ],
           );
         } else if (g == null) {
@@ -191,22 +192,12 @@ class LineageView extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             _LineageBar(controller: controller),
-            if (lin.loading) const HdsActivityBar() else const SizedBox(height: 2),
+            if (lin.loading) const HdsActivityBar() else const SizedBox(height: HdsSpace.xxs),
             Expanded(child: body),
           ],
         );
       },
     );
-  }
-}
-
-String _shortName(String key) {
-  final rest = key.contains(':') ? key.substring(key.indexOf(':') + 1) : key;
-  final last = rest.split('/').last;
-  try {
-    return Uri.decodeComponent(last);
-  } on ArgumentError {
-    return last;
   }
 }
 
@@ -223,7 +214,9 @@ class _LineageBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.hds;
     final lin = controller.lineage;
-    final focus = lin.focus == null ? null : (lin.node(lin.focus!)?.name ?? _shortName(lin.focus!));
+    final focus = lin.focus == null ? null : (lin.node(lin.focus!)?.name ?? catalogKeyName(lin.focus!));
+    final graph = lin.graph;
+    final summary = graph == null ? null : '${graph.nodes.length} shown, built ${catalogTime(graph.builtAt)}';
     Widget stepper(String label, String key, int value, void Function(int) set) => Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
@@ -259,42 +252,70 @@ class _LineageBar extends StatelessWidget {
         color: c.panelAlt,
         border: Border(bottom: BorderSide(color: c.border)),
       ),
-      child: Row(
-        children: <Widget>[
-          Tooltip(
-            message: 'Show the lineage of another asset',
-            child: TextButton.icon(
-              key: const ValueKey<String>('lin-choose'),
-              onPressed: () => _chooseFocus(context, controller),
-              icon: const Icon(Icons.center_focus_strong_outlined, size: 16),
-              label: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 220),
-                child: Text(focus ?? 'Choose Asset…', overflow: TextOverflow.ellipsis),
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints box) {
+          // The smallest window has no room for the summary and Rebuild's label.
+          final compact = box.maxWidth < 680;
+          Widget chooser(Widget button) => compact
+              ? Expanded(
+                  child: Align(alignment: Alignment.centerLeft, child: button),
+                )
+              : button;
+          return Row(
+            children: <Widget>[
+              chooser(
+                Tooltip(
+                  message: 'Show the lineage of another asset',
+                  child: TextButton.icon(
+                    key: const ValueKey<String>('lin-choose'),
+                    onPressed: () => _chooseFocus(context, controller),
+                    icon: const Icon(Icons.center_focus_strong_outlined),
+                    label: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 220),
+                      child: Text(focus ?? 'Choose asset…', overflow: TextOverflow.ellipsis),
+                    ),
+                  ),
+                ),
               ),
-            ),
-          ),
-          const ToolbarSeparator(),
-          stepper('Upstream', 'up', lin.up, (int v) => unawaited(lin.setDepth(up: v))),
-          const SizedBox(width: HdsSpace.lg),
-          stepper('Downstream', 'down', lin.down, (int v) => unawaited(lin.setDepth(down: v))),
-          const ToolbarSeparator(),
-          Tooltip(
-            message: 'Reads the project, warehouses and run history again',
-            child: TextButton.icon(
-              key: const ValueKey<String>('lin-rebuild'),
-              onPressed: lin.focus != null && !lin.loading ? () => unawaited(lin.refresh()) : null,
-              icon: const Icon(Icons.refresh, size: 16),
-              label: const Text('Rebuild'),
-            ),
-          ),
-          const Spacer(),
-          if (lin.graph != null)
-            Text(
-              '${lin.graph!.nodes.length} shown · built ${catalogTime(lin.graph!.builtAt)}',
-              key: const ValueKey<String>('lin-summary'),
-              style: TextStyle(color: c.textMuted),
-            ),
-        ],
+              const ToolbarSeparator(),
+              stepper('Upstream', 'up', lin.up, (int v) => unawaited(lin.setDepth(up: v))),
+              const SizedBox(width: HdsSpace.lg),
+              stepper('Downstream', 'down', lin.down, (int v) => unawaited(lin.setDepth(down: v))),
+              const ToolbarSeparator(),
+              if (compact)
+                ToolbarIconButton(
+                  key: const ValueKey<String>('lin-rebuild'),
+                  icon: Icons.refresh,
+                  tooltip: summary == null ? 'Rebuild' : 'Rebuild ($summary)',
+                  onPressed: lin.focus != null && !lin.loading ? () => unawaited(lin.refresh()) : null,
+                )
+              else ...<Widget>[
+                Tooltip(
+                  message: 'Reads the project, warehouses and run history again',
+                  child: TextButton.icon(
+                    key: const ValueKey<String>('lin-rebuild'),
+                    onPressed: lin.focus != null && !lin.loading ? () => unawaited(lin.refresh()) : null,
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Rebuild'),
+                  ),
+                ),
+                const SizedBox(width: HdsSpace.md),
+                Expanded(
+                  child: summary == null
+                      ? const SizedBox.shrink()
+                      : Text(
+                          summary,
+                          key: const ValueKey<String>('lin-summary'),
+                          textAlign: TextAlign.end,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: c.textMuted),
+                        ),
+                ),
+              ],
+            ],
+          );
+        },
       ),
     );
   }
@@ -368,7 +389,7 @@ class _GraphPaneState extends State<_GraphPane> {
     final dy = _viewport.height / 2 - centre.dy * scale;
     _view.value = Matrix4.identity()
       ..translateByDouble(dx, dy, 0, 1)
-      ..scaleByDouble(scale, scale, 1, 1);
+      ..scaleByDouble(scale, scale, scale, 1);
   }
 
   void _zoom(double by) {
@@ -377,7 +398,7 @@ class _GraphPaneState extends State<_GraphPane> {
     final scene = _view.toScene(centre);
     _view.value = Matrix4.identity()
       ..translateByDouble(centre.dx - scene.dx * s, centre.dy - scene.dy * s, 0, 1)
-      ..scaleByDouble(s, s, 1, 1);
+      ..scaleByDouble(s, s, s, 1);
   }
 
   @override
@@ -458,33 +479,43 @@ class _GraphPaneState extends State<_GraphPane> {
                         ),
                       ),
                     ),
+                    // In one row, so the buttons never lie over the legend.
                     Positioned(
                       left: HdsSpace.md,
-                      bottom: HdsSpace.md,
-                      child: _Legend(colors: c),
-                    ),
-                    Positioned(
                       right: HdsSpace.md,
                       bottom: HdsSpace.md,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: c.panel,
-                          borderRadius: BorderRadius.circular(HdsRadius.md),
-                          border: Border.all(color: c.border),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            ToolbarIconButton(icon: Icons.zoom_out, tooltip: 'Zoom out', onPressed: () => _zoom(1 / 1.25)),
-                            ToolbarIconButton(icon: Icons.zoom_in, tooltip: 'Zoom in', onPressed: () => _zoom(1.25)),
-                            ToolbarIconButton(
-                              key: const ValueKey<String>('lin-centre'),
-                              icon: Icons.filter_center_focus,
-                              tooltip: 'Centre on the focus',
-                              onPressed: () => _centre(layout, g.focus),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: <Widget>[
+                          Expanded(
+                            child: Align(
+                              alignment: Alignment.bottomLeft,
+                              heightFactor: 1,
+                              child: _Legend(colors: c),
                             ),
-                          ],
-                        ),
+                          ),
+                          const SizedBox(width: HdsSpace.md),
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: c.panel,
+                              borderRadius: BorderRadius.circular(HdsRadius.md),
+                              border: Border.all(color: c.border),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                ToolbarIconButton(icon: Icons.zoom_out, tooltip: 'Zoom out', onPressed: () => _zoom(1 / 1.25)),
+                                ToolbarIconButton(icon: Icons.zoom_in, tooltip: 'Zoom in', onPressed: () => _zoom(1.25)),
+                                ToolbarIconButton(
+                                  key: const ValueKey<String>('lin-centre'),
+                                  icon: Icons.filter_center_focus,
+                                  tooltip: 'Center on the focus',
+                                  onPressed: () => _centre(layout, g.focus),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
@@ -530,12 +561,12 @@ class _Note extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.sm),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.08),
+        color: tone.tint(c),
         border: Border(bottom: BorderSide(color: c.border)),
       ),
       child: Row(
         children: <Widget>[
-          Icon(tone == HdsTone.warning ? Icons.warning_amber_rounded : Icons.info_outline, size: 16, color: color),
+          Icon(tone == HdsTone.warning ? Icons.warning_amber_rounded : Icons.info_outline, size: HdsSize.iconMd, color: color),
           const SizedBox(width: HdsSpace.md),
           Expanded(child: Text(text)),
         ],
@@ -662,7 +693,9 @@ class _NodeCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.hds;
-    final radius = BorderRadius.circular(node.process ? lineageNodeHeight / 2 : HdsRadius.lg);
+    // Round ends mark what runs, corners what holds data.
+    final radius = node.process ? lineageNodeHeight / 2 : HdsRadius.md;
+    final borderWidth = selected || focus ? 2.0 : 1.0;
     final border = node.missing
         ? c.danger
         : selected
@@ -670,24 +703,29 @@ class _NodeCard extends StatelessWidget {
         : (lit != null ? c.accent : (node.catalogued ? c.borderStrong : c.textSubtle));
     final subtitle = lit != null && lit!.isNotEmpty
         ? lit!.join(', ')
-        : <String>[lineageKindLabel(node.kind), if (node.location.isNotEmpty) node.location].join(' · ');
+        : <String>[lineageKindLabel(node.kind), if (node.location.isNotEmpty) catalogPlace(node.key, node.location)].join(', ');
     final card = Opacity(
       opacity: dimmed ? 0.4 : 1,
-      child: Material(
-        color: focus ? c.accentSoft : (node.process ? c.panelAlt : c.panel),
-        shape: RoundedRectangleBorder(
-          borderRadius: radius,
-          side: BorderSide(color: border, width: selected || focus ? 2 : 1),
+      // The border is around the pressable, not over it: it would hide the focus ring.
+      child: Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(radius),
+          border: Border.all(color: border, width: borderWidth),
         ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
+        child: HdsPressable(
+          onPressed: onTap,
           onDoubleTap: focus ? null : onFocus,
-          child: Padding(
-            padding: EdgeInsets.symmetric(horizontal: node.process ? HdsSpace.lg : HdsSpace.md),
+          selected: selected,
+          radius: radius - borderWidth,
+          fill: focus ? c.selection : c.panel,
+          hoverColor: c.hover,
+          semanticsLabel:
+              '${lineageKindLabel(node.kind)} ${node.name}${node.location.isEmpty ? '' : ', ${catalogPlace(node.key, node.location)}'}${focus ? ', focus' : ''}${node.notes.isNotEmpty ? ', may be incomplete' : ''}',
+          padding: EdgeInsets.symmetric(horizontal: node.process ? HdsSpace.lg : HdsSpace.md),
+          child: ExcludeSemantics(
             child: Row(
               children: <Widget>[
-                Icon(lineageKindIcon(node.kind), size: 18, color: node.missing ? c.danger : (focus ? c.accent : c.textMuted)),
+                Icon(lineageKindIcon(node.kind), size: HdsSize.iconMd, color: node.missing ? c.danger : (focus ? c.accent : c.textMuted)),
                 const SizedBox(width: HdsSpace.md),
                 Expanded(
                   child: Column(
@@ -716,7 +754,12 @@ class _NodeCard extends StatelessWidget {
                 if (node.notes.isNotEmpty)
                   Tooltip(
                     message: 'Its lineage may be incomplete',
-                    child: Icon(Icons.error_outline, key: ValueKey<String>('lin-incomplete-${node.key}'), size: 16, color: c.warning),
+                    child: Icon(
+                      Icons.error_outline,
+                      key: ValueKey<String>('lin-incomplete-${node.key}'),
+                      size: HdsSize.iconMd,
+                      color: c.warning,
+                    ),
                   ),
               ],
             ),
@@ -727,38 +770,33 @@ class _NodeCard extends StatelessWidget {
     Widget more(String side, bool left) => Positioned(
       left: left ? 0 : null,
       right: left ? null : 0,
-      top: lineageNodeHeight / 2 - 11,
-      child: Tooltip(
-        message: 'More ${left ? 'upstream' : 'downstream'}: focus here to see it',
-        child: InkWell(
-          key: ValueKey<String>('lin-more-$side-${node.key}'),
-          onTap: onFocus,
-          customBorder: const CircleBorder(),
-          child: Container(
-            width: 22,
-            height: 22,
-            decoration: BoxDecoration(
-              color: c.panel,
-              shape: BoxShape.circle,
-              border: Border.all(color: c.borderStrong),
-            ),
-            child: Icon(Icons.more_horiz, size: 14, color: c.textMuted),
+      top: lineageNodeHeight / 2 - _markerRoom,
+      child: HdsPressable(
+        key: ValueKey<String>('lin-more-$side-${node.key}'),
+        onPressed: onFocus,
+        tooltip: 'More ${left ? 'upstream' : 'downstream'}: focus here to see it',
+        semanticsLabel: 'More ${left ? 'upstream' : 'downstream'} of ${node.name}',
+        radius: _markerRoom,
+        fill: c.panel,
+        child: Container(
+          width: _markerRoom * 2,
+          height: _markerRoom * 2,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(color: c.borderStrong),
           ),
+          child: Icon(Icons.more_horiz, size: HdsSize.iconSm, color: c.textMuted),
         ),
       ),
     );
-    return Semantics(
-      label: '${lineageKindLabel(node.kind)} ${node.name}${focus ? ', focus' : ''}${node.notes.isNotEmpty ? ', may be incomplete' : ''}',
-      selected: selected,
-      child: Stack(
-        key: ValueKey<String>('lin-node-${node.key}'),
-        clipBehavior: Clip.none,
-        children: <Widget>[
-          Positioned(left: _markerRoom, right: _markerRoom, top: 0, bottom: 0, child: card),
-          if (node.moreUpstream && !focus) more('up', true),
-          if (node.moreDownstream && !focus) more('down', false),
-        ],
-      ),
+    return Stack(
+      key: ValueKey<String>('lin-node-${node.key}'),
+      clipBehavior: Clip.none,
+      children: <Widget>[
+        Positioned(left: _markerRoom, right: _markerRoom, top: 0, bottom: 0, child: card),
+        if (node.moreUpstream && !focus) more('up', true),
+        if (node.moreDownstream && !focus) more('down', false),
+      ],
     );
   }
 }
@@ -779,10 +817,11 @@ class _Legend extends StatelessWidget {
         borderRadius: BorderRadius.circular(HdsRadius.md),
         border: Border.all(color: c.border),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
+      child: Wrap(
+        spacing: HdsSpace.lg,
+        runSpacing: HdsSpace.xs,
         children: <Widget>[
-          for (final e in LineageEvidence.values.reversed) ...<Widget>[
+          for (final e in LineageEvidence.values.reversed)
             Tooltip(
               message: lineageEvidenceHelp(e),
               child: Row(
@@ -790,18 +829,24 @@ class _Legend extends StatelessWidget {
                 children: <Widget>[
                   CustomPaint(size: const Size(26, 10), painter: _SamplePainter(_evidenceColor(c, e), _dashes(e))),
                   const SizedBox(width: HdsSpace.xs),
-                  Text(lineageEvidenceLabel(e), style: const TextStyle(fontSize: HdsType.caption)),
+                  Flexible(
+                    child: Text(lineageEvidenceLabel(e), style: const TextStyle(fontSize: HdsType.caption)),
+                  ),
                 ],
               ),
             ),
-            const SizedBox(width: HdsSpace.lg),
-          ],
-          Icon(Icons.error_outline, size: 14, color: c.warning),
-          const SizedBox(width: HdsSpace.xs),
-          const Text('May be incomplete', style: TextStyle(fontSize: HdsType.caption)),
-          const SizedBox(width: HdsSpace.lg),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(Icons.error_outline, size: HdsSize.iconSm, color: c.warning),
+              const SizedBox(width: HdsSpace.xs),
+              const Flexible(
+                child: Text('May be incomplete', style: TextStyle(fontSize: HdsType.caption)),
+              ),
+            ],
+          ),
           Text(
-            'Italic: not in the catalogue',
+            'Italic: not in the catalog',
             style: TextStyle(fontSize: HdsType.caption, color: c.textMuted),
           ),
         ],
@@ -861,7 +906,7 @@ class _NodeDetail extends StatelessWidget {
       children: <Widget>[
         Row(
           children: <Widget>[
-            IconTile(icon: lineageKindIcon(n.kind), size: 30),
+            IconTile(icon: lineageKindIcon(n.kind)),
             const SizedBox(width: HdsSpace.md),
             Expanded(
               child: Column(
@@ -869,7 +914,7 @@ class _NodeDetail extends StatelessWidget {
                 children: <Widget>[
                   SelectableText(n.name, key: const ValueKey<String>('lin-detail-name'), style: context.text.titleSmall),
                   Text(
-                    <String>[lineageKindLabel(n.kind), if (n.location.isNotEmpty) n.location].join(' · '),
+                    <String>[lineageKindLabel(n.kind), if (n.location.isNotEmpty) catalogPlace(n.key, n.location)].join(', '),
                     style: TextStyle(color: c.textMuted, fontSize: HdsType.caption),
                   ),
                 ],
@@ -884,7 +929,7 @@ class _NodeDetail extends StatelessWidget {
           children: <Widget>[
             if (n.key == g.focus) const StatusBadge(label: 'Focus', tone: HdsTone.accent),
             if (n.process) const StatusBadge(label: 'Process'),
-            if (!n.catalogued) const StatusBadge(label: 'Not in the catalogue'),
+            if (!n.catalogued) const StatusBadge(label: 'Not in the catalog'),
             if (n.missing) const StatusBadge(label: 'Missing', tone: HdsTone.danger),
             if (n.notes.isNotEmpty) const StatusBadge(label: 'May be incomplete', tone: HdsTone.warning),
           ],
@@ -898,7 +943,7 @@ class _NodeDetail extends StatelessWidget {
               OutlinedButton(
                 key: const ValueKey<String>('lin-focus-here'),
                 onPressed: () => unawaited(lin.show(n.key)),
-                child: const Text('Focus Here'),
+                child: const Text('Focus here'),
               ),
             if (n.catalogued)
               OutlinedButton(
@@ -910,7 +955,7 @@ class _NodeDetail extends StatelessWidget {
               OutlinedButton(
                 key: const ValueKey<String>('lin-declare'),
                 onPressed: lin.saving ? null : () => _declareFlow(context, controller, n.key, n.name),
-                child: const Text('Declare Lineage…'),
+                child: const Text('Declare lineage…'),
               ),
           ],
         ),
@@ -919,14 +964,14 @@ class _NodeDetail extends StatelessWidget {
           Container(
             padding: const EdgeInsets.all(HdsSpace.md),
             decoration: BoxDecoration(
-              color: c.warning.withValues(alpha: 0.08),
+              color: HdsTone.warning.tint(c),
               borderRadius: BorderRadius.circular(HdsRadius.md),
               border: Border.all(color: c.warning.withValues(alpha: 0.3)),
             ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Icon(Icons.error_outline, size: 16, color: c.warning),
+                Icon(Icons.error_outline, size: HdsSize.iconMd, color: c.warning),
                 const SizedBox(width: HdsSpace.sm),
                 Expanded(child: Text(note)),
               ],
@@ -975,7 +1020,7 @@ class _Heading extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Text(text, style: const TextStyle(fontWeight: FontWeight.w600)),
+          Text(text, style: context.text.titleSmall),
           if (help != null)
             Text(
               help!,
@@ -1022,8 +1067,10 @@ class _Links extends StatelessWidget {
                   Row(
                     children: <Widget>[
                       Expanded(
-                        child: InkWell(
-                          onTap: () => controller.select(other(e)),
+                        child: HdsPressable(
+                          onPressed: () => controller.select(other(e)),
+                          radius: HdsRadius.sm,
+                          padding: const EdgeInsets.symmetric(horizontal: HdsSpace.xs, vertical: HdsSpace.xxs),
                           child: Text(
                             controller.node(other(e))?.name ?? other(e),
                             maxLines: 1,
@@ -1121,7 +1168,7 @@ class _ColumnFlows extends StatelessWidget {
                     children: <Widget>[
                       Text('${name(f.from)}.${f.fromColumn} → ${name(f.to)}.${f.toColumn}'),
                       Text(
-                        '${f.direct ? 'Copied as is' : 'Computed from it'} · ${f.via}',
+                        '${f.direct ? 'Copied as is' : 'Computed from it'}, ${f.via}',
                         style: TextStyle(color: c.textMuted, fontSize: HdsType.caption),
                       ),
                     ],
@@ -1183,7 +1230,7 @@ class _AssetPickerState extends State<_AssetPicker> {
         .where(
           (CatalogHitDto h) =>
               !widget.exclude.contains(h.key) &&
-              (f.isEmpty || h.name.toLowerCase().contains(f) || h.location.toLowerCase().contains(f) || h.key.toLowerCase() == f),
+              (catalogMatches(f, key: h.key, name: h.name, location: h.location) || h.key.toLowerCase() == f),
         )
         .toList();
     // A key typed in full (for something not in this computer's catalogue).
@@ -1199,7 +1246,7 @@ class _AssetPickerState extends State<_AssetPicker> {
           decoration: const InputDecoration(
             isDense: true,
             hintText: 'Filter by name or place, or type a key such as file:exports/out.csv',
-            prefixIcon: Icon(Icons.search, size: 16),
+            prefixIcon: Icon(Icons.search, size: HdsSize.iconMd),
           ),
         ),
         const SizedBox(height: HdsSpace.sm),
@@ -1216,14 +1263,14 @@ class _AssetPickerState extends State<_AssetPicker> {
                         dense: true,
                         selected: widget.selected == typed,
                         selectedTileColor: c.selection,
-                        leading: const Icon(Icons.key, size: 18),
+                        leading: const Icon(Icons.key),
                         title: Text('Use the key “$typed”'),
-                        onTap: () => widget.onSelect(typed, _shortName(typed)),
+                        onTap: () => widget.onSelect(typed, catalogKeyName(typed)),
                       ),
                     if (shown.isEmpty && !typedKey)
                       Padding(
                         padding: const EdgeInsets.all(HdsSpace.lg),
-                        child: Text('Nothing in the catalogue matches.', style: TextStyle(color: c.textMuted)),
+                        child: Text('Nothing in the catalog matches.', style: TextStyle(color: c.textMuted)),
                       ),
                     for (final h in shown)
                       ListTile(
@@ -1231,10 +1278,10 @@ class _AssetPickerState extends State<_AssetPicker> {
                         dense: true,
                         selected: widget.selected == h.key,
                         selectedTileColor: c.selection,
-                        leading: Icon(catalogKindIcon(h.kind), size: 18),
+                        leading: Icon(catalogKindIcon(h.kind)),
                         title: Text(h.name),
                         subtitle: Text(
-                          <String>[catalogKindLabel(h.kind), if (h.location.isNotEmpty) h.location].join(' · '),
+                          <String>[catalogKindLabel(h.kind), if (h.location.isNotEmpty) catalogPlace(h.key, h.location)].join(', '),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -1261,10 +1308,11 @@ class _ChooseAssetDialogState extends State<_ChooseAssetDialog> {
   String? _selected;
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Show the lineage of'),
+  Widget build(BuildContext context) => HdsDialog(
+    title: 'Show the lineage of',
+    width: HdsSize.dialogLg,
+    scrollable: false,
     content: SizedBox(
-      width: 520,
       height: 400,
       child: _AssetPicker(
         engine: widget.engine,
@@ -1277,7 +1325,7 @@ class _ChooseAssetDialogState extends State<_ChooseAssetDialog> {
       FilledButton(
         key: const ValueKey<String>('lin-choose-confirm'),
         onPressed: _selected == null ? null : () => Navigator.of(context).pop(_selected),
-        child: const Text('Show Lineage'),
+        child: const Text('Show lineage'),
       ),
     ],
   );
@@ -1303,7 +1351,7 @@ class _DeclareDialogState extends State<_DeclareDialog> {
 
   static const int _max = 50;
 
-  String _label(String key) => _names[key] ?? _shortName(key);
+  String _label(String key) => _names[key] ?? catalogKeyName(key);
 
   void _add(List<String> to) {
     final k = _picked;
@@ -1322,7 +1370,7 @@ class _DeclareDialogState extends State<_DeclareDialog> {
     Widget list(String title, String help, List<String> keys, String side) => Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+        Text(title, style: context.text.titleSmall),
         Text(
           help,
           style: TextStyle(color: c.textMuted, fontSize: HdsType.caption),
@@ -1349,23 +1397,35 @@ class _DeclareDialogState extends State<_DeclareDialog> {
       ],
     );
     final canAdd = _picked != null;
-    return AlertDialog(
-      title: Text('Declare the lineage of ${widget.name}'),
+    return HdsDialog(
+      title: 'Declare the lineage of ${widget.name}',
+      width: HdsSize.dialogLg,
+      scrollable: false,
       content: SizedBox(
-        width: 600,
         height: 500,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             Text(
               'Write down links the app cannot see, such as what a notebook\'s Python code reads, or a file another '
-              'tool exports. They are kept in the project\'s catalogue and shown as declared.',
+              'tool exports. They are kept in the project\'s catalog and shown as declared.',
               style: TextStyle(color: c.textMuted),
             ),
             const SizedBox(height: HdsSpace.md),
-            list('Comes from', 'What it is made from', _up, 'up'),
-            const SizedBox(height: HdsSpace.md),
-            list('Feeds', 'What is made from it', _down, 'down'),
+            // Up to 50 links on each side: they scroll, so the list below keeps its room.
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 180),
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    list('Comes from', 'What it is made from', _up, 'up'),
+                    const SizedBox(height: HdsSpace.md),
+                    list('Feeds', 'What is made from it', _down, 'down'),
+                  ],
+                ),
+              ),
+            ),
             const Divider(height: HdsSpace.xl),
             Expanded(
               child: _AssetPicker(
@@ -1391,14 +1451,14 @@ class _DeclareDialogState extends State<_DeclareDialog> {
                 OutlinedButton.icon(
                   key: const ValueKey<String>('lin-decl-add-up'),
                   onPressed: canAdd ? () => _add(_up) : null,
-                  icon: const Icon(Icons.arrow_back, size: 16),
-                  label: const Text('Comes From'),
+                  icon: const Icon(Icons.arrow_back),
+                  label: const Text('Comes from'),
                 ),
                 const SizedBox(width: HdsSpace.sm),
                 OutlinedButton.icon(
                   key: const ValueKey<String>('lin-decl-add-down'),
                   onPressed: canAdd ? () => _add(_down) : null,
-                  icon: const Icon(Icons.arrow_forward, size: 16),
+                  icon: const Icon(Icons.arrow_forward),
                   label: const Text('Feeds'),
                 ),
               ],

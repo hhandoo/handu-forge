@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use hds_kernel::Protected;
 use hds_kernel::env::EnvStore;
 
 fn python_or_skip() -> Option<PathBuf> {
@@ -69,7 +70,7 @@ with tarfile.open(out, mode) as t:
 fn a_requirement_named_like_an_archive_is_never_built_from_the_working_folder() {
     let Some(py) = python_or_skip() else { return };
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = EnvStore::new(dir.path().join("envs"));
+    let store = EnvStore::new(dir.path().join("envs"), Protected::default());
     store.create("work", &py, false).expect("create");
 
     // The app's working folder (for example a cloned project) holds the

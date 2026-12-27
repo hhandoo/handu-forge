@@ -238,6 +238,8 @@ SaveConnectionRequest pgRequest(String name, {String? password}) => SaveConnecti
     readOnly: false,
     connectTimeoutSecs: 15,
     queryTimeoutSecs: 0,
+    auth: '',
+    options: <OptionDto>[],
   ),
   favorite: false,
   tags: const <String>[],
@@ -246,6 +248,14 @@ SaveConnectionRequest pgRequest(String name, {String? password}) => SaveConnecti
   password: password,
   passwordStore: 'os',
 );
+
+/// The form for a new connection, with the type that is offered first.
+Future<void> openNewConnection(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('New connection'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(const Key('editor.continue')));
+  await tester.pumpAndSettle();
+}
 
 void main() {
   group('Connections', () {
@@ -294,8 +304,7 @@ void main() {
       FlutterMemoryAllocations.instance.addListener(track);
       addTearDown(() => FlutterMemoryAllocations.instance.removeListener(track));
 
-      await tester.tap(find.text('New Connection'));
-      await tester.pumpAndSettle();
+      await openNewConnection(tester);
       expect(find.byKey(const Key('editor.password')), findsOneWidget);
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
@@ -309,8 +318,7 @@ void main() {
       final scope = await pumpApp(tester, FakeEngine(), dialogs: dialogs);
       scope.app.setWorkspace(Workspace.connections);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('New Connection'));
-      await tester.pumpAndSettle();
+      await openNewConnection(tester);
       await tester.ensureVisible(find.byIcon(Icons.folder_open).first);
       await tester.tap(find.byIcon(Icons.folder_open).first);
       await tester.pump();
@@ -340,10 +348,10 @@ void main() {
       final scope = await pumpApp(tester, engine);
       scope.app.setWorkspace(Workspace.connections);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('New Connection'));
-      await tester.pumpAndSettle();
+      await openNewConnection(tester);
       await tester.enterText(find.byKey(const Key('editor.name')), 'Orders DB');
       await tester.enterText(find.byKey(const Key('editor.host')), 'db.local');
+      await tester.enterText(find.byKey(const Key('editor.user')), 'me');
       await tester.tap(find.byKey(const Key('editor.save')));
       await tester.pumpAndSettle();
       final saved = engine.profiles.values.single;
@@ -483,7 +491,7 @@ void main() {
       await tester.tap(find.byTooltip('Cancel export'));
       await tester.pumpAndSettle();
       expect(engine.datasetCancels, 1, reason: "the dataset's work is interrupted");
-      expect(scope.app.notifications.records.first.notice.message, 'Export cancelled. Nothing was written to /out/people.csv.');
+      expect(scope.app.notifications.records.first.notice.message, 'Export canceled. Nothing was written to /out/people.csv.');
       expect(find.byTooltip('Cancel export'), findsNothing);
       expect(engine.written, isEmpty);
 
@@ -527,12 +535,12 @@ void main() {
     testWidgets('HDS-025: the macOS menu bar has a Network menu with Offline Mode', (WidgetTester tester) async {
       var toggled = 0;
       final menus = platformMenus(<AppCommand>[
-        AppCommand(id: 'net.offline', category: 'Network', label: 'Enable Offline Mode', run: () => toggled++),
+        AppCommand(id: 'net.offline', category: 'Network', label: 'Enable offline mode', run: () => toggled++),
         AppCommand(id: 'help.about', category: 'Help', label: 'About handuFORGE', run: () {}),
       ]);
       final network = menus.whereType<PlatformMenu>().singleWhere((PlatformMenu m) => m.label == 'Network');
       final item = network.menus.cast<PlatformMenuItem>().single;
-      expect(item.label, 'Enable Offline Mode');
+      expect(item.label, 'Enable offline mode');
       item.onSelected!();
       expect(toggled, 1);
 
@@ -541,7 +549,7 @@ void main() {
       await pressPrimary(tester, LogicalKeyboardKey.keyK);
       await tester.enterText(find.byType(TextField).last, 'Offline');
       await tester.pumpAndSettle();
-      expect(find.textContaining('Enable Offline Mode'), findsOneWidget);
+      expect(find.textContaining('Enable offline mode'), findsOneWidget);
       expect(find.textContaining('Network'), findsWidgets);
       expect(scope.app.network.offlineMode, isFalse);
     });

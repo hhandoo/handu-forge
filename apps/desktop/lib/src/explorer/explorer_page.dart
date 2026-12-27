@@ -13,6 +13,7 @@ import 'explorer_controller.dart';
 import 'explorer_tabs.dart';
 import 'export_flow.dart';
 import 'filter_dialog.dart';
+import 'workspace_parts.dart';
 
 /// Data Explorer workspace: session file list on the left, tabbed viewers
 /// on the right. All state lives in [ExplorerController] and the tab models;
@@ -77,29 +78,37 @@ class _FilesPanel extends StatelessWidget {
                     itemBuilder: (BuildContext context, int i) {
                       final path = explorer.sessionFiles[i];
                       final isActive = explorer.activeTab?.path == path;
-                      return Tooltip(
-                        message: path,
-                        waitDuration: const Duration(milliseconds: 600),
-                        child: ListTile(
-                          dense: true,
-                          visualDensity: VisualDensity.compact,
-                          selected: isActive,
-                          leading: const Icon(Icons.description_outlined, size: HdsSize.iconSm),
-                          title: Text(_baseName(path), overflow: TextOverflow.ellipsis),
-                          onTap: () => explorer.openFile(path),
-                          trailing: PopupMenuButton<String>(
-                            tooltip: 'More',
-                            iconSize: HdsSize.iconSm,
-                            onSelected: (String v) {
-                              if (v == 'query') {
-                                explorer.queryFile(path);
-                              } else if (v == 'copy') {
-                                Clipboard.setData(ClipboardData(text: path));
-                              }
-                            },
-                            itemBuilder: (_) => const <PopupMenuEntry<String>>[
-                              PopupMenuItem<String>(value: 'query', child: Text('Query in SQL console')),
-                              PopupMenuItem<String>(value: 'copy', child: Text('Copy path')),
+                      return HdsPressable(
+                        key: ValueKey<String>('explorer-file-$path'),
+                        tooltip: path,
+                        selected: isActive,
+                        marker: true,
+                        radius: 0,
+                        padding: const EdgeInsets.only(left: HdsSpace.lg, right: HdsSpace.xs),
+                        onPressed: () => explorer.openFile(path),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minHeight: HdsSize.rowHeight),
+                          child: Row(
+                            children: <Widget>[
+                              Icon(Icons.description_outlined, size: HdsSize.iconSm, color: c.textMuted),
+                              const SizedBox(width: HdsSpace.sm),
+                              Expanded(child: Text(_baseName(path), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                              PopupMenuButton<String>(
+                                tooltip: 'More',
+                                padding: EdgeInsets.zero,
+                                icon: const Icon(Icons.more_horiz, size: HdsSize.iconMd),
+                                onSelected: (String v) {
+                                  if (v == 'query') {
+                                    explorer.queryFile(path);
+                                  } else if (v == 'copy') {
+                                    Clipboard.setData(ClipboardData(text: path));
+                                  }
+                                },
+                                itemBuilder: (_) => const <PopupMenuEntry<String>>[
+                                  PopupMenuItem<String>(value: 'query', child: Text('Query in SQL console')),
+                                  PopupMenuItem<String>(value: 'copy', child: Text('Copy path')),
+                                ],
+                              ),
                             ],
                           ),
                         ),
@@ -127,15 +136,11 @@ class _TabsArea extends StatelessWidget {
     if (tab == null) {
       return EmptyState(
         icon: Icons.travel_explore,
-        title: 'Data Explorer',
+        title: 'Data explorer',
         message: 'Open a local file to inspect its schema and browse its rows, or start a SQL console to query files with DuckDB.',
         actions: <Widget>[
-          FilledButton.icon(
-            onPressed: a.openDataFile,
-            icon: const Icon(Icons.file_open_outlined, size: 16),
-            label: const Text('Open Data File'),
-          ),
-          OutlinedButton.icon(onPressed: a.newSqlConsole, icon: const Icon(Icons.terminal, size: 16), label: const Text('New SQL Console')),
+          FilledButton.icon(onPressed: a.openDataFile, icon: const Icon(Icons.file_open_outlined), label: const Text('Open data file')),
+          OutlinedButton.icon(onPressed: a.newSqlConsole, icon: const Icon(Icons.terminal), label: const Text('New SQL console')),
         ],
       );
     }
@@ -193,6 +198,22 @@ class _TabStrip extends StatelessWidget {
   );
 }
 
+/// Why a view has nothing to show, in place of its content.
+class _Problem extends StatelessWidget {
+  const _Problem(this.message);
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: SingleChildScrollView(
+      primary: false,
+      padding: const EdgeInsets.all(HdsSpace.lg),
+      child: SelectableText(message, style: TextStyle(color: context.hds.danger)),
+    ),
+  );
+}
+
 // ---- tabular dataset --------------------------------------------------------
 
 class _DatasetView extends StatefulWidget {
@@ -227,7 +248,6 @@ class _DatasetViewState extends State<_DatasetView> {
   Widget build(BuildContext context) {
     final t = widget.tab;
     final o = t.opened;
-    final c = context.hds;
     final explorer = AppScope.of(context).explorer;
     final grid = DataGrid(
       key: ValueKey<PagedGridSource>(t.source),
@@ -239,74 +259,62 @@ class _DatasetViewState extends State<_DatasetView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        HdsToolbar(
-          children: <Widget>[
-            SizedBox(
-              width: 280,
-              height: 26,
-              child: TextField(
-                controller: _search,
-                onChanged: t.setSearch,
-                style: const TextStyle(fontSize: HdsType.body),
-                decoration: InputDecoration(
-                  isDense: true,
-                  hintText: 'Search all columns',
-                  prefixIcon: const Icon(Icons.search, size: 16),
-                  prefixIconConstraints: const BoxConstraints(minWidth: 28),
-                  suffixIcon: _search.text.isEmpty
-                      ? null
-                      : IconButton(
-                          tooltip: 'Clear search',
-                          iconSize: 14,
-                          icon: const Icon(Icons.close),
-                          onPressed: () {
-                            _search.clear();
-                            t.setSearch('');
-                          },
-                        ),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm),
-                  border: const OutlineInputBorder(),
-                ),
+        FittedToolbar(
+          minWidth: 340,
+          builder: (BuildContext context, double width) {
+            final labels = width >= 800;
+            final search = ToolbarSearch(controller: _search, hint: 'Search all columns', onChanged: t.setSearch);
+            return <Widget>[
+              if (labels) SizedBox(width: 280, child: search) else Expanded(child: search),
+              const ToolbarSeparator(),
+              ToolbarButton(
+                icon: Icons.filter_alt_outlined,
+                label: t.filters.isEmpty ? 'Filter' : 'Filter (${t.filters.length})',
+                showLabel: labels,
+                tooltip: 'Add column filter',
+                active: t.filters.isNotEmpty,
+                onPressed: o.columns.isEmpty ? null : () => _addFilter(context),
               ),
-            ),
-            const ToolbarSeparator(),
-            ToolbarButton(
-              icon: Icons.filter_alt_outlined,
-              label: t.filters.isEmpty ? 'Filter' : 'Filter (${t.filters.length})',
-              tooltip: 'Add column filter',
-              active: t.filters.isNotEmpty,
-              onPressed: o.columns.isEmpty ? null : () => _addFilter(context),
-            ),
-            ToolbarButton(
-              icon: Icons.analytics_outlined,
-              label: 'Profile',
-              tooltip: !o.canProfile
-                  ? 'Column profiles are available for files and DuckDB tables'
-                  : t.showProfile
-                  ? 'Hide column profile'
-                  : 'Profile columns',
-              active: t.showProfile,
-              onPressed: !o.canProfile ? null : (t.showProfile ? t.hideProfile : t.loadProfile),
-            ),
-            _ColumnsMenu(tab: t),
-            ToolbarButton(
-              icon: Icons.terminal,
-              label: 'Query',
-              tooltip: t.canQueryInConsole ? 'Query this file in a SQL console' : 'Database tables are browsed read-only here',
-              onPressed: t.canQueryInConsole ? () => explorer.queryFile(o.path) : null,
-            ),
-            ExportMenuButton(
-              formats: o.exportFormats,
-              busy: t.exporting,
-              onCancel: t.cancelExport,
-              tooltip: t.isNarrowed ? 'Export matching rows' : 'Export rows',
-              onSelected: (ExportFormatDto f) => runExport(context, baseName: _exportBase(t.title), format: f, attempt: t.export),
-            ),
-            ToolbarIconButton(icon: Icons.refresh, tooltip: 'Reload rows', onPressed: t.source.reset),
-            if (t.profiling) ToolbarIconButton(icon: Icons.stop_circle_outlined, tooltip: 'Cancel', color: c.danger, onPressed: t.cancel),
-            const Spacer(),
-            StatusBadge(label: o.kindLabel, icon: Icons.insert_drive_file_outlined),
-          ],
+              ToolbarButton(
+                icon: Icons.analytics_outlined,
+                label: 'Profile',
+                showLabel: labels,
+                tooltip: !o.canProfile
+                    ? 'Column profiles are available for files and DuckDB tables'
+                    : t.showProfile
+                    ? 'Hide column profile'
+                    : 'Profile columns',
+                active: t.showProfile,
+                onPressed: !o.canProfile ? null : (t.showProfile ? t.hideProfile : t.loadProfile),
+              ),
+              _ColumnsMenu(tab: t),
+              ToolbarButton(
+                icon: Icons.terminal,
+                label: 'Query',
+                showLabel: labels,
+                tooltip: t.canQueryInConsole ? 'Query this file in a SQL console' : 'Database tables are browsed read-only here',
+                onPressed: t.canQueryInConsole ? () => explorer.queryFile(o.path) : null,
+              ),
+              ExportMenuButton(
+                formats: o.exportFormats,
+                busy: t.exporting,
+                onCancel: t.cancelExport,
+                tooltip: t.isNarrowed ? 'Export matching rows' : 'Export rows',
+                onSelected: (ExportFormatDto f) => runExport(context, baseName: _exportBase(t.title), format: f, attempt: t.export),
+              ),
+              ToolbarIconButton(icon: Icons.refresh, tooltip: 'Reload rows', onPressed: t.source.reset),
+              if (t.profiling) ToolbarIconButton(icon: Icons.stop_circle_outlined, tooltip: 'Cancel', onPressed: t.cancel),
+              if (labels) ...<Widget>[
+                const SizedBox(width: HdsSpace.md),
+                Expanded(
+                  child: Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: StatusBadge(label: o.kindLabel),
+                  ),
+                ),
+              ],
+            ];
+          },
         ),
         if (t.filters.isNotEmpty) _FilterBar(tab: t),
         Expanded(
@@ -319,10 +327,13 @@ class _DatasetViewState extends State<_DatasetView> {
                 )
               : grid,
         ),
-        _InfoLine(
+        InfoLine(
           parts: <String>[
-            if (t.isNarrowed && t.matchingRows >= 0) '${_n(t.matchingRows)} of ${_n(o.rowCount)} rows match' else '${_n(o.rowCount)} rows',
-            '${o.columns.length} columns${t.hidden.isEmpty ? '' : ' (${t.hidden.length} hidden)'}',
+            if (t.isNarrowed && t.matchingRows >= 0)
+              '${groupDigits(t.matchingRows)} of ${groupDigits(o.rowCount)} rows match'
+            else
+              countLabel(o.rowCount, 'row'),
+            '${countLabel(o.columns.length, 'column')}${t.hidden.isEmpty ? '' : ' (${t.hidden.length} hidden)'}',
             formatBytes(o.sizeBytes),
             o.path,
           ],
@@ -359,51 +370,12 @@ class _FilterBar extends StatelessWidget {
           for (var i = 0; i < tab.filters.length; i++)
             InputChip(
               visualDensity: VisualDensity.compact,
-              label: Text(describeFilter(tab.filters[i]), style: const TextStyle(fontSize: HdsType.small)),
+              label: Text(describeFilter(tab.filters[i])),
               onDeleted: () => tab.removeFilterAt(i),
               deleteButtonTooltipMessage: 'Remove filter',
             ),
           TextButton(onPressed: tab.clearFilters, child: const Text('Clear filters')),
         ],
-      ),
-    );
-  }
-}
-
-String _n(int v) {
-  final s = v.toString();
-  final b = StringBuffer();
-  for (var i = 0; i < s.length; i++) {
-    if (i > 0 && (s.length - i) % 3 == 0 && s[i - 1] != '-') {
-      b.write(',');
-    }
-    b.write(s[i]);
-  }
-  return b.toString();
-}
-
-class _InfoLine extends StatelessWidget {
-  const _InfoLine({required this.parts, this.color});
-
-  final List<String> parts;
-  final Color? color;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.hds;
-    return Container(
-      height: 24,
-      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md),
-      alignment: Alignment.centerLeft,
-      decoration: BoxDecoration(
-        color: c.panel,
-        border: Border(top: BorderSide(color: c.border)),
-      ),
-      child: Text(
-        parts.join('   ·   '),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(fontSize: HdsType.small, color: color ?? c.textMuted),
       ),
     );
   }
@@ -432,6 +404,7 @@ class _ColumnsMenu extends StatelessWidget {
         ConstrainedBox(
           constraints: const BoxConstraints(maxHeight: 420, maxWidth: 360),
           child: SingleChildScrollView(
+            primary: false,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
@@ -440,7 +413,7 @@ class _ColumnsMenu extends StatelessWidget {
                     value: !tab.hidden.contains(col.name),
                     closeOnActivate: false,
                     onChanged: (_) => tab.toggleColumn(col.name),
-                    child: Text('${col.name}  ·  ${col.dataType}', overflow: TextOverflow.ellipsis),
+                    child: ColumnLabel(name: col.name, type: col.dataType),
                   ),
               ],
             ),
@@ -466,17 +439,20 @@ class _ProfilePanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.hds;
     if (tab.profiling) {
-      return LongOperationPanel(
-        title: 'Profiling columns',
-        stage: 'Computing counts, nulls, distinct values and ranges',
-        startedAt: tab.profileStartedAt ?? DateTime.now(),
-        onCancel: tab.cancel,
+      return Center(
+        child: SingleChildScrollView(
+          primary: false,
+          child: LongOperationPanel(
+            title: 'Profiling columns',
+            stage: 'Computing counts, nulls, distinct values and ranges',
+            startedAt: tab.profileStartedAt ?? DateTime.now(),
+            onCancel: tab.cancel,
+          ),
+        ),
       );
     }
     if (tab.profileError != null) {
-      return Center(
-        child: Text(tab.profileError!, style: TextStyle(color: c.danger)),
-      );
+      return _Problem(tab.profileError!);
     }
     final p = tab.profile ?? const <ColumnProfileDto>[];
     const headers = <String>['Column', 'Type', 'Non-null', 'Null %', '≈ Distinct', 'Min', 'Max', 'Mean', 'Median'];
@@ -497,9 +473,7 @@ class _ProfilePanel extends StatelessWidget {
                 cells[i],
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: header
-                    ? const TextStyle(fontWeight: FontWeight.w600, fontSize: HdsType.small)
-                    : context.mono.copyWith(fontSize: HdsType.small),
+                style: header ? context.text.labelSmall?.copyWith(color: c.textMuted) : context.mono.copyWith(fontSize: HdsType.small),
               ),
             ),
         ],
@@ -523,9 +497,9 @@ class _ProfilePanel extends StatelessWidget {
                     return row(<String>[
                       x.name,
                       x.dataType,
-                      _n(x.count),
+                      groupDigits(x.count),
                       x.nullPercentage.toStringAsFixed(1),
-                      x.approxDistinct == null ? '' : _n(x.approxDistinct!),
+                      x.approxDistinct == null ? '' : groupDigits(x.approxDistinct!),
                       x.min ?? '',
                       x.max ?? '',
                       x.mean ?? '',
@@ -555,9 +529,7 @@ class _SheetView extends StatelessWidget {
     final first = tab.firstPage;
     final Widget body;
     if (tab.error != null) {
-      body = Center(
-        child: Text(tab.error!, style: TextStyle(color: c.danger)),
-      );
+      body = _Problem(tab.error!);
     } else if (tab.source == null) {
       body = tab.loading ? const HdsLoadingView() : const SizedBox.shrink();
     } else {
@@ -568,50 +540,49 @@ class _SheetView extends StatelessWidget {
       children: <Widget>[
         HdsToolbar(
           children: <Widget>[
-            Checkbox(value: tab.firstRowIsHeader, onChanged: tab.loading ? null : (bool? v) => tab.setHeaderMode(v ?? true)),
-            const Text('First row is header', style: TextStyle(fontSize: HdsType.body)),
-            if (tab.loading) ...<Widget>[
-              const SizedBox(width: HdsSpace.md),
-              const HdsSpinner(size: 14, strokeWidth: 2, semanticsLabel: null),
-            ],
-            const Spacer(),
-            Text(
-              'Read-only view',
-              style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
+            Expanded(
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 220),
+                  // A list tile paints on the nearest Material, which the toolbar's colour would cover.
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: CheckboxListTile(
+                      dense: true,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: HdsSpace.xs),
+                      controlAffinity: ListTileControlAffinity.leading,
+                      title: const Text('First row is header', maxLines: 1, overflow: TextOverflow.ellipsis),
+                      value: tab.firstRowIsHeader,
+                      onChanged: tab.loading ? null : (bool? v) => tab.setHeaderMode(v ?? true),
+                    ),
+                  ),
+                ),
+              ),
             ),
+            if (tab.loading) const HdsSpinner(size: HdsSize.iconSm, strokeWidth: 2, semanticsLabel: null),
+            const SizedBox(width: HdsSpace.md),
+            Text('Read-only view', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
+            const SizedBox(width: HdsSpace.sm),
           ],
         ),
         Expanded(child: body),
         if (first != null)
-          _InfoLine(
+          InfoLine(
             parts: <String>[
-              '${_n(first.totalRows)} rows',
-              '${first.totalColumns} columns',
-              if (first.formulaTexts.isNotEmpty) '${first.formulaTexts.length} formulas on first page (cached values shown)',
-              if (first.errorCells > 0) '${first.errorCells} error cells on first page',
+              countLabel(first.totalRows, 'row'),
+              countLabel(first.totalColumns, 'column'),
+              if (first.formulaTexts.isNotEmpty) '${countLabel(first.formulaTexts.length, 'formula')} on first page (cached values shown)',
+              if (first.errorCells > 0) '${countLabel(first.errorCells, 'error cell')} on first page',
               tab.filePath,
             ],
           ),
-        Container(
-          height: 30,
-          decoration: BoxDecoration(
-            color: c.panelAlt,
-            border: Border(top: BorderSide(color: c.border)),
-          ),
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            children: <Widget>[
-              for (final s in tab.workbook.sheets)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
-                  child: ChoiceChip(
-                    label: Text(s, style: const TextStyle(fontSize: HdsType.small)),
-                    visualDensity: VisualDensity.compact,
-                    selected: s == tab.activeSheet,
-                    onSelected: tab.loading ? null : (_) => tab.selectSheet(s),
-                  ),
-                ),
-            ],
+        ColoredBox(
+          color: c.panel,
+          child: HdsViewTabs(
+            labels: tab.workbook.sheets,
+            selected: tab.workbook.sheets.indexOf(tab.activeSheet ?? ''),
+            onChanged: (int i) => tab.selectSheet(tab.workbook.sheets[i]),
           ),
         ),
       ],
@@ -629,16 +600,14 @@ class _TextView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.hds;
-    final style = context.mono.copyWith(fontSize: 12.5);
+    final style = context.mono;
     final gutter = (tab.lines.length.toString().length * 8.0) + 16;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         Expanded(
           child: tab.error != null && tab.lines.isEmpty
-              ? Center(
-                  child: Text(tab.error!, style: TextStyle(color: c.danger)),
-                )
+              ? _Problem(tab.error!)
               : NotificationListener<ScrollNotification>(
                   onNotification: (ScrollNotification n) {
                     if (n.metrics.extentAfter < 600 && tab.hasMore && !tab.loading) {
@@ -669,15 +638,16 @@ class _TextView extends StatelessWidget {
                   ),
                 ),
         ),
-        _InfoLine(
+        InfoLine(
           parts: <String>[
-            '${_n(tab.lines.length)} lines loaded${tab.hasMore
-                ? ' (more available — scroll to load)'
-                : tab.capped
-                ? ' (viewer limit reached — open the file in another editor to see the rest)'
-                : ''}',
+            if (tab.hasMore)
+              '${countLabel(tab.lines.length, 'line')} loaded, scroll for more'
+            else if (tab.capped)
+              '${countLabel(tab.lines.length, 'line')} loaded, the most shown here. Open the file in another editor for the rest'
+            else
+              '${countLabel(tab.lines.length, 'line')} loaded',
             formatBytes(tab.fileSize),
-            if (tab.truncatedLines > 0) '${tab.truncatedLines} very long lines truncated for display',
+            if (tab.truncatedLines > 0) '${countLabel(tab.truncatedLines, 'very long line')} cut off',
             tab.filePath,
           ],
         ),
@@ -701,7 +671,7 @@ class _ImageView extends StatelessWidget {
         Expanded(
           child: InteractiveViewer(maxScale: 16, child: Center(child: SafeImage.file(tab.filePath))),
         ),
-        _InfoLine(parts: <String>['Scroll or pinch to zoom', tab.filePath]),
+        InfoLine(parts: <String>['Scroll or pinch to zoom', tab.filePath]),
       ],
     );
   }
@@ -717,7 +687,7 @@ class _UnsupportedView extends StatelessWidget {
     final d = tab.detection;
     return EmptyState(
       icon: Icons.insert_drive_file_outlined,
-      title: '${d.kindLabel} · ${formatBytes(d.sizeBytes)}',
+      title: '${d.kindLabel}, ${formatBytes(d.sizeBytes)}',
       message: d.note ?? 'This file type cannot be previewed yet.',
     );
   }
@@ -757,7 +727,7 @@ class _DatabaseViewState extends State<_DatabaseView> {
         icon: Icons.error_outline,
         title: 'Could not read the database',
         message: tab.error,
-        actions: <Widget>[OutlinedButton(onPressed: tab.load, child: const Text('Try again'))],
+        actions: <Widget>[FilledButton(onPressed: tab.load, child: const Text('Try again'))],
       );
     } else if (tab.objects.isEmpty) {
       body = const EmptyState(
@@ -772,16 +742,23 @@ class _DatabaseViewState extends State<_DatabaseView> {
         itemCount: items.length,
         itemBuilder: (BuildContext context, int i) {
           final o = items[i];
-          return ListTile(
-            dense: true,
-            leading: Icon(o.isView ? Icons.visibility_outlined : Icons.table_rows_outlined, size: HdsSize.iconSm),
-            title: Text(showSchema ? '${o.schema}.${o.name}' : o.name),
-            subtitle: Text(
-              o.isView ? 'View' : 'Table',
-              style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
+          return HdsPressable(
+            key: ValueKey<String>('database-object-${o.schema}.${o.name}'),
+            onPressed: () => explorer.openDatabaseObject(tab, o),
+            radius: 0,
+            padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: HdsSize.rowHeight),
+              child: Row(
+                children: <Widget>[
+                  Icon(o.isView ? Icons.visibility_outlined : Icons.table_rows_outlined, size: HdsSize.iconSm, color: c.textMuted),
+                  const SizedBox(width: HdsSpace.md),
+                  Expanded(child: Text(showSchema ? '${o.schema}.${o.name}' : o.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                  const SizedBox(width: HdsSpace.md),
+                  Text(o.isView ? 'View' : 'Table', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
+                ],
+              ),
             ),
-            trailing: const Icon(Icons.chevron_right, size: HdsSize.iconSm),
-            onTap: () => explorer.openDatabaseObject(tab, o),
           );
         },
       );
@@ -792,34 +769,30 @@ class _DatabaseViewState extends State<_DatabaseView> {
       children: <Widget>[
         HdsToolbar(
           children: <Widget>[
-            SizedBox(
-              width: 280,
-              height: 26,
-              child: TextField(
-                key: const ValueKey<String>('database-filter'),
-                controller: _filter,
-                onChanged: tab.setFilter,
-                style: const TextStyle(fontSize: HdsType.body),
-                decoration: const InputDecoration(
-                  isDense: true,
-                  hintText: 'Filter tables and views',
-                  prefixIcon: Icon(Icons.search, size: 16),
-                  prefixIconConstraints: BoxConstraints(minWidth: 28),
-                  contentPadding: EdgeInsets.symmetric(horizontal: HdsSpace.sm),
-                  border: OutlineInputBorder(),
+            Flexible(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 280),
+                child: ToolbarSearch(
+                  fieldKey: const ValueKey<String>('database-filter'),
+                  controller: _filter,
+                  hint: 'Filter tables and views',
+                  onChanged: tab.setFilter,
                 ),
               ),
             ),
+            const SizedBox(width: HdsSpace.xs),
             ToolbarIconButton(icon: Icons.refresh, tooltip: 'Reload', onPressed: tab.loading ? null : tab.load),
-            const Spacer(),
-            Text(
-              '${tab.kindLabel} · read-only',
-              style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
-            ),
           ],
         ),
         Expanded(child: body),
-        _InfoLine(parts: <String>['$tables tables', '${tab.objects.length - tables} views', tab.filePath]),
+        InfoLine(
+          parts: <String>[
+            '${tab.kindLabel}, read-only',
+            countLabel(tables, 'table'),
+            countLabel(tab.objects.length - tables, 'view'),
+            tab.filePath,
+          ],
+        ),
       ],
     );
   }
@@ -838,13 +811,13 @@ class _SqlView extends StatelessWidget {
     if (sql.isEmpty) {
       return;
     }
-    final name = await showDialog<String>(context: context, builder: (_) => const _NameDialog());
-    if (name == null || name.trim().isEmpty) {
+    final name = await askName(context, title: 'Save query', confirm: 'Save query');
+    if (name == null) {
       return;
     }
     try {
-      await scope.engine.saveQuery(name.trim(), sql);
-      scope.app.notify('Saved query "${name.trim()}" to the project.');
+      await scope.engine.saveQuery(name, sql);
+      scope.app.notify('Saved query "$name" to the project.');
     } catch (e) {
       scope.app.notify(describeError(e), isError: true);
     }
@@ -877,11 +850,11 @@ class _SqlView extends StatelessWidget {
         message: 'Run the script with ${isMac ? '⌘' : 'Ctrl'}+Enter. If text is selected, only the selection runs.',
       );
     } else if (r.cancelled) {
-      results = const EmptyState(icon: Icons.stop_circle_outlined, title: 'Query cancelled');
+      results = const EmptyState(icon: Icons.stop_circle_outlined, title: 'Query canceled');
     } else if (r.result.columns.isEmpty) {
       results = EmptyState(
         icon: Icons.check_circle_outline,
-        title: 'Executed ${r.statementsExecuted} statement(s)',
+        title: 'Executed ${countLabel(r.statementsExecuted, 'statement')}',
         message: 'The last statement returned no rows.',
       );
     } else {
@@ -905,9 +878,12 @@ class _SqlView extends StatelessWidget {
         autofocus: true,
         textAlignVertical: TextAlignVertical.top,
         keyboardType: TextInputType.multiline,
-        style: context.mono.copyWith(fontSize: 13.5, height: 1.4),
+        style: context.mono.copyWith(fontSize: HdsType.body, height: 1.4),
         decoration: const InputDecoration(
+          filled: false,
           border: InputBorder.none,
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
           contentPadding: EdgeInsets.all(HdsSpace.md),
           hintText: '-- Write DuckDB SQL here',
         ),
@@ -917,15 +893,18 @@ class _SqlView extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        HdsToolbar(
-          children: <Widget>[
-            ToolbarIconButton(
+        FittedToolbar(
+          minWidth: 340,
+          builder: (BuildContext context, double width) => <Widget>[
+            ToolbarButton(
               icon: Icons.play_arrow,
+              label: 'Run',
               tooltip: 'Run (${isMac ? '⌘' : 'Ctrl'}+Enter)',
-              color: c.success,
+              primary: true,
               onPressed: tab.running ? null : tab.run,
             ),
-            ToolbarIconButton(icon: Icons.stop, tooltip: 'Cancel (Esc)', color: c.danger, onPressed: tab.running ? tab.cancel : null),
+            const SizedBox(width: HdsSpace.xs),
+            ToolbarIconButton(icon: Icons.stop, tooltip: 'Cancel (Esc)', onPressed: tab.running ? tab.cancel : null),
             const ToolbarSeparator(),
             ToolbarIconButton(
               icon: Icons.bookmark_add_outlined,
@@ -943,24 +922,30 @@ class _SqlView extends StatelessWidget {
               onSelected: (ExportFormatDto f) => runExport(context, baseName: 'query-result', format: f, attempt: tab.export),
             ),
             const ToolbarSeparator(),
-            Text(
-              'Row limit',
-              style: TextStyle(fontSize: HdsType.small, color: c.textMuted),
-            ),
-            const SizedBox(width: HdsSpace.sm),
-            DropdownButton<int>(
-              value: tab.maxRows,
-              isDense: true,
-              underline: const SizedBox.shrink(),
-              style: Theme.of(context).textTheme.bodySmall,
-              items: const <int>[100, 1000, 10000, 100000].map((int v) => DropdownMenuItem<int>(value: v, child: Text(_n(v)))).toList(),
-              onChanged: (int? v) => tab.setMaxRows(v ?? 10000),
+            if (width >= 400) ...<Widget>[
+              Text('Row limit', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
+              const SizedBox(width: HdsSpace.sm),
+            ],
+            Tooltip(
+              message: 'Row limit',
+              child: DropdownButton<int>(
+                value: tab.maxRows,
+                isDense: true,
+                underline: const SizedBox.shrink(),
+                items: const <int>[
+                  100,
+                  1000,
+                  10000,
+                  100000,
+                ].map((int v) => DropdownMenuItem<int>(value: v, child: Text(groupDigits(v)))).toList(),
+                onChanged: (int? v) => tab.setMaxRows(v ?? 10000),
+              ),
             ),
             const Spacer(),
-            Text(
-              'DuckDB · local files only',
-              style: TextStyle(fontSize: HdsType.small, color: c.textMuted),
-            ),
+            if (width >= 620) ...<Widget>[
+              Text('DuckDB, local files only', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
+              const SizedBox(width: HdsSpace.sm),
+            ],
           ],
         ),
         Expanded(
@@ -973,50 +958,18 @@ class _SqlView extends StatelessWidget {
           ),
         ),
         if (r != null && !tab.running && tab.error == null)
-          _InfoLine(
+          InfoLine(
             color: r.truncated ? c.warning : null,
             parts: <String>[
-              if (r.truncated) 'Showing first ${_n(r.result.rows.length)} rows (row limit reached)' else '${_n(r.result.rows.length)} rows',
-              '${r.statementsExecuted} statement(s)',
+              if (r.truncated)
+                'Showing first ${groupDigits(r.result.rows.length)} rows (row limit reached)'
+              else
+                countLabel(r.result.rows.length, 'row'),
+              countLabel(r.statementsExecuted, 'statement'),
               '${r.elapsedMs} ms',
             ],
           ),
       ],
     );
   }
-}
-
-class _NameDialog extends StatefulWidget {
-  const _NameDialog();
-
-  @override
-  State<_NameDialog> createState() => _NameDialogState();
-}
-
-class _NameDialogState extends State<_NameDialog> {
-  final TextEditingController _c = TextEditingController();
-
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Save query'),
-    content: SizedBox(
-      width: 360,
-      child: TextField(
-        controller: _c,
-        autofocus: true,
-        decoration: const InputDecoration(labelText: 'Name'),
-        onSubmitted: (String v) => Navigator.pop(context, v),
-      ),
-    ),
-    actions: <Widget>[
-      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-      FilledButton(onPressed: () => Navigator.pop(context, _c.text), child: const Text('Save')),
-    ],
-  );
 }

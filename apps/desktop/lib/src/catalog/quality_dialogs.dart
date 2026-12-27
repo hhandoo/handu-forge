@@ -8,6 +8,7 @@ import '../engine/engine.dart';
 import 'catalog_controller.dart';
 import 'catalog_page.dart' show catalogKindIcon, catalogTime;
 import 'quality_controller.dart';
+import 'quality_table.dart';
 
 // ---- choosing a table -----------------------------------------------------------------------
 
@@ -92,12 +93,13 @@ class _TablePickerDialogState extends State<_TablePickerDialog> {
     final shown = (_hits ?? const <CatalogHitDto>[])
         .where((CatalogHitDto h) => !widget.exclude.contains(h.key))
         .where((CatalogHitDto h) => source == null || qualitySourceOf(h.key) == source)
-        .where((CatalogHitDto h) => f.isEmpty || h.name.toLowerCase().contains(f) || h.location.toLowerCase().contains(f))
+        .where((CatalogHitDto h) => catalogMatches(f, key: h.key, name: h.name, location: h.location))
         .toList();
-    return AlertDialog(
-      title: Text(widget.title),
+    return HdsDialog(
+      title: widget.title,
+      width: HdsSize.dialogLg,
+      scrollable: false,
       content: SizedBox(
-        width: 520,
         height: 400,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -109,7 +111,7 @@ class _TablePickerDialogState extends State<_TablePickerDialog> {
               decoration: const InputDecoration(
                 isDense: true,
                 hintText: 'Filter by name or place',
-                prefixIcon: Icon(Icons.search, size: 16),
+                prefixIcon: Icon(Icons.search, size: HdsSize.iconMd),
               ),
             ),
             const SizedBox(height: HdsSpace.sm),
@@ -123,9 +125,9 @@ class _TablePickerDialogState extends State<_TablePickerDialog> {
                       padding: const EdgeInsets.all(HdsSpace.lg),
                       child: Text(
                         source == null
-                            ? 'No warehouse or connection table is in the catalogue. Refresh the catalogue, or read a '
+                            ? 'No warehouse or connection table is in the catalog. Refresh the catalog, or read a '
                                   'connection, to add its tables.'
-                            : 'No other table of the same warehouse or database is in the catalogue.',
+                            : 'No other table of the same warehouse or database is in the catalog.',
                         style: TextStyle(color: c.textMuted),
                       ),
                     )
@@ -137,10 +139,10 @@ class _TablePickerDialogState extends State<_TablePickerDialog> {
                             dense: true,
                             selected: _selected == h.key,
                             selectedTileColor: c.selection,
-                            leading: Icon(catalogKindIcon(h.kind), size: 18),
+                            leading: Icon(catalogKindIcon(h.kind)),
                             title: Text(h.name),
                             subtitle: Text(
-                              <String>[catalogKindLabel(h.kind), if (h.location.isNotEmpty) h.location].join(' · '),
+                              <String>[catalogKindLabel(h.kind), if (h.location.isNotEmpty) catalogPlace(h.key, h.location)].join(', '),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
@@ -219,7 +221,6 @@ class _RuleDialogState extends State<_RuleDialog> {
 
   /// The table's columns (name, type) as the catalogue knows them.
   List<CatalogAssetColumnDto> _known = const <CatalogAssetColumnDto>[];
-  String _refName = '';
   String? _error;
   bool _saving = false;
 
@@ -229,9 +230,6 @@ class _RuleDialogState extends State<_RuleDialog> {
   void initState() {
     super.initState();
     unawaited(_loadColumns());
-    if (_refAsset.isNotEmpty) {
-      _refName = qualityTableName(_refAsset);
-    }
   }
 
   Future<void> _loadColumns() async {
@@ -369,7 +367,6 @@ class _RuleDialogState extends State<_RuleDialog> {
     if (key != null && mounted) {
       setState(() {
         _refAsset = key;
-        _refName = qualityTableName(key);
       });
     }
   }
@@ -384,11 +381,10 @@ class _RuleDialogState extends State<_RuleDialog> {
     key: ValueKey<String>(keyName),
     tooltip: 'Choose a column',
     enabled: _known.isNotEmpty,
-    icon: const Icon(Icons.view_column_outlined, size: 18),
+    icon: const Icon(Icons.view_column_outlined),
     onSelected: onPick,
     itemBuilder: (BuildContext ctx) => <PopupMenuEntry<String>>[
-      for (final c in _known)
-        PopupMenuItem<String>(value: c.name, child: Text(c.dataType.isEmpty ? c.name : '${c.name}  ·  ${c.dataType}')),
+      for (final c in _known) PopupMenuItem<String>(value: c.name, child: Text(c.dataType.isEmpty ? c.name : '${c.name} (${c.dataType})')),
     ],
   );
 
@@ -403,19 +399,16 @@ class _RuleDialogState extends State<_RuleDialog> {
     Widget? suffix,
   }) => Padding(
     padding: const EdgeInsets.only(bottom: HdsSpace.md),
-    child: TextField(
-      key: ValueKey<String>(key),
-      controller: t,
-      maxLines: maxLines,
-      minLines: maxLines > 1 ? (maxLines > 6 ? 6 : maxLines) : null,
-      style: mono ? const TextStyle(fontFamily: 'monospace', fontSize: HdsType.body) : null,
-      decoration: InputDecoration(
-        isDense: true,
-        labelText: label,
-        hintText: hint,
-        helperText: helper,
-        helperMaxLines: 3,
-        suffixIcon: suffix,
+    child: HdsField(
+      label: label,
+      helper: helper,
+      child: TextField(
+        key: ValueKey<String>(key),
+        controller: t,
+        maxLines: maxLines,
+        minLines: maxLines > 1 ? (maxLines > 6 ? 6 : maxLines) : null,
+        style: mono ? context.mono : null,
+        decoration: InputDecoration(hintText: hint, suffixIcon: suffix),
       ),
     ),
   );
@@ -440,27 +433,16 @@ class _RuleDialogState extends State<_RuleDialog> {
     final c = context.hds;
     return Padding(
       padding: const EdgeInsets.only(bottom: HdsSpace.md),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  label,
-                  style: TextStyle(color: c.textMuted, fontSize: HdsType.caption),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  _refAsset.isEmpty ? 'None chosen' : '$_refName  ·  ${qualityTableLocation(_refAsset)}',
-                  key: const ValueKey<String>('q-rule-ref'),
-                  style: TextStyle(color: _refAsset.isEmpty ? c.textSubtle : null),
-                ),
-              ],
-            ),
-          ),
-          TextButton(key: const ValueKey<String>('q-rule-ref-pick'), onPressed: _pickRef, child: const Text('Choose…')),
-        ],
+      child: HdsField(
+        label: label,
+        trailing: OutlinedButton(key: const ValueKey<String>('q-rule-ref-pick'), onPressed: _pickRef, child: const Text('Choose…')),
+        child: Text(
+          _refAsset.isEmpty ? 'None chosen' : qualityTableLabel(_refAsset),
+          key: const ValueKey<String>('q-rule-ref'),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(color: _refAsset.isEmpty ? c.textMuted : null),
+        ),
       ),
     );
   }
@@ -483,15 +465,17 @@ class _RuleDialogState extends State<_RuleDialog> {
           _columnField(),
           Padding(
             padding: const EdgeInsets.only(bottom: HdsSpace.md),
-            child: DropdownButtonFormField<String>(
-              key: const ValueKey<String>('q-rule-type'),
-              initialValue: _valueType,
-              isDense: true,
-              decoration: const InputDecoration(isDense: true, labelText: 'Values should be'),
-              items: <DropdownMenuItem<String>>[
-                for (final (t, label) in qualityValueTypes) DropdownMenuItem<String>(value: t, child: Text(label)),
-              ],
-              onChanged: (String? v) => setState(() => _valueType = v ?? _valueType),
+            child: HdsField(
+              label: 'Values should be',
+              child: DropdownButtonFormField<String>(
+                key: const ValueKey<String>('q-rule-type'),
+                initialValue: _valueType,
+                isDense: true,
+                items: <DropdownMenuItem<String>>[
+                  for (final (t, label) in qualityValueTypes) DropdownMenuItem<String>(value: t, child: Text(label)),
+                ],
+                onChanged: (String? v) => setState(() => _valueType = v ?? _valueType),
+              ),
             ),
           ),
           Text(
@@ -558,17 +542,19 @@ class _RuleDialogState extends State<_RuleDialog> {
             maxLines: 8,
             mono: true,
           ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              key: const ValueKey<String>('q-rule-schema-fill'),
+              onPressed: _known.isEmpty ? null : _fillSchema,
+              icon: const Icon(Icons.download_outlined),
+              label: const Text('Use the columns the catalog knows'),
+            ),
+          ),
+          const SizedBox(height: HdsSpace.sm),
           Row(
             children: <Widget>[
-              TextButton.icon(
-                key: const ValueKey<String>('q-rule-schema-fill'),
-                onPressed: _known.isEmpty ? null : _fillSchema,
-                icon: const Icon(Icons.download_outlined, size: 16),
-                label: const Text('Use the Columns the Catalogue Knows'),
-              ),
-              const Spacer(),
-              Text('Other columns allowed', style: TextStyle(color: c.textMuted)),
-              const SizedBox(width: HdsSpace.sm),
+              const Expanded(child: Text('Other columns allowed')),
               HdsSwitch(
                 key: const ValueKey<String>('q-rule-allow-extra'),
                 value: _allowExtra,
@@ -639,112 +625,114 @@ class _RuleDialogState extends State<_RuleDialog> {
   Widget build(BuildContext context) {
     final c = context.hds;
     final unknown = _kind == 'unknown';
-    return AlertDialog(
-      title: Text(_isNew ? 'New rule for ${qualityTableName(widget.rule.asset)}' : 'Edit "${widget.rule.name}"'),
-      content: SizedBox(
-        width: 600,
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Text(
-                '${qualityTableLocation(widget.rule.asset)} · ${qualityTableName(widget.rule.asset)}',
-                style: TextStyle(color: c.textMuted),
+    return HdsDialog(
+      closable: !_saving,
+      title: _isNew ? 'New rule for ${qualityTable(widget.rule.asset).table}' : 'Edit "${widget.rule.name}"',
+      width: HdsSize.dialogLg,
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Text(qualityTableLabel(widget.rule.asset), style: TextStyle(color: c.textMuted)),
+          const SizedBox(height: HdsSpace.md),
+          _field(_name, 'q-rule-name', 'Name', hint: 'e.g. Every order has a customer'),
+          Padding(
+            padding: const EdgeInsets.only(bottom: HdsSpace.md),
+            child: HdsField(
+              label: 'Check',
+              child: DropdownButtonFormField<String>(
+                key: const ValueKey<String>('q-rule-kind'),
+                initialValue: _kind,
+                isDense: true,
+                items: <DropdownMenuItem<String>>[
+                  for (final (k, label) in qualityKinds) DropdownMenuItem<String>(value: k, child: Text(label)),
+                  if (unknown) const DropdownMenuItem<String>(value: 'unknown', child: Text('Needs a newer version')),
+                ],
+                onChanged: unknown ? null : (String? v) => setState(() => _kind = v ?? _kind),
               ),
-              const SizedBox(height: HdsSpace.md),
-              _field(_name, 'q-rule-name', 'Name', hint: 'e.g. Every order has a customer'),
-              Padding(
-                padding: const EdgeInsets.only(bottom: HdsSpace.md),
-                child: DropdownButtonFormField<String>(
-                  key: const ValueKey<String>('q-rule-kind'),
-                  initialValue: _kind,
-                  isDense: true,
-                  decoration: const InputDecoration(isDense: true, labelText: 'Check'),
-                  items: <DropdownMenuItem<String>>[
-                    for (final (k, label) in qualityKinds) DropdownMenuItem<String>(value: k, child: Text(label)),
-                    if (unknown) const DropdownMenuItem<String>(value: 'unknown', child: Text('Needs a newer version')),
-                  ],
-                  onChanged: unknown ? null : (String? v) => setState(() => _kind = v ?? _kind),
-                ),
-              ),
-              ..._kindFields(),
-              if (qualityCountsRows(_kind)) ...<Widget>[
-                const SizedBox(height: HdsSpace.sm),
-                Text('Threshold', style: context.text.titleSmall),
-                const SizedBox(height: HdsSpace.xs),
-                Text(
-                  'Leave both empty to allow no failing rows. With both, both must hold.',
-                  style: TextStyle(color: c.textMuted, fontSize: HdsType.caption),
-                ),
-                const SizedBox(height: HdsSpace.sm),
-                Row(
-                  children: <Widget>[
-                    Expanded(child: _field(_maxFailed, 'q-rule-max-failed', 'Failing rows allowed')),
-                    const SizedBox(width: HdsSpace.md),
-                    Expanded(
-                      child: _kind == 'custom_sql'
-                          ? const SizedBox.shrink()
-                          : _field(_maxPercent, 'q-rule-max-percent', 'Share of rows allowed (%)'),
-                    ),
-                  ],
+            ),
+          ),
+          ..._kindFields(),
+          if (qualityCountsRows(_kind)) ...<Widget>[
+            const SizedBox(height: HdsSpace.sm),
+            Text('Threshold', style: context.text.titleSmall),
+            const SizedBox(height: HdsSpace.xs),
+            Text(
+              'Leave both empty to allow no failing rows. With both, both must hold.',
+              style: TextStyle(color: c.textMuted, fontSize: HdsType.caption),
+            ),
+            const SizedBox(height: HdsSpace.sm),
+            Row(
+              children: <Widget>[
+                Expanded(child: _field(_maxFailed, 'q-rule-max-failed', 'Failing rows allowed')),
+                const SizedBox(width: HdsSpace.md),
+                Expanded(
+                  child: _kind == 'custom_sql'
+                      ? const SizedBox.shrink()
+                      : _field(_maxPercent, 'q-rule-max-percent', 'Share of rows allowed (%)'),
                 ),
               ],
-              const SizedBox(height: HdsSpace.sm),
-              Row(
-                children: <Widget>[
-                  Text('When it fails', style: TextStyle(color: c.textMuted)),
-                  const SizedBox(width: HdsSpace.md),
-                  SegmentedButton<String>(
-                    key: const ValueKey<String>('q-rule-severity'),
-                    showSelectedIcon: false,
-                    segments: const <ButtonSegment<String>>[
-                      ButtonSegment<String>(value: 'warning', label: Text('Warn'), icon: Icon(Icons.warning_amber, size: 16)),
-                      ButtonSegment<String>(value: 'failure', label: Text('Fail'), icon: Icon(Icons.error_outline, size: 16)),
-                    ],
-                    selected: <String>{_severity},
-                    onSelectionChanged: (Set<String> s) => setState(() => _severity = s.first),
-                  ),
-                  const Spacer(),
-                  Text('On', style: TextStyle(color: c.textMuted)),
-                  const SizedBox(width: HdsSpace.sm),
-                  HdsSwitch(
-                    key: const ValueKey<String>('q-rule-enabled'),
-                    value: _enabled,
-                    semanticLabel: 'Rule is on',
-                    onChanged: (bool v) => setState(() => _enabled = v),
-                  ),
-                ],
-              ),
-              const SizedBox(height: HdsSpace.md),
-              _field(_description, 'q-rule-description', 'Description (optional)', maxLines: 3),
-              if (_error != null)
-                Container(
-                  key: const ValueKey<String>('q-rule-error'),
-                  padding: const EdgeInsets.all(HdsSpace.md),
-                  decoration: BoxDecoration(
-                    color: c.danger.withValues(alpha: 0.08),
-                    borderRadius: BorderRadius.circular(HdsRadius.sm),
-                    border: Border.all(color: c.danger.withValues(alpha: 0.3)),
-                  ),
-                  child: Row(
-                    children: <Widget>[
-                      Icon(Icons.error_outline, size: 16, color: c.danger),
-                      const SizedBox(width: HdsSpace.sm),
-                      Expanded(child: Text(_error!)),
-                    ],
+            ),
+          ],
+          const SizedBox(height: HdsSpace.sm),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: <Widget>[
+              Expanded(
+                child: HdsField(
+                  label: 'When it fails',
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: SegmentedButton<String>(
+                      key: const ValueKey<String>('q-rule-severity'),
+                      showSelectedIcon: false,
+                      segments: const <ButtonSegment<String>>[
+                        ButtonSegment<String>(value: 'warning', label: Text('Warn'), icon: Icon(Icons.warning_amber)),
+                        ButtonSegment<String>(value: 'failure', label: Text('Fail'), icon: Icon(Icons.error_outline)),
+                      ],
+                      selected: <String>{_severity},
+                      onSelectionChanged: (Set<String> s) => setState(() => _severity = s.first),
+                    ),
                   ),
                 ),
+              ),
+              const Text('Rule is on'),
+              const SizedBox(width: HdsSpace.sm),
+              HdsSwitch(
+                key: const ValueKey<String>('q-rule-enabled'),
+                value: _enabled,
+                semanticLabel: 'Rule is on',
+                onChanged: (bool v) => setState(() => _enabled = v),
+              ),
             ],
           ),
-        ),
+          const SizedBox(height: HdsSpace.md),
+          _field(_description, 'q-rule-description', 'Description (optional)', maxLines: 3),
+          if (_error != null)
+            Container(
+              key: const ValueKey<String>('q-rule-error'),
+              padding: const EdgeInsets.all(HdsSpace.md),
+              decoration: BoxDecoration(
+                color: HdsTone.danger.tint(c),
+                borderRadius: BorderRadius.circular(HdsRadius.sm),
+                border: Border.all(color: c.danger.withValues(alpha: 0.3)),
+              ),
+              child: Row(
+                children: <Widget>[
+                  Icon(Icons.error_outline, size: HdsSize.iconMd, color: c.danger),
+                  const SizedBox(width: HdsSpace.sm),
+                  Expanded(child: Text(_error!)),
+                ],
+              ),
+            ),
+        ],
       ),
       actions: <Widget>[
         TextButton(onPressed: _saving ? null : () => Navigator.of(context).pop(), child: const Text('Cancel')),
         FilledButton(
           key: const ValueKey<String>('q-rule-save'),
           onPressed: _saving || unknown ? null : _save,
-          child: Text(_isNew ? 'Add Rule' : 'Save'),
+          child: Text(_isNew ? 'Add rule' : 'Save'),
         ),
       ],
     );
@@ -788,10 +776,11 @@ class _HistoryDialogState extends State<_HistoryDialog> {
   Widget build(BuildContext context) {
     final c = context.hds;
     final results = _results;
-    return AlertDialog(
-      title: Text('History of "${widget.rule.name}"'),
+    return HdsDialog(
+      title: 'History of "${widget.rule.name}"',
+      width: HdsSize.dialogLg,
+      scrollable: false,
       content: SizedBox(
-        width: 640,
         height: 420,
         child: results == null
             ? const HdsLoadingView()
@@ -810,7 +799,7 @@ class _HistoryDialogState extends State<_HistoryDialog> {
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        SizedBox(width: 92, child: QualityStatusBadge(status: r.status)),
+                        SizedBox(width: 96, child: QualityStatusBadge(status: r.status)),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,

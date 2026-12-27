@@ -1,6 +1,6 @@
 # Development status
 
-_Last updated: 2026-12-25 · version 0.2.1 (released)_
+_Last updated: 2026-12-27 · version 0.3.0 (rounds A and B), ready on `dev`; the last published release is 0.2.1_
 
 Legend: ✅ built and tested · 🟡 partial · ⏳ planned · ❌ not started
 
@@ -8,10 +8,44 @@ Legend: ✅ built and tested · 🟡 partial · ⏳ planned · ❌ not started
 
 A new Claude session knows only what is in this repository. MASTER_PROMPT.md is the full handover; start the session with the message in its section 1.
 
-Where things stand (2026-12-25):
+Where things stand (2026-12-27):
 - 0.2.0, the first stable release (Linux only), was published on 2026-12-24 from pull request #25; the published files were checked (TEST_REPORT.md, "Release 0.2.0").
 - 0.2.1 (Linux, Windows x64 and macOS Apple Silicon, ADR-0060) was published on 2026-12-25 from pull request #26, after its third CI run passed all four jobs; the published files were checked (TEST_REPORT.md, "Release 0.2.1"). Nobody has yet used the Windows or macOS app by hand.
+- 0.3.0 is round A (one title bar, the new design, edits that are kept) and round B (own folders and the move of old data, the Python page, the code editor, the Data Modeler rework). Its version number is set on `dev`. When this was written it was not pushed; the pull request, its CI run and the merge make the release.
 - WSL builds the Linux version. `scripts/dev/windows-tests.sh` also runs the Rust tests on the PC's Windows. A Windows build needs native Windows, and a macOS build needs a Mac or GitHub's macOS runners.
+
+## 0.3.0: round B (2026-12-26, ADR-0062, 0067, 0070, 0072)
+
+Built and tested on Linux; compiled, but not run, for Windows and macOS. The runs are in TEST_REPORT.md, "Round B" and "Release checks of 0.3.0".
+
+| Item | Status |
+| --- | --- |
+| Own folders for settings, data, state, logs, cache and projects; folder for new projects can be chosen (`hds_core::AppPaths`) | ✅ ; Windows and macOS places as unit tests on Linux only |
+| Move of an earlier install's data (`hds-relocate`), offered at the start, with Settings > Storage | ✅ on made-up data, on made folders used by the released 0.2.1 app, and on a private copy of real data; 0.2.1 opens the moved data. ❌ no move across two disks, none on Windows or macOS |
+| Python page: find, environments, package changes with review, repair, restore, environments of a project | ✅ with a real Python, through the page too; ❌ private copy in a real AppImage; ⏳ package index |
+| Code editor in notebooks and SQL Studio, find and replace, collapsing, command keys, undo of a deleted cell (`packages/code_editor`) | ✅ widget tests; ❌ real input methods and screen readers; ⏳ completion, signature help, hover |
+| Data Modeler: format 2, native types, import by schema, refresh, conversion, text export, data check, large models | ✅ on SQLite and DuckDB, PostgreSQL 16, MySQL 8.4 and MariaDB 11.4 in the engine; through the app on SQLite |
+| Data Preparation: exact decimals, no value changed without a word | ✅ |
+| Connection files of format 3 are written only for connections that format 2 cannot describe | ✅ |
+
+**Release review (2026-12-27):** open recipes, pipelines and models are safe when Git changes their files, backups hold the latest edits, planning an installation follows no address in a wheel, and upgrades name or end an older background runtime (HDS-243, HDS-245 to HDS-250). Open: HDS-251 and HDS-252.
+
+⏳ Planned for later (round C), not in 0.3.0: more databases, code help and icons.
+
+## 0.3.0: round A (2026-12-25 and 26, ADR-0061, 0063 to 0065)
+
+Built and tested on Linux; not run on Windows or macOS. The runs are in TEST_REPORT.md, "Round A".
+
+| Item | Status |
+| --- | --- |
+| One title bar on Linux drawn by the app, Settings choice, saved window size, one running copy, window harness (ADR-0061) | ✅ harness on nested KWin 6.3.6, Wayland and X11. ❌ not seen on a real desktop, GNOME, Sway, Hyprland or XFCE |
+| Splash drawn by the runner, failure screen, exit that saves before and after the schedules stop | ✅ widget tests and harness |
+| Design language v3 with handuLINK: tokens, widgets, `docs/DESIGN.md`, every workspace restyled, design guard test, new goldens | ✅ |
+| Edits are kept: notebooks, recipes, pipelines, data models and open tabs share one rule for saves that overlap or fail, for a project change and for exit (HDS-150 to 153, 169 to 173, 188, 200 to 202) | ✅ widget tests with the fake engine; the notebook conflict also with the real engine. A failed save was not tried with the real engine |
+| Notebooks: conflict choices, "Edited since last run", Stop for SQL cells, the engine's reason for a refused cell | ✅ ; the rest came with round B |
+| Driver registry: PostgreSQL, MySQL, MariaDB, SQLite and DuckDB as descriptors; list of types and form drawn from them (ADR-0064) | ✅ ; ❌ MySQL and MariaDB over TLS, PostgreSQL client certificates; ⏳ further databases |
+| Bundled Python sealed and checked, kernels ignore the user's packages (ADR-0065) | ✅ on a sealed copy of the 0.2.1 runtime; ❌ `bundle_python.sh` was not run from start to end |
+| Data Modeler: import works, no `MODIFY COLUMN` on MySQL and MariaDB, no create or drop for tables not read (HDS-155 to 157) | ✅ ; the rest came with round B |
 
 ## Next steps (handoff, 2026-12-24)
 

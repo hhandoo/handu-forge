@@ -2545,3 +2545,297 @@ On `dev` after 0.2.1; no code changed.
 | README rendered by GitHub's Markdown service, and its diagram by Mermaid 11 | looked at: images, tables and diagram show |
 
 The recipe step count in the README, the user guide and DEVELOPMENT_STATUS was corrected from 22 to 21, the number in `StepKind` and in the app's step list.
+
+## Round A of the next version (2026-12-25 and 26)
+
+On `dev` after 0.2.1, not pushed; no GitHub workflow has run on it. All runs were on one Linux computer (Debian 13, i7-12700K). Tests with a window ran in a virtual display with private folders. Goldens and pictures were looked at, not only compared.
+
+### Final run, 2026-12-26
+
+At `5cdc61a` with a copy of `scripts/dev/verify-local.sh` that downloads nothing (`cargo audit --no-fetch`, `flutter pub get --offline`, `CARGO_NET_OFFLINE=true`), `HDS_TEST_PYTHON` set to the Python of the installed 0.2.1. The advisory list was the copy already on the computer. The commits after it change the engine's build tool, the local check and documents.
+
+| Check | Result |
+| --- | --- |
+| Version, former names, icons, `cargo fmt`, `cargo clippy` | pass |
+| `cargo test --workspace --locked` | pass: 692 passed, 0 failed, 19 ignored |
+| PostgreSQL 16 with TLS and MySQL 8.4 in containers on 127.0.0.1: connectors, modeler, governance, service | pass: 91 passed |
+| MariaDB 11.4 in the same way | pass: 9 passed |
+| `cargo +1.89 check --workspace --locked` | pass |
+| Dart format and `flutter analyze`, four packages | pass, no issues |
+| `flutter test`: design_system, data_grid, sql_editor, app | pass: 88, 12, 53 and 655 |
+| Licences; `cargo audit` | pass; pass with 9 allowed warnings |
+| `flutter test integration_test` | **fail**: `engine_e2e_test` was not built, because rustup asked the network for a toolchain that was installed and a name lookup failed (HDS-198, since fixed). The other three passed |
+| Release build, background runtime, smoke test | pass |
+
+### After the fix of HDS-198
+
+| Check | Result |
+| --- | --- |
+| `rustup_test.dart` of the build tool | failed before the fix, pass after it. Run with `dart run`: the pinned test runner does not start on this Dart |
+| `flutter build linux --release` in a namespace without a network | pass |
+| `engine_e2e_test`, `ui_tour_test`, `prep_ui_test`, `modeler_ui_test`, real engine, one after the other | pass: 13, 1, 1 and 1 |
+| `scripts/dev/cross-check.sh` (compile and lint for Windows and macOS) | pass |
+| `smoke-bundle.sh` on the release bundle | pass |
+| The same with a copy of the 0.2.1 Python, JRE and Spark | pass when sealed (19,331 files); fails as it should when not sealed, and when one file was changed afterwards |
+| `scripts/package/linux.sh 0.2.1` without Python, Spark and AppImage | `.deb` made (60 MB); unpacked to a scratch folder, its bundle passes the smoke test and its desktop entry is valid. Not installed |
+| Window harness, release bundle, scenarios 1 to 9 on Wayland and X11, 11 at scale 1.5 on Wayland | pass, 19 of 19 |
+
+Scenario 9 is new: it clicks Settings > Appearance > Title bar in the real window, and KWin draws its frame from the next start, and back. The notebook test of `engine_e2e_test.dart` now also changes a notebook outside the app with the real engine (HDS-153).
+
+### Review run, 2026-12-26
+
+The Rust checks ran at `11735c4`, the rest at `1e939a5`, which changes no Rust. The app checks ran with the copy of `verify-local.sh` that downloads nothing, in one go and without a failure.
+
+| Check | Result |
+| --- | --- |
+| `cargo fmt`, `cargo clippy`, `cargo test --workspace` with `HDS_TEST_PYTHON` | pass: 692 passed, 0 failed, 19 ignored |
+| Format and analyze, four Dart packages; `flutter test` | pass: design_system 88, data_grid 12, sql_editor 53, app 658 |
+| Licences; `cargo audit --no-fetch` | pass; pass with 9 allowed warnings |
+| The four integration tests with the real engine, together | pass: 16 |
+| Release build, background runtime, smoke test (no bundled Python) | pass |
+| `cross-check.sh` (compile and lint only) | pass |
+| Window harness, 1 to 9 on Wayland and X11, 11 at scale 1.5 | pass, 19 of 19 |
+| `minimum_window_test`, Catalog with text at 1.3 and 2 times the size | failed before the fix (HDS-183), pass after it |
+| `style_literals_test`, "the rules find what they name" | failed: the guard let `letterSpacing: 0.5` through. Pass after the fix; the app's code had none |
+
+The databases in containers and the check with Rust 1.89 were not repeated.
+
+### After round A: project changes and diagrams, 2026-12-26 (HDS-199 to 203)
+
+Linux, fake engine. Work of round B by others was in the same folder, uncommitted.
+
+| Check | Result |
+| --- | --- |
+| New and changed tests of `prep_test`, `pipelines_test` and `diagram_canvas_test` before the fix | failed, as they should, except "a … made while the project changes opens when the project stays after all", which only guards what worked |
+| "a recipe cannot be edited while the project closes …" and the new `notebook_test` cases | their first run failed for a mistake in the tests. Repaired, they failed with the fix, or the condition they guard, switched off |
+| `prep_test`, `pipelines_test`, `notebook_test`, `modeler_test`, `app_test` at `f8517f1` | pass: 229 |
+| `flutter test`, app, before the commits | pass: 680, goldens unchanged |
+| `flutter test`, design_system, at `f8517f1` | pass: 90 |
+| Format of the changed folders; `flutter analyze`, app and design_system | pass, no issues |
+| `cargo test -p hds-service --lib quality` (wording of one message) | pass: 3 |
+
+Review, 2026-12-26, at `94cd3f8` (others' uncommitted Rust work was in the folder):
+
+| Check | Result |
+| --- | --- |
+| "the project changes only after the engine has started a run of the pipeline", "a cell that never ran is not reported as a lost result when the project changes" | both failed before their fix, pass with it |
+| `flutter test`, app | pass: 682, goldens unchanged |
+| `flutter test`, design_system | pass: 90 |
+| `flutter analyze`, app and design_system; format of the changed folders | pass, no issues |
+| `cargo test -p hds-service --lib quality` | pass: 3 |
+| A picture of a fitted pipeline of 12 boxes, from a widget test | looked at: no box lies under the overview map |
+
+Not run: a project change with the real engine, the release build, the UI tour that makes the pictures in `docs/images`, Windows and macOS.
+
+### Failures on the way
+
+| Run | Result |
+| --- | --- |
+| `engine_e2e_test`, first run | failed: old button texts, and a refused Python cell gave no reason (HDS-181, fixed). Second run: 12 passed, 1 failed on an old label |
+| `prep_ui_test`, second and third run | failed: the test tapped before the scroll was drawn. The test now waits |
+| `minimum_window_test`, new Catalog case | failed by 11 px before its fix (HDS-183) |
+| `warehouse_test`, load times in local time | failed before the fix (HDS-182) |
+| `startup_test`, chosen theme | failed before the fix (HDS-197) |
+| `smoke-bundle.sh` on a bundle built by hand | failed: it was built with Rust 1.101.0, because `CARGOKIT_TOOLCHAIN` was not set. The check did its work |
+
+Each package of the round was also reviewed, and its new tests were seen failing before the fixes; the register names them (HDS-148 to 190). Its start-up and Python measurements are in PERFORMANCE_REPORT.md.
+
+### By hand
+
+- A copy of the 0.2.1 Python was sealed the way `bundle_python.sh` does it: afterwards all 4,541 `.pyc` files are bound to their source's content and no file is writable (HDS-180).
+- The release app was used in a nested KWin at 1440 x 900, dark and light, and at 800 x 560, with the sample project of the UI tour. The pictures in `docs/images` come from it.
+
+### Not run
+
+Windows and macOS (only compiled and linted for them); any GitHub workflow; the AppImage, because `appimagetool` is not on this computer; `bundle_python.sh` and `bundle_spark.sh` from start to end, because they download; installing a package; a real desktop or graphics card, GNOME, Sway, Hyprland and XFCE; screen readers; MySQL and MariaDB over TLS; PostgreSQL with a client certificate; a failed save with the real engine; a scheduled notebook run from an installed package.
+
+## Round B of the next version (2026-12-25 and 26)
+
+On `dev`, not pushed; no GitHub workflow has run on it. All runs were on the same Linux computer as round A. Tests with a window ran in a virtual display with private folders and without the session's bus.
+
+### Final run, 2026-12-26
+
+The code of `50d4c68`; the commits after it change documents and pictures only. The same offline copy of `scripts/dev/verify-local.sh` as in round A, with `HDS_TEST_PYTHON` set to the Python of the installed 0.2.1. Cargo ran with `-j 4`, because the runs were held to 16 GB of memory.
+
+| Check | Result |
+| --- | --- |
+| Version, former names, icons, `cargo fmt`, `cargo clippy` | pass |
+| `cargo test --workspace --locked` | **fail**: 919 passed, 1 failed, 28 ignored. The one is `no_scattered_driver_matches` (HDS-243, open) |
+| PostgreSQL 16 with TLS and MySQL 8.4 in containers on 127.0.0.1, ignored tests included | connectors **fail**: 80 passed, the same 1 failed. Modeler 26, governance 23, service 9: pass, in a run of their own, because the script stops at the first failure |
+| MariaDB 11.4 in the same way | pass: 20 |
+| `cargo +1.89 check --workspace --locked` | pass |
+| Dart format and `flutter analyze`, five packages | pass, no issues |
+| `flutter test`: design_system, data_grid, code_editor, sql_editor, app | pass: 95, 12, 87, 55 and 895, goldens included |
+| Licences; `cargo audit --no-fetch` | pass |
+| The five integration tests with the real engine | pass: 17 |
+| Release build, background runtime, smoke test (no bundled Python) | pass |
+| `scripts/dev/cross-check.sh` (compile and lint only, Windows and macOS) | pass |
+| Window harness on that bundle: 1 to 9 on Wayland and X11, 11 at scale 1.5 | pass, 19 of 19 |
+| `scripts/package/linux.sh 0.2.1` without Python, Spark and AppImage | `.deb` made (62 MB); unpacked, its bundle passes the smoke test and its desktop entry is valid. Not installed |
+| The release app in a nested KWin with the sample project of the UI tour: dark and light, 1440 x 900 and 800 x 560, the first start and the offer to move old data | 50 pictures looked at. Ten are in `docs/images`. This bundle was built shortly before `50d4c68`, with the move's Windows work not yet committed |
+
+### The move of old data (ADR-0062), tried on real folders
+
+Trials with the app's own engine (`hds-relocate`), each in a sandbox without a network and with a stand-in for `systemctl`. "Same" means equal by SHA-256.
+
+| Trial | Result |
+| --- | --- |
+| A folder made for the test in the form of 0.2.1: one project, a Python environment, schedules, a runtime entry | While the released 0.2.1 app had it open, the move was refused. Then: 1,027 files, 16.1 MB, six items copied, the environment works, 0.7 s. 1,017 files same, 11 changed as intended, databases sound and with the same rows apart from the records of the move. Two schedules were paused, because a file they need stays in the old folder |
+| The same, going back | The released 0.2.1 app opened the moved data and ran for 12 s |
+| The old folder afterwards | Same: 1,037 files, also after 0.2.1 had used the moved data |
+| A second made folder with the released 0.2.1 `hds-runtime` running | The move waited for the runtime to end, copied, wrote the start-up entry again and started it. 57 files same, 4 changed as intended |
+| A private copy of the owner's folder, made with their consent from a read-only view (1,019 files, 13.3 MB) | 38 files, 1.4 MB and two projects copied in 0.8 s. No failure and no note. Of the files that stayed behind, 964 belong to one Python environment that the owner had already deleted in the app (`python-envs/.deleted`); the rest are logs, runtime files and locks. Databases sound, same rows apart from one audit record. The original and the old folder of the copy: same. The copy was deleted. It was not opened in the app |
+
+These ran at `319427a`. After the later work on the move for Windows, at `50d4c68`, a newly made folder was moved again: 61 files, old folder same, databases sound, and the released 0.2.1 `hds-runtime` ran on the moved data for 12 s.
+
+Not tried: a move between two disks, and Windows and macOS.
+
+### On the way
+
+Each part had its own tests, a review by a second person or session, and new tests that failed before the fix they are for, unless noted. The numbers are from the last run of each part.
+
+| Check | Result |
+| --- | --- |
+| Whole Rust workspace after the engine work, at `5132c1e` | pass: 913 passed, 0 failed, 28 ignored |
+| Modeler on PostgreSQL 16 with MySQL 8.4, then with MariaDB 11.4 | pass: 116 each time |
+| Connectors on PostgreSQL 16 and MySQL 8.4; the MySQL tests on MariaDB 11.4 | pass: 81; 14 |
+| `hds-relocate` with a real environment | pass: 49 |
+| Integration tests with the real engine at `5132c1e` | pass: `engine_e2e` 13, the others 1 each |
+| `modeler_ui_test`, now with a refresh from the database | pass |
+| `python_ui_test`, new: make, install from wheels, copy, recreate, delete, restore and export, with the real engine | pass, 8 pictures looked at |
+| Tokenizer of the notebook editor: 60,000 random texts; 5,000 random edits undone and redone | pass; one speed case failed (14.6 s for many open brackets) and was fixed |
+
+### Failures on the way
+
+| Run | Result |
+| --- | --- |
+| The journal of a project backup | the new test passed without a change: no defect |
+| `no_scattered_driver_matches` | failed on a test fixture of the move; the fixture was changed |
+| Two tests of the app's texts (`components_test`, `style_literals_test`) | failed until the texts were in sentence case |
+| Seven goldens | failed as expected: a new entry in the sidebar, the Storage section, the projects folder, shared line numbers. Renewed and each looked at |
+| CI's `modeler-databases` job and `verify-local.sh` | ran only one of the two test files of the modeler that need servers. Both run now |
+| `ui_tour_test` | failed twice: once because it was given the folder of an earlier tour, once because another change in the same folder did not compile yet |
+| `engine_e2e_test`, two tests, on a very busy computer | failed: they looked for the workbench before the engine was open. All integration tests now wait for it, for a minute at most |
+| `cargo test --workspace` without `-j 4` | two runs ended while compiling, without a result, and are not counted. The second was stopped by the memory limit; the first most likely too |
+
+### Not run
+
+- Windows and macOS: nothing of round B ran there. The tests of a whole move are written for both and first run in CI.
+- GitHub's workflows.
+- A real desktop (GNOME, Sway, Hyprland, XFCE), real input methods, screen readers and trackpads.
+- An AppImage (`appimagetool` is not installed), and with it the private copy of Python; packages with the bundled Python, Java and Spark; installing the `.deb`.
+- The move across two disks, and the owner's data in the app.
+- Import of a model from a database server through the app; the engine's import was tested on servers.
+- The ignored tests that need a local HTTPS Git server, a sign-in server or a bundle with Spark.
+- TiDB, CockroachDB and other databases that are not in the list of tested ones.
+
+## Release checks of 0.3.0 (2026-12-27)
+
+On `dev`, not pushed; no GitHub workflow has run on it. The same Linux computer as rounds A and B. The code of `c1f7a97`; the commit after it changes only this report. `HDS_TEST_PYTHON` was the Python of the installed 0.2.1, and Cargo ran with `-j 4` under a limit of 16 GB.
+
+| Check | Result |
+| --- | --- |
+| Version, former names, icons, `cargo fmt`, `cargo clippy` | pass |
+| `scripts/ci/test-deb-upgrade.sh` (new, also in CI) | pass |
+| `cargo test --workspace --locked --no-fail-fast` | pass: 923 passed, 0 failed, 28 ignored. `no_scattered_driver_matches` passes (HDS-243) |
+| PostgreSQL 16 with TLS and MySQL 8.4 in containers on 127.0.0.1 | pass: connectors 81 (ignored tests included), modeler 26, governance 23, service 9 |
+| MariaDB 11.4, tests with `mysql` in the name | pass: 20 |
+| `cargo +1.89 check --workspace --locked` | pass |
+| Licences; `cargo audit --no-fetch`, with the advisory list already on this computer | pass |
+| Dart format, `flutter analyze` and `flutter test`: design_system, data_grid, code_editor, sql_editor, app | pass: 95, 12, 87, 55 and 902, goldens included; no analyzer issues |
+| The five integration tests with the real engine, in a virtual display with private folders and without the session's bus | pass: 17 |
+| Release build, background runtime, smoke test (no bundled Python) | pass |
+| `scripts/package/linux.sh 0.3.0` without Python, Spark and AppImage | `.deb` made (62 MB); unpacked, its bundle passes the smoke test and its desktop entry is valid. Not installed |
+| `scripts/dev/cross-check.sh` (compile and lint only, Windows and macOS) | pass |
+
+### Tests seen failing before their fix
+
+| Defect | What the test showed |
+| --- | --- |
+| HDS-245, HDS-246 | All 7 tests of `files_change_test` failed on the old code: the open recipe wrote "Orders" over the text a stash had brought, and the backup lacked the last edit |
+| HDS-247 | Both new tests of `package_changes` failed: planning ran the build program in a folder that a wheel named, and followed a link in a page beside the wheels |
+| HDS-249 | With the new step switched off, the replaced program still ran after the upgrade |
+
+### Failures on the way
+
+| Run | Result |
+| --- | --- |
+| `pip_runs_in_an_empty_private_folder` | failed once: its stand-in for Python did not know the new step that reads the wheels. The stand-in answers it now; what the test checks is unchanged |
+| "project change is called off when the edits do not come to an end" (`app_test`) | failed once, because the notice had been reworded. The old words are back |
+| `scripts/ci/check-identity.sh` | failed once on a former name in the new `postinst`; the name was not needed |
+
+### Not run
+
+- Windows and macOS, and GitHub's workflows with their new time limits (HDS-250).
+- The window harness and the pictures were not repeated; those of round B stand.
+- Merge, switch of branch, discard and a pull that changes an open document, through the real engine: `files_change_test` uses the fake engine for them. Stash and pop ran with the real one (below).
+- Installing or upgrading the real `.deb`, with systemd; an AppImage; packages with the bundled Python, Java and Spark.
+
+### Second review, 2026-12-27
+
+Another session read the commits of the release review again. It found three faults in them and fixed them, each with a test that failed first:
+
+| Fault | What the test showed |
+| --- | --- |
+| HDS-247 was not complete: `pip` also reads `PKG-INFO`, and a path like `./METADATA`, in a wheel. Only `METADATA` was read before it | `a_plan_reads_every_description_pip_would`: planning ran the build program in a folder that a wheel's `PKG-INFO` named |
+| HDS-245: after any Git operation, a document that Git had left alone could be reported as "changed on disk" and lost its steps for undo, because the engine orders its fields in another way than the app | `files_change_test`: "what Git left alone stays as it is, without a word". With the real engine, `engine_e2e_test` showed it for a pipeline |
+| While Git worked, the Python page said that another project had been opened, and it did not read the project again afterwards | `files_change_test`: "the Python page waits for Git and then reads the project again" |
+
+The runs on `0dcb004`; the commit after it changes only this report:
+
+| Check | Result |
+| --- | --- |
+| Version, former names, icons, `.deb` upgrade test, `cargo fmt`, `cargo clippy`, `cargo +1.89 check`, licences, `cargo audit --no-fetch` | pass |
+| `cargo test --workspace --locked --no-fail-fast` | pass: 924 passed, 0 failed, 28 ignored |
+| Dart format, `flutter analyze` and `flutter test`, five packages | pass: 95, 12, 87, 55 and 904; no analyzer issues |
+| The five integration tests with the real engine; the one on source control now also stashes and pops an open recipe | pass: 17 |
+| Release build, smoke test, `.deb` made and unpacked, `scripts/dev/cross-check.sh` | pass, with the limits named above |
+
+One earlier run of the app's tests had 2 failures: the tests for the second fault had been written into `files_change_test.dart` while it ran, before the fix. It is not counted. The tests on database servers were not repeated, because nothing in the connectors, the modeler, governance or the service changed after them.
+
+### The first CI run and its fix, 2026-12-27
+
+CI run [52002763744](https://github.com/hhandoo/handu-forge/actions/runs/52002763744) of pull request 28 on `05eb7ff`: the `Rust` job **failed** in "Connectors against PostgreSQL and MySQL 8", with 76 tests passed and 1 failed. `a_cut_off_result_never_stops_the_next_statement` reported "round 67: the query was cancelled". Version, format, clippy and the workspace tests had passed before it. The MariaDB and Rust 1.89 steps and the App, Windows and macOS jobs did not run.
+
+It was a fault of the app and not of the test (HDS-209). Two reviews by separate agents read the fix. The first found that its first form no longer stopped long results over a socket file, or when a name leads to several servers, and that Stop and the time limit had the same fault; the second found that a statement could start while a request of Stop was on its way. All of it is fixed. Run on the Linux computer, with PostgreSQL 16 with TLS in a container on 127.0.0.1:
+
+| Test, on the code before its fix | Result |
+| --- | --- |
+| `a_slow_request_to_stop_never_stops_the_next_statement` (the request is held up for 0.7 s) | failed in its first round |
+| `a_late_cancel_never_stops_the_next_statement` | failed: "Cancelled" |
+| `the_next_statement_waits_for_a_request_to_stop` | failed: "Cancelled" |
+| `a_long_result_is_stopped_over_a_socket`, on the first form of the fix | failed: read to its end |
+
+| Check, on the final code | Result |
+| --- | --- |
+| `cargo test -p hds-connectors --lib postgres -- --include-ignored`, three times, with 24 busy processes beside it | pass: 20 each time |
+| `cargo test --workspace --locked --no-fail-fast`, with the PostgreSQL server | pass: 924 passed, 0 failed, 34 ignored |
+| `cargo clippy --workspace --all-targets`, `cargo +1.89 check --workspace`, `cargo fmt` | pass |
+| `scripts/dev/cross-check.sh` (compile and lint only, Windows and macOS) | pass |
+
+### The second CI run, 2026-12-27
+
+CI run [52010743985](https://github.com/hhandoo/handu-forge/actions/runs/52010743985) on `04ddab6`: the `Rust` job **failed** again in "Connectors against PostgreSQL and MySQL 8", for another reason. The connector tests passed (83, those of HDS-209 among them), and those of the modeler and governance. Then the linker crashed with "Bus error" while it built the tests of `hds-service`; most likely the disk was full (HDS-253). MariaDB, Rust 1.89, App, Windows and macOS did not run.
+
+Measured here: `tests/runtime.rs` of `hds-service` takes 1.38 GB with CI's settings and 0.24 GB without debugging data.
+
+Before the next push, all steps of the Rust job on the Linux computer, without debugging data: `scripts/dev/verify-local.sh rust`: pass. The workspace 924 passed and 0 failed; PostgreSQL 16 and MySQL 8.4 145 (connectors, modeler, governance, service); MariaDB 11.4 20; Rust 1.89.
+
+### The third CI run, 2026-12-27
+
+CI run [52018531289](https://github.com/hhandoo/handu-forge/actions/runs/52018531289) on `b057868`: `Rust` **passed** (26 minutes; HDS-253 is confirmed), `App` **passed** (42 minutes), `Windows` **failed** with one test, and macOS did not run. On Windows all other engine tests passed, among them those of whole moves of old data (HDS-244).
+
+The failed test was `the_review_of_0_2_1_pipelines_is_unchanged`. It was wrong, not the app: it used `/p/out/x.csv`, which on Windows is not a full path, so the app rightly asks for approval. The code that decides this is the same as in 0.2.1. The test now uses paths on `C:` there, with fingerprints calculated separately by a script that also gives those of 0.2.1, and checks the fingerprints of both kinds on every system.
+
+As macOS had not run, the engine tests were run on Linux with a temporary folder as long as the one of macOS and behind a link. This and a review of the code with the real folders of macOS and Windows found HDS-254 to HDS-262. Nothing of it was tried on a Mac or on Windows by hand.
+
+| Check on the Linux computer, on the final code | Result |
+| --- | --- |
+| The new tests of HDS-254, 255, 257 and 259, on the code before each fix | failed, as they should |
+| `cargo test --workspace --locked --no-fail-fast`, three times | pass: 930 passed, 0 failed, 34 ignored each time. An earlier run had one failure, which led to HDS-255 |
+| The same without `hds-relocate`, with a temporary folder as long as on macOS | pass: 874 passed, 0 failed |
+| `cargo clippy --workspace --all-targets`, `cargo +1.89 check --workspace`, `cargo fmt`, former names | pass |
+| `scripts/dev/cross-check.sh` (compile and lint only, Windows and macOS) | pass |
+| `flutter analyze` and `flutter test` of the app | pass: 904; no analyzer issues |
+
+The tests on database servers were not repeated: nothing in the connectors changed.

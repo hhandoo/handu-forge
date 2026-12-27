@@ -22,7 +22,7 @@ String lineageEvidenceLabel(LineageEvidence e) => switch (e) {
 
 String lineageEvidenceHelp(LineageEvidence e) => switch (e) {
   LineageEvidence.observed => 'The app did it and recorded it (a load, a pipeline run, a notebook read or write).',
-  LineageEvidence.declared => 'Written down: a definition the app runs, or a link someone declared in the catalogue.',
+  LineageEvidence.declared => 'Written down: a definition the app runs, or a link someone declared in the catalog.',
   LineageEvidence.inferred => 'Read from SQL text or matched by name. It may be incomplete.',
 };
 

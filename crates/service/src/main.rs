@@ -1,7 +1,7 @@
 //! `hds-runtime`: the background runtime of handuFORGE.
 //!
 //! ```text
-//! hds-runtime run [--data-dir D --log-dir L --cache-dir C]
+//! hds-runtime run [--data-dir D --log-dir L --cache-dir C [--state-dir S]]
 //! hds-runtime status [--data-dir D]
 //! hds-runtime stop [--drain] [--data-dir D]
 //! hds-runtime raise-event NAME [--data-dir D]
@@ -9,7 +9,8 @@
 //! ```
 //!
 //! Without folders, the app's default folders are used. The app writes all
-//! three into the systemd unit it installs.
+//! four into the systemd unit it installs; units of 0.2.1 and older name no
+//! state folder, and mean the data folder then.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -19,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use hds_core::AppPaths;
 use hds_service::{Client, IpcError, RuntimeDir};
 
-const USAGE: &str = "usage: hds-runtime run|status|stop [--drain]|raise-event NAME [--data-dir D --log-dir L --cache-dir C]";
+const USAGE: &str = "usage: hds-runtime run|status|stop [--drain]|raise-event NAME [--data-dir D --log-dir L --cache-dir C [--state-dir S]]";
 
 struct Args {
     command: String,
@@ -30,6 +31,7 @@ struct Args {
     data: Option<PathBuf>,
     log: Option<PathBuf>,
     cache: Option<PathBuf>,
+    state: Option<PathBuf>,
 }
 
 fn parse() -> Result<Args, String> {
@@ -47,6 +49,7 @@ fn parse() -> Result<Args, String> {
         data: None,
         log: None,
         cache: None,
+        state: None,
     };
     while let Some(flag) = it.next() {
         if flag == "--drain" && args.command == "stop" {
@@ -61,6 +64,7 @@ fn parse() -> Result<Args, String> {
             "--data-dir" => args.data = Some(value),
             "--log-dir" => args.log = Some(value),
             "--cache-dir" => args.cache = Some(value),
+            "--state-dir" => args.state = Some(value),
             other => return Err(format!("unknown option {other}\n{USAGE}")),
         }
     }
@@ -68,19 +72,24 @@ fn parse() -> Result<Args, String> {
 }
 
 fn paths(args: &Args) -> Result<AppPaths, String> {
-    match (&args.data, &args.log, &args.cache) {
-        (Some(d), Some(l), Some(c)) => Ok(AppPaths {
-            data_dir: d.clone(),
-            log_dir: l.clone(),
-            cache_dir: c.clone(),
-        }),
-        (Some(d), None, None) if args.command != "run" => Ok(AppPaths {
-            data_dir: d.clone(),
-            log_dir: d.join("logs"),
-            cache_dir: d.join("cache"),
-        }),
-        (None, None, None) => AppPaths::resolve().map_err(|e| e.to_string()),
-        _ => Err("give --data-dir, --log-dir and --cache-dir together".into()),
+    match (&args.data, &args.log, &args.cache, &args.state) {
+        (Some(d), Some(l), Some(c), s) => Ok(AppPaths::from_flags(
+            d.clone(),
+            l.clone(),
+            c.clone(),
+            s.clone(),
+        )),
+        (Some(d), None, None, None) if args.command != "run" => Ok(AppPaths::from_flags(
+            d.clone(),
+            d.join("logs"),
+            d.join("cache"),
+            None,
+        )),
+        (None, None, None, None) => AppPaths::resolve().map_err(|e| e.to_string()),
+        _ => Err(
+            "give --data-dir, --log-dir and --cache-dir together, and --state-dir only with them"
+                .into(),
+        ),
     }
 }
 

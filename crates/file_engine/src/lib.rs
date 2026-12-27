@@ -19,6 +19,8 @@
 //! * [`spreadsheet`] reads XLSX / XLS / ODS workbooks with calamine.
 //! * [`sql_refs`] reads what SQL text reads and writes (for lineage), without
 //!   running it.
+//! * [`sql_traits`] says how SQL is written for each database (quoting, row
+//!   limits, table names).
 //! * [`text`] pages through text and log files by byte offset.
 //!
 //! DuckDB is configured so that it never installs or loads extensions at
@@ -36,6 +38,7 @@ pub mod spreadsheet;
 pub mod sql_guard;
 pub mod sql_refs;
 pub mod sql_text;
+pub mod sql_traits;
 pub mod stage;
 pub mod tabular;
 pub mod text;

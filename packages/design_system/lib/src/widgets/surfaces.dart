@@ -1,6 +1,12 @@
+import 'dart:async';
+import 'dart:ui' show SemanticsRole;
+
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../tokens.dart';
+import 'dot.dart';
+import 'focus_ring.dart';
 
 /// Semantic tone of a badge, dot or stat.
 enum HdsTone { neutral, accent, success, warning, danger, info }
@@ -15,10 +21,15 @@ extension HdsToneColors on HdsTone {
     HdsTone.danger => c.danger,
     HdsTone.info => c.info,
   };
+
+  /// The tone's quiet background. It is painted over the panel colour, so the
+  /// state of the row behind a badge never changes its contrast.
+  Color tint(HdsColors c) => this == HdsTone.neutral ? c.panelAlt : Color.alphaBlend(color(c).withValues(alpha: 0.12), c.panel);
 }
 
 /// Title row at the top of a workspace: icon, title, subtitle and actions,
-/// with an optional row below (tabs, filters).
+/// with an optional row below (tabs, filters). Actions that do not fit beside
+/// the title wrap, and under 600 px they all move below it.
 class WorkspaceHeader extends StatelessWidget {
   const WorkspaceHeader({
     super.key,
@@ -39,6 +50,9 @@ class WorkspaceHeader extends StatelessWidget {
   /// Replaces the icon, for example with a back button.
   final Widget? leading;
 
+  /// What the title keeps when there are many actions.
+  static const double _titleRoom = 200;
+
   @override
   Widget build(BuildContext context) {
     final c = context.hds;
@@ -51,35 +65,68 @@ class WorkspaceHeader extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Padding(
-            padding: const EdgeInsets.fromLTRB(HdsSpace.xl, HdsSpace.lg, HdsSpace.lg, HdsSpace.lg),
-            child: Row(
-              children: <Widget>[
-                if (leading != null) ...<Widget>[leading!, const SizedBox(width: HdsSpace.md)],
-                if (leading == null && icon != null) ...<Widget>[IconTile(icon: icon!, size: 34), const SizedBox(width: HdsSpace.lg)],
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: context.text.titleLarge),
-                      if (subtitle != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: Text(
-                            subtitle!,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: context.text.bodySmall?.copyWith(color: c.textMuted),
-                          ),
-                        ),
+            padding: const EdgeInsets.fromLTRB(HdsSpace.xxl, HdsSpace.xl, HdsSpace.xxl, HdsSpace.lg),
+            child: LayoutBuilder(
+              builder: (BuildContext context, BoxConstraints box) {
+                final heading = Row(
+                  children: <Widget>[
+                    if (leading != null) ...<Widget>[leading!, const SizedBox(width: HdsSpace.md)] else if (icon != null) ...<Widget>[
+                      Icon(icon, size: HdsSize.iconLg, color: c.textMuted),
+                      const SizedBox(width: HdsSpace.md),
                     ],
-                  ),
-                ),
-                if (actions.isNotEmpty) ...<Widget>[
-                  const SizedBox(width: HdsSpace.lg),
-                  Wrap(spacing: HdsSpace.sm, crossAxisAlignment: WrapCrossAlignment.center, children: actions),
-                ],
-              ],
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: context.text.titleLarge),
+                          if (subtitle != null)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Text(
+                                subtitle!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: context.text.bodySmall?.copyWith(color: c.textMuted),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                );
+                if (actions.isEmpty) {
+                  return heading;
+                }
+                final narrow = box.maxWidth < 600;
+                final buttons = Wrap(
+                  alignment: narrow ? WrapAlignment.start : WrapAlignment.end,
+                  spacing: HdsSpace.md,
+                  runSpacing: HdsSpace.md,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: actions,
+                );
+                if (narrow) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      heading,
+                      const SizedBox(height: HdsSpace.md),
+                      buttons,
+                    ],
+                  );
+                }
+                return Row(
+                  children: <Widget>[
+                    Expanded(child: heading),
+                    const SizedBox(width: HdsSpace.lg),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: box.maxWidth - HdsSpace.lg - _titleRoom),
+                      child: buttons,
+                    ),
+                  ],
+                );
+              },
             ),
           ),
           ?bottom,
@@ -89,9 +136,10 @@ class WorkspaceHeader extends StatelessWidget {
   }
 }
 
-/// A square tile holding an icon on a tinted background.
+/// A square tile holding an icon on a neutral background. Only a tone that
+/// is a state colours the icon.
 class IconTile extends StatelessWidget {
-  const IconTile({super.key, required this.icon, this.size = 32, this.tone = HdsTone.accent});
+  const IconTile({super.key, required this.icon, this.size = 32, this.tone = HdsTone.neutral});
 
   final IconData icon;
   final double size;
@@ -100,21 +148,18 @@ class IconTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.hds;
-    final color = tone.color(c);
     return Container(
       width: size,
       height: size,
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: Theme.of(context).brightness == Brightness.dark ? 0.16 : 0.1),
-        borderRadius: BorderRadius.circular(HdsRadius.md),
-      ),
-      child: Icon(icon, size: size * 0.55, color: color),
+      decoration: BoxDecoration(color: c.selection, borderRadius: BorderRadius.circular(HdsRadius.md)),
+      child: Icon(icon, size: size * 0.5, color: tone == HdsTone.accent ? c.textMuted : tone.color(c)),
     );
   }
 }
 
-/// A bordered card with a header (title, description, trailing actions) and
-/// a body.
+/// A section of a page: a title with an optional description and actions, a
+/// hairline, and the content on the page itself. [framed] puts it in a
+/// bordered panel, for content that must stand apart from its surroundings.
 class SectionCard extends StatelessWidget {
   const SectionCard({
     super.key,
@@ -124,6 +169,7 @@ class SectionCard extends StatelessWidget {
     this.trailing = const <Widget>[],
     required this.child,
     this.padding = const EdgeInsets.all(HdsSpace.xl),
+    this.framed = false,
   });
 
   final String title;
@@ -132,30 +178,41 @@ class SectionCard extends StatelessWidget {
   final List<Widget> trailing;
   final Widget child;
   final EdgeInsetsGeometry padding;
+  final bool framed;
 
   @override
   Widget build(BuildContext context) {
     final c = context.hds;
-    return Container(
-      decoration: BoxDecoration(
-        color: c.panel,
-        borderRadius: BorderRadius.circular(HdsRadius.md),
-        border: Border.all(color: c.border),
-        boxShadow: HdsElevation.raised(Theme.of(context).brightness),
-      ),
-      clipBehavior: Clip.antiAlias,
+    return Material(
+      type: framed ? MaterialType.canvas : MaterialType.transparency,
+      color: framed ? c.panel : null,
+      shape: framed
+          ? RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(HdsRadius.md),
+              side: BorderSide(color: c.border),
+            )
+          : null,
+      clipBehavior: framed ? Clip.antiAlias : Clip.none,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           Container(
-            padding: const EdgeInsets.fromLTRB(HdsSpace.xl, HdsSpace.lg, HdsSpace.md, HdsSpace.lg),
+            padding: const EdgeInsets.fromLTRB(HdsSpace.xl, HdsSpace.lg, HdsSpace.xl, HdsSpace.md),
             decoration: BoxDecoration(
               border: Border(bottom: BorderSide(color: c.border)),
             ),
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                if (icon != null) ...<Widget>[Icon(icon, size: HdsSize.iconMd, color: c.textMuted), const SizedBox(width: HdsSpace.md)],
+                if (icon != null) ...<Widget>[
+                  // Level with the title, not with the whole block.
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1),
+                    child: Icon(icon, size: HdsSize.iconMd, color: c.textMuted),
+                  ),
+                  const SizedBox(width: HdsSpace.md),
+                ],
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -191,7 +248,7 @@ class StatTile extends StatelessWidget {
     required this.icon,
     this.caption,
     this.onTap,
-    this.tone = HdsTone.accent,
+    this.tone = HdsTone.neutral,
   });
 
   final String label;
@@ -204,54 +261,47 @@ class StatTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.hds;
-    return Material(
-      color: c.panel,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(HdsRadius.md),
-        side: BorderSide(color: c.border),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        hoverColor: c.hover,
-        child: Padding(
-          padding: const EdgeInsets.all(HdsSpace.lg + 2),
-          child: Row(
+    final state = tone != HdsTone.neutral && tone != HdsTone.accent;
+    final quiet = context.text.bodySmall?.copyWith(color: c.textMuted);
+    final body = Padding(
+      padding: const EdgeInsets.all(HdsSpace.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
             children: <Widget>[
-              IconTile(icon: icon, size: 36, tone: tone),
-              const SizedBox(width: HdsSpace.lg),
+              Icon(icon, size: HdsSize.iconSm, color: state ? tone.color(c) : c.textMuted),
+              const SizedBox(width: HdsSpace.sm),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.text.bodySmall?.copyWith(color: c.textMuted),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: context.text.titleLarge),
-                    if (caption != null)
-                      Text(
-                        caption!,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: context.text.labelSmall?.copyWith(color: c.textSubtle, letterSpacing: 0, fontWeight: FontWeight.w500),
-                      ),
-                  ],
-                ),
+                child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: quiet),
               ),
             ],
           ),
-        ),
+          const SizedBox(height: HdsSpace.xs),
+          Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: context.text.titleLarge),
+          if (caption != null) Text(caption!, maxLines: 1, overflow: TextOverflow.ellipsis, style: quiet),
+        ],
       ),
+    );
+    return DecoratedBox(
+      position: DecorationPosition.foreground,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(HdsRadius.md),
+        border: Border.all(color: c.border),
+      ),
+      child: onTap == null
+          ? DecoratedBox(
+              decoration: BoxDecoration(color: c.panel, borderRadius: BorderRadius.circular(HdsRadius.md)),
+              child: body,
+            )
+          : HdsPressable(onPressed: onTap, fill: c.panel, hoverColor: c.hover, child: body),
     );
   }
 }
 
 /// A small label with a tone, for statuses (Connected, Read-only, Error…).
+/// Its background is opaque, so it reads the same on a hovered or selected row.
 class StatusBadge extends StatelessWidget {
   const StatusBadge({super.key, required this.label, this.tone = HdsTone.neutral, this.icon, this.dot = false});
 
@@ -266,37 +316,24 @@ class StatusBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.hds;
     final color = tone.color(c);
-    final dark = Theme.of(context).brightness == Brightness.dark;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm, vertical: 1),
       decoration: BoxDecoration(
-        color: tone == HdsTone.neutral ? c.panelAlt : color.withValues(alpha: dark ? 0.16 : 0.1),
+        color: tone.tint(c),
         borderRadius: BorderRadius.circular(HdsRadius.sm),
-        border: Border.all(color: tone == HdsTone.neutral ? c.border : color.withValues(alpha: 0.3)),
+        border: Border.all(color: tone == HdsTone.neutral ? c.borderInput : color.withValues(alpha: 0.3)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          if (dot) ...<Widget>[
-            Container(
-              width: 6,
-              height: 6,
-              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-            ),
-            const SizedBox(width: 5),
-          ],
+          if (dot) ...<Widget>[HdsDot(color: color, size: 6), const SizedBox(width: HdsSpace.xs)],
           if (icon != null) ...<Widget>[Icon(icon, size: 12, color: color), const SizedBox(width: 4)],
           Flexible(
             child: Text(
               label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: HdsType.caption,
-                fontWeight: FontWeight.w600,
-                color: tone == HdsTone.neutral ? c.textMuted : color,
-                height: 1.3,
-              ),
+              style: context.text.labelMedium?.copyWith(fontSize: HdsType.chip, color: color),
             ),
           ),
         ],
@@ -361,7 +398,10 @@ class SettingRow extends StatelessWidget {
     final c = context.hds;
     return InkWell(
       onTap: onTap,
-      hoverColor: onTap == null ? Colors.transparent : c.hover.withValues(alpha: 0.5),
+      // The control itself takes the keyboard focus; the row is a bigger
+      // target for the pointer.
+      canRequestFocus: false,
+      hoverColor: onTap == null ? Colors.transparent : c.chromeHover,
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: HdsSpace.lg),
         decoration: BoxDecoration(
@@ -418,7 +458,7 @@ class HdsSwitch extends StatelessWidget {
 }
 
 /// A toolbar button with an icon and a short label. [primary] buttons are
-/// filled with the accent colour.
+/// filled with gold; use one per region.
 class ToolbarButton extends StatelessWidget {
   const ToolbarButton({
     super.key,
@@ -450,37 +490,46 @@ class ToolbarButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.hds;
     final enabled = onPressed != null;
+    final filled = primary && enabled;
     final fg = !enabled
-        ? c.textSubtle
+        ? c.textMuted
         : primary
-        ? c.onAccent
+        ? c.onAccentFill
+        : color ?? c.text;
+    final iconColor = filled || !enabled
+        ? fg
         : active
         ? c.accent
-        : (color ?? Theme.of(context).colorScheme.onSurface);
-    Widget button = Material(
-      color: primary && enabled
-          ? c.accent
-          : active
-          ? c.accentSoft
-          : Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(HdsRadius.sm)),
-      child: InkWell(
-        onTap: onPressed,
-        borderRadius: BorderRadius.circular(HdsRadius.sm),
-        hoverColor: primary ? c.onAccent.withValues(alpha: 0.12) : c.hover,
-        child: Container(
-          height: 28,
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          decoration: primary && !enabled ? BoxDecoration(color: c.hover, borderRadius: BorderRadius.circular(HdsRadius.sm)) : null,
+        : color ?? c.textMuted;
+    return HdsPressable(
+      onPressed: onPressed,
+      tooltip: tooltip ?? (showLabel ? null : label),
+      semanticsLabel: label,
+      toggled: active ? true : null,
+      fill: filled
+          ? c.accentFill
+          : active || primary
+          ? c.selection
+          : null,
+      hoverColor: filled ? c.onAccentFill.withValues(alpha: 0.08) : c.hover,
+      ringColor: filled ? c.text : null,
+      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md),
+      child: ExcludeSemantics(
+        child: SizedBox(
+          height: HdsSize.iconButton,
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Icon(icon, size: 16, color: primary || active ? fg : (enabled ? (color ?? c.textMuted) : c.textSubtle)),
+              Icon(icon, size: HdsSize.iconMd, color: iconColor),
               if (showLabel) ...<Widget>[
-                const SizedBox(width: 6),
-                Text(
-                  label,
-                  style: TextStyle(fontSize: HdsType.body, fontWeight: FontWeight.w500, color: fg),
+                const SizedBox(width: HdsSpace.sm),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: context.text.labelLarge?.copyWith(color: fg),
+                  ),
                 ),
               ],
             ],
@@ -488,19 +537,16 @@ class ToolbarButton extends StatelessWidget {
         ),
       ),
     );
-    button = Semantics(button: true, enabled: enabled, toggled: active ? true : null, label: label, excludeSemantics: true, child: button);
-    final tip = tooltip ?? (showLabel ? null : label);
-    if (tip != null) {
-      button = Tooltip(message: tip, child: button);
-    }
-    return button;
   }
 }
 
 /// A compact row of underlined tabs for switching views inside a panel
 /// (a lighter alternative to a segmented button).
-class HdsViewTabs extends StatelessWidget {
-  const HdsViewTabs({super.key, required this.labels, required this.selected, required this.onChanged, this.counts});
+///
+/// Tab reaches the selected tab; the arrow keys, Home and End switch. Tabs
+/// that do not fit are reached by scrolling.
+class HdsViewTabs extends StatefulWidget {
+  const HdsViewTabs({super.key, required this.labels, required this.selected, required this.onChanged, this.counts, this.icons});
 
   final List<String> labels;
   final int selected;
@@ -509,58 +555,143 @@ class HdsViewTabs extends StatelessWidget {
   /// Optional count shown after each label.
   final List<int?>? counts;
 
+  /// Optional icon shown before each label.
+  final List<IconData>? icons;
+
+  @override
+  State<HdsViewTabs> createState() => _HdsViewTabsState();
+}
+
+class _HdsViewTabsState extends State<HdsViewTabs> {
+  final List<FocusNode> _nodes = <FocusNode>[];
+
+  @override
+  void initState() {
+    super.initState();
+    _syncNodes();
+  }
+
+  @override
+  void didUpdateWidget(HdsViewTabs oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncNodes();
+  }
+
+  void _syncNodes() {
+    while (_nodes.length < widget.labels.length) {
+      _nodes.add(FocusNode(debugLabel: 'view tab ${_nodes.length}'));
+    }
+    while (_nodes.length > widget.labels.length) {
+      _nodes.removeLast().dispose();
+    }
+    // Only the selected tab is a stop of the Tab key.
+    for (var i = 0; i < _nodes.length; i++) {
+      _nodes[i].skipTraversal = i != widget.selected;
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final n in _nodes) {
+      n.dispose();
+    }
+    super.dispose();
+  }
+
+  KeyEventResult _onKey(FocusNode _, KeyEvent event) {
+    final from = _nodes.indexWhere((FocusNode n) => n.hasFocus);
+    if (event is KeyUpEvent || from < 0) {
+      return KeyEventResult.ignored;
+    }
+    final last = _nodes.length - 1;
+    final to = switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowLeft => from == 0 ? last : from - 1,
+      LogicalKeyboardKey.arrowRight => from == last ? 0 : from + 1,
+      LogicalKeyboardKey.home => 0,
+      LogicalKeyboardKey.end => last,
+      _ => null,
+    };
+    if (to == null) {
+      return KeyEventResult.ignored;
+    }
+    _nodes[to].requestFocus();
+    if (to != widget.selected) {
+      widget.onChanged(to);
+    }
+    final target = _nodes[to].context;
+    if (target != null) {
+      unawaited(Scrollable.ensureVisible(target, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd));
+      unawaited(Scrollable.ensureVisible(target, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart));
+    }
+    return KeyEventResult.handled;
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.hds;
     return Container(
-      height: 32,
+      height: HdsSize.headerHeight,
       padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm),
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: c.border)),
       ),
-      child: Row(
-        children: <Widget>[
-          for (var i = 0; i < labels.length; i++)
-            Semantics(
-              selected: i == selected,
-              button: true,
-              child: InkWell(
-                onTap: () => onChanged(i),
-                hoverColor: c.hover,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md),
-                  decoration: BoxDecoration(
-                    border: Border(bottom: BorderSide(color: i == selected ? c.accent : Colors.transparent, width: 2)),
-                  ),
-                  alignment: Alignment.center,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Text(
-                        labels[i],
-                        style: TextStyle(
-                          fontSize: HdsType.body,
-                          fontWeight: i == selected ? FontWeight.w600 : FontWeight.w500,
-                          color: i == selected ? Theme.of(context).colorScheme.onSurface : c.textMuted,
-                        ),
-                      ),
-                      if (counts != null && i < counts!.length && counts![i] != null) ...<Widget>[
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 5),
-                          decoration: BoxDecoration(color: c.panelAlt, borderRadius: BorderRadius.circular(HdsRadius.sm)),
-                          child: Text(
-                            '${counts![i]}',
-                            style: TextStyle(fontSize: HdsType.caption, color: c.textMuted),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
+      child: Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: SingleChildScrollView(
+          primary: false,
+          scrollDirection: Axis.horizontal,
+          child: Focus(
+            canRequestFocus: false,
+            skipTraversal: true,
+            onKeyEvent: _onKey,
+            child: Semantics(
+              container: true,
+              explicitChildNodes: true,
+              role: widget.labels.isEmpty ? SemanticsRole.none : SemanticsRole.tabBar,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[for (var i = 0; i < widget.labels.length; i++) _tab(context, i)],
               ),
             ),
-        ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _tab(BuildContext context, int i) {
+    final c = context.hds;
+    final on = i == widget.selected;
+    final count = widget.counts != null && i < widget.counts!.length ? widget.counts![i] : null;
+    final icon = widget.icons != null && i < widget.icons!.length ? widget.icons![i] : null;
+    return HdsPressable(
+      focusNode: _nodes[i],
+      onPressed: () => widget.onChanged(i),
+      semanticsRole: SemanticsRole.tab,
+      selected: on,
+      fill: Colors.transparent,
+      hoverColor: c.hover,
+      radius: HdsRadius.sm,
+      child: Container(
+        height: HdsSize.headerHeight - 1,
+        padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md),
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: on ? c.accent : Colors.transparent, width: 2)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            if (icon != null) ...<Widget>[
+              Icon(icon, size: HdsSize.iconSm, color: on ? c.accent : c.textMuted),
+              const SizedBox(width: HdsSpace.sm),
+            ],
+            Text(widget.labels[i], style: context.text.labelLarge?.copyWith(color: on ? c.text : c.textMuted)),
+            if (count != null) ...<Widget>[
+              const SizedBox(width: HdsSpace.sm),
+              Text('$count', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
+            ],
+          ],
+        ),
       ),
     );
   }

@@ -8,7 +8,6 @@ import 'package:design_system/design_system.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/app.dart';
 import 'package:handu_forge/src/app/app_controller.dart';
-import 'package:handu_forge/src/app/scope.dart';
 import 'package:handu_forge/src/catalog/catalog_controller.dart';
 import 'package:handu_forge/src/engine/engine.dart';
 import 'package:handu_forge/src/explorer/explorer_tabs.dart';
@@ -16,12 +15,16 @@ import 'package:handu_forge/src/modeler/model_doc.dart';
 import 'package:handu_forge/src/notebooks/notebook_controller.dart';
 import 'package:handu_forge/src/rust/frb_generated.dart';
 import 'package:handu_forge/src/scheduler/schedule_draft.dart';
-import 'package:handu_forge/src/shell/shell.dart';
 import 'package:handu_forge/src/source_control/source_control_controller.dart';
 import 'package:handu_forge/src/sql_studio/sql_studio_controller.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sql_editor/sql_editor.dart';
+
+import 'opened.dart';
+
+/// The tab of a [HdsViewTabs] with this label; other widgets may show the same words.
+Finder viewTab(String label) => find.descendant(of: find.byType(HdsViewTabs), matching: find.text(label));
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -46,7 +49,7 @@ void main() {
 
     await tester.pumpWidget(HanduForgeApp(engine: const BridgeEngine(), dataDirOverride: '${tmp.path}/data', checkUpdatesOnLaunch: false));
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     expect(scope.app.status!.info.duckdbVersion, isNotEmpty);
 
     // Project round trip.
@@ -179,7 +182,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final engine = scope.engine;
     final ctl = scope.connections;
 
@@ -199,6 +202,8 @@ void main() {
       readOnly: readOnly,
       connectTimeoutSecs: 15,
       queryTimeoutSecs: 0,
+      auth: '',
+      options: const <OptionDto>[],
     );
 
     final test = await engine.testConnection(settings(readOnly: false));
@@ -327,7 +332,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final engine = scope.engine;
     final conns = scope.connections;
     final modeler = scope.modeler;
@@ -358,6 +363,8 @@ void main() {
             readOnly: false,
             connectTimeoutSecs: 15,
             queryTimeoutSecs: 0,
+            auth: '',
+            options: const <OptionDto>[],
           ),
           favorite: false,
           tags: const <String>[],
@@ -385,7 +392,7 @@ void main() {
     final imported = await modeler.reverseEngineer(source, 'main', null, 'Shop');
     await tester.pumpAndSettle();
     expect(imported, isNotNull);
-    expect(imported!.truncated, 0);
+    expect(imported!.skipped, isEmpty);
     final m = modeler.model!;
     expect(m.dialect, 'sqlite');
     expect(m.entities.map((EntityDoc e) => e.name).toSet(), <String>{'customers', 'orders'});
@@ -428,6 +435,52 @@ void main() {
     final back = ModelDoc.fromJson(roundTrip.modelJson);
     expect(back.entities.map((EntityDoc e) => e.name).toSet(), <String>{'customers', 'orders', 'reviews'});
     expect(back.relationships, hasLength(2));
+
+    // Chosen tables into the model that is open, with progress: nothing is
+    // saved, and an import cancelled before it began has no result.
+    final job = nextOperation();
+    final events = await engine
+        .importModelFromConnection(
+          job,
+          target,
+          'main',
+          const <TableRefDto>[TableRefDto(name: 'reviews'), TableRefDto(name: 'gone')],
+          '',
+          intoModelJson: roundTrip.modelJson,
+        )
+        .toList();
+    expect((events.first.done, events.first.total), (0, 2));
+    expect(events.last.result!.skipped.single.table, 'gone');
+    final early = nextOperation();
+    await engine.cancelModelImport(early);
+    final cancelled = await engine.importModelFromConnection(early, target, 'main', const <TableRefDto>[
+      TableRefDto(name: 'reviews'),
+    ], 'No').toList();
+    expect((cancelled.last.cancelled, cancelled.last.result), (true, null));
+
+    // The app runs with a given folder here, so there is nothing to move.
+    final where = await engine.storageInfo();
+    expect((where.isOverride, where.relocation), (true, null));
+    expect(await engine.relocationPlan(), isNull);
+    expect((await engine.runRelocation().toList()).single.finished, isTrue);
+
+    // Failures of operations on environments arrive as events, not as errors.
+    final plan = await engine
+        .pythonPlan(
+          nextOperation(),
+          const PythonPlanRequestDto(
+            env: 'nowhere',
+            action: 'uninstall',
+            requirements: <String>[],
+            wheels: <String>[],
+            upgrade: false,
+            packages: <String>['x'],
+            findLinks: <String>[],
+          ),
+        )
+        .toList();
+    expect(plan.last.kind, 'failed');
+    expect(plan.last.text, contains('nowhere'));
     await modeler.open(m.id);
 
     // Many-to-many resolves into a bridge table with two relationships.
@@ -467,7 +520,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final engine = scope.engine;
     final conns = scope.connections;
     final prep = scope.prep;
@@ -492,6 +545,8 @@ void main() {
           readOnly: false,
           connectTimeoutSecs: 15,
           queryTimeoutSecs: 0,
+          auth: '',
+          options: const <OptionDto>[],
         ),
         favorite: false,
         tags: const <String>[],
@@ -566,7 +621,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final engine = scope.engine;
     final conns = scope.connections;
     final pipes = scope.pipelines;
@@ -591,6 +646,8 @@ void main() {
           readOnly: false,
           connectTimeoutSecs: 15,
           queryTimeoutSecs: 0,
+          auth: '',
+          options: const <OptionDto>[],
         ),
         favorite: false,
         tags: const <String>[],
@@ -709,7 +766,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final engine = scope.engine;
     final sched = scope.scheduler;
     expect(await scope.app.createProject(tmp.path, 'Schedules'), isTrue);
@@ -768,7 +825,7 @@ void main() {
     }
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey<String>('sch-item-Morning export')), findsOneWidget);
-    expect(find.text('Hourly export · version 1'), findsOneWidget);
+    expect(find.text('Hourly export, version 1'), findsOneWidget);
     final trigger = sched.current!;
     expect(trigger.nextRun, isNotNull);
     final local = DateTime.parse(trigger.nextRun!).toLocal();
@@ -793,7 +850,7 @@ void main() {
     expect(runs.first.startedBy, 'run now: Morning export');
     await sched.refresh();
     await tester.pumpAndSettle();
-    expect(find.descendant(of: find.byKey(const ValueKey<String>('sch-history-0')), matching: find.text('succeeded')), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const ValueKey<String>('sch-history-0')), matching: find.text('Succeeded')), findsOneWidget);
 
     // An event trigger: a file arriving in a watched folder runs the pipeline.
     final drop = Directory('${tmp.path}/drop')..createSync();
@@ -898,7 +955,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final scm = scope.sourceControl;
     Future<void> settle() async {
       for (var i = 0; i < 4; i++) {
@@ -970,6 +1027,41 @@ void main() {
     await settle();
     expect(scm.log.map((GitCommitDto c) => c.summary), <String>['Add the report', 'Start the project']);
 
+    // Open documents follow what Git does to their files (HDS-245).
+    final csv = File('${tmp.path}/git-orders.csv')..writeAsStringSync('id,amount\n1,10\n1,10\n');
+    await scope.prep.create('Orders', await scope.engine.newRecipeSource(csv.path));
+    await scope.pipelines.create('Nightly');
+    await scope.modeler.create('Sales', 'sqlite');
+    await settle();
+    scope.pipelines
+      ..addActivity('wait')
+      ..addActivity('sql'); // The engine sorts what the app keeps in this order.
+    scope.modeler.edit((ModelDoc m) => m.name = 'Sales 2');
+    scope.prep.edit((r) => r.description = 'First');
+    expect(await scope.prep.flush() && await scope.pipelines.flush() && await scope.modeler.flush(), isTrue);
+    await scope.engine.gitStageAll();
+    await scope.engine.gitCommit('Add documents', acceptWarnings: true);
+    scope.prep.addStep('distinct');
+    await scm.stashSave('a step');
+    await settle();
+    Iterable<String> changed() =>
+        scope.app.notifications.records.map((r) => r.notice.message).where((String m) => m.contains('changed on disk'));
+    expect(scope.prep.recipe!.steps, isEmpty);
+    expect(scope.prep.recipe!.description, 'First');
+    expect(changed().single, contains('"Orders"'));
+    // Git left these two alone, so their steps for undo stay.
+    expect(scope.pipelines.canUndo, isTrue);
+    expect(scope.modeler.canUndo, isTrue);
+    await scm.stashApply(0, pop: true);
+    await settle();
+    expect(scope.prep.recipe!.steps, hasLength(1));
+    scope.prep.edit((r) => r.description = 'Second');
+    expect(await scope.prep.flush(), isTrue);
+    final kept = jsonDecode(await scope.engine.loadRecipe(scope.prep.recipe!.id)) as Map<String, Object?>;
+    expect(kept['steps'], hasLength(1));
+    expect(kept['description'], 'Second');
+    expect(changed(), hasLength(2));
+
     // Offline: an https remote is refused before any connection.
     expect(await scm.addRemote('hub', 'https://git.invalid/team/versioned.git'), isTrue);
     final net = await scope.engine.networkSettings();
@@ -999,7 +1091,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final wh = scope.warehouse;
     Future<void> settle() async {
       for (var i = 0; i < 4; i++) {
@@ -1027,7 +1119,7 @@ void main() {
     await settle();
     await tester.enterText(find.byKey(k('wh-load-table')), 'orders');
     await tester.enterText(find.byKey(k('wh-load-path')), csv.path);
-    await tester.tap(find.byKey(k('wh-load-mode-incremental')));
+    await tester.tap(viewTab('Incremental'));
     await settle();
     await tester.enterText(find.byKey(k('wh-load-watermark')), 'day');
     await settle();
@@ -1041,7 +1133,7 @@ void main() {
     await tester.tap(find.byKey(k('wh-load')));
     await settle();
     await tester.enterText(find.byKey(k('wh-load-path')), csv.path);
-    await tester.tap(find.byKey(k('wh-load-mode-incremental')));
+    await tester.tap(viewTab('Incremental'));
     await settle();
     await tester.enterText(find.byKey(k('wh-load-watermark')), 'day');
     await settle();
@@ -1056,13 +1148,13 @@ void main() {
     // Merge from a query updates one row and inserts one.
     await tester.tap(find.byKey(k('wh-load')));
     await settle();
-    await tester.tap(find.byKey(k('wh-load-source-query')));
+    await tester.tap(viewTab('A query'));
     await settle();
     await tester.enterText(
       find.byKey(k('wh-load-sql')),
       "SELECT * FROM (VALUES (1, 15, DATE '2026-12-04'), (9, 90, DATE '2026-12-04')) v(id, amount, day)",
     );
-    await tester.tap(find.byKey(k('wh-load-mode-merge')));
+    await tester.tap(viewTab('Merge'));
     await settle();
     await tester.enterText(find.byKey(k('wh-load-keys')), 'id');
     await settle();
@@ -1094,7 +1186,7 @@ void main() {
 
     // External Parquet written by the SQL tab, registered through the dialog.
     final pq = '${tmp.path}/events.parquet';
-    await tester.tap(find.byKey(k('wh-tab-sql')));
+    await tester.tap(viewTab('SQL'));
     await settle();
     await tester.enterText(find.byKey(k('wh-sql')), "COPY (SELECT range AS id FROM range(5)) TO '$pq' (FORMAT parquet)");
     await tester.tap(find.byKey(k('wh-run')));
@@ -1111,7 +1203,7 @@ void main() {
     expect(wh.preview!.result.rows.length, 5);
 
     // Back up, delete rows, restore.
-    await tester.tap(find.byKey(k('wh-tab-backups')));
+    await tester.tap(viewTab('Backups'));
     await settle();
     await tester.tap(find.byKey(k('wh-backup-now')));
     await settle();
@@ -1127,12 +1219,12 @@ void main() {
     expect(wh.backups, hasLength(2));
     expect(wh.backups.where((WarehouseBackupDto b) => b.beforeRestore), hasLength(1));
 
-    await tester.tap(find.byKey(k('wh-tab-storage')));
+    await tester.tap(viewTab('Storage'));
     await settle();
     expect(wh.usage!.databaseBytes, greaterThan(0));
     expect(wh.usage!.backupCount, 2);
 
-    await tester.tap(find.byKey(k('wh-tab-loads')));
+    await tester.tap(viewTab('Load history'));
     await settle();
     expect(wh.history.map((WarehouseLoadDto h) => h.operation), <String>['scd2', 'scd2', 'merge', 'incremental', 'incremental']);
 
@@ -1163,7 +1255,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final nb = scope.notebooks;
     ValueKey<String> k(String s) => ValueKey<String>(s);
     Future<void> settle() async {
@@ -1281,6 +1373,49 @@ void main() {
     expect(cells.first['execution_count'], 1);
     expect(((saved['metadata']! as Map<String, Object?>)['hds']! as Map<String, Object?>)['warehouse'], 'sales');
 
+    // Something else changes the open notebook (HDS-153): its edit is neither
+    // replaced nor run over, and the cell that may not run keeps its output.
+    List<Map<String, Object?>> cellsOf(File f) =>
+        ((jsonDecode(f.readAsStringSync()) as Map<String, Object?>)['cells']! as List<Object?>).cast<Map<String, Object?>>();
+    String sourceOf(Map<String, Object?> cell) => switch (cell['source']) {
+      final List<Object?> lines => lines.join(),
+      final Object? text => '$text',
+    };
+    const theirs = 'print("changed outside")';
+    final outsideDoc = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+    ((outsideDoc['cells']! as List<Object?>).first! as Map<String, Object?>)['source'] = theirs;
+    file.writeAsStringSync(jsonEncode(outsideDoc));
+    await tester.scrollUntilVisible(
+      find.byKey(k('nb-editor-$first')),
+      -300,
+      scrollable: find.descendant(of: find.byKey(k('nb-cells')), matching: find.byType(Scrollable)).first,
+    );
+    await settle();
+    expect(find.textContaining('hello Ada'), findsOneWidget);
+    const mine = 'print("changed here")';
+    await tester.enterText(find.byKey(k('nb-editor-$first')), mine);
+    await waitFor('the save to find the change', () => nb.conflict);
+    expect(nb.saveState, SaveState.conflict);
+    expect(sourceOf(cellsOf(file).first), theirs, reason: 'the outside change is still on disk');
+    await tester.tap(find.byKey(k('nb-run-$first')));
+    await waitFor('the refusal', () => !nb.running);
+    expect(find.textContaining('hello Ada'), findsOneWidget, reason: 'the last output stays');
+    expect(find.text('changed here'), findsNothing);
+    expect(scope.app.notifications.records.any((r) => r.notice.message.contains('The cell was not run: this notebook')), isTrue);
+    expect(sourceOf(cellsOf(file).first), theirs);
+
+    // Overwriting first copies the other version to notebooks/.history.
+    if (find.byKey(k('nb-conflict')).evaluate().isEmpty) {
+      await tester.tap(find.byKey(k('nb-conflict-choose')));
+      await settle();
+    }
+    await tester.tap(find.byKey(k('nb-conflict-overwrite')));
+    await waitFor('the overwrite', () => !nb.conflict && nb.saveState == SaveState.saved);
+    expect(sourceOf(cellsOf(file).first), mine);
+    final kept = Directory('${file.parent.path}/.history').listSync().whereType<File>().toList();
+    expect(kept.map((File f) => sourceOf(cellsOf(f).first)), <String>[theirs]);
+    expect(nb.trusted, isFalse, reason: 'their code replaced the trusted file, so it is reviewed again');
+
     // A copy from outside the project is imported untrusted and cannot run.
     final outside = file.copySync('${tmp.path}/shared.ipynb');
     await nb.importFile(outside.path);
@@ -1305,7 +1440,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final engine = scope.engine;
     final studio = scope.sqlStudio;
     expect(await scope.app.createProject(tmp.path, 'Queries'), isTrue);
@@ -1370,6 +1505,8 @@ void main() {
           readOnly: false,
           connectTimeoutSecs: 15,
           queryTimeoutSecs: 0,
+          auth: '',
+          options: const <OptionDto>[],
         ),
         favorite: false,
         tags: const <String>[],
@@ -1442,7 +1579,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final engine = scope.engine;
     final cat = scope.catalog;
     ValueKey<String> k(String s) => ValueKey<String>(s);
@@ -1571,7 +1708,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final engine = scope.engine;
     final cat = scope.catalog;
     final lin = cat.lineage;
@@ -1697,7 +1834,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scope = AppScope.of(tester.element(find.byType(Shell)));
+    final scope = await opened(tester);
     final engine = scope.engine;
     final cat = scope.catalog;
     final q = cat.quality;

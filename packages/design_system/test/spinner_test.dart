@@ -45,4 +45,15 @@ void main() {
     expect(find.byType(HdsActivityBar), findsNothing);
     expect(find.text('50%'), findsOneWidget);
   });
+
+  testWidgets('with reduced motion the activity bar stands still and the spinner turns', (WidgetTester tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pumpWidget(host(const HdsActivityBar()));
+    await tester.pump();
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    await tester.pumpWidget(host(const HdsSpinner()));
+    await tester.pump();
+    expect(tester.binding.hasScheduledFrame, isTrue);
+  });
 }

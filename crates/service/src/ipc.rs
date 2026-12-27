@@ -342,7 +342,11 @@ mod unix {
                 Err(e)
                     if matches!(
                         e.kind(),
-                        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                        std::io::ErrorKind::NotFound
+                            | std::io::ErrorKind::ConnectionRefused
+                            // Longer than a socket's path may be: nothing can
+                            // listen there. So it is for old data on macOS.
+                            | std::io::ErrorKind::InvalidInput
                     ) =>
                 {
                     return Err(IpcError::NotRunning);

@@ -35,14 +35,14 @@
 | L11 | Material Icons not credited | `MaterialIcons-Regular.otf` (Flutter) | Apache-2.0 | Notice | Low | **Done:** NOTICE names it. Add to the notices file. | No |
 | L12 | Crates without a licence file get a generic text | `duckdb`, `flutter_rust_bridge`, `dart-sys`, `jni`, `objc2-*` and a few more | MIT OR Apache-2.0 | MIT requires the copyright line | Low | Add each crate's copyright line from its repository to the notices. | No |
 | L13 | Logo provenance unknown | `branding/handuforge/*` and every icon made from it | Unknown (owner supplied) | Copyright in the artwork must belong to, or be licensed to, the owner | Medium | Get a written statement from the owner of who made the logo and that the rights are assigned or licensed. NOTICE now says the name and logo are not licensed under Apache-2.0. | Yes |
-| L14 | Name and logo | "handuFORGE", "Handu Corporation" | Trademark | None by licence | Not assessed | **No trademark clearance was done.** Similar marks (for example other "FORGE" products in software) may exist. Commission a clearance search before wider marketing. | Yes |
+| L14 | Name and logo | The handuFORGE name and logo | Trademark | None by licence | Not assessed | **No trademark clearance was done.** Similar marks (for example other "FORGE" products in software) may exist. Commission a clearance search before wider marketing. | Yes |
 | L15 | GPL-licensed system libraries on the user's machine | GTK, glib (LGPL) | LGPL-2.1+ | Dynamic linking to the system copy: none for us | Low | None. | No |
 
 No non-OSI source-available licence (SSPL, BUSL, Elastic, Commons Clause) was found. No dependency changed to such a licence at the pinned versions.
 
 ## Privacy and data
 
-- The app collects nothing and sends nothing to Handu Corporation (PRIVACY.md). There is no account, telemetry or crash reporting, so no data-processing agreement or controller registration follows from the app itself.
+- The app collects nothing and sends nothing to the project (PRIVACY.md). There is no account, telemetry or crash reporting, so no data-processing agreement or controller registration follows from the app itself.
 - The update check reaches GitHub, which sees the IP address and the app's version. PRIVACY.md says so.
 - Export control: the app uses standard cryptography (TLS through rustls and aws-lc, Argon2id, XChaCha20-Poly1305, Ed25519) and is published as open source. Whether a mass-market or publicly-available exemption applies to binary downloads is a question for counsel. Needs counsel.
 
@@ -62,3 +62,5 @@ No non-OSI source-available licence (SSPL, BUSL, Elastic, Commons Clause) was fo
 
 1. Counsel: L1 (already-published copies), L2, L3, L4, L13, L14 and export control.
 2. Owner: whether to publish JRE sources with each release or give a written offer (L2); the logo provenance statement (L13); whether to commission a trademark search (L14).
+
+**Note, 2026-12-25 (row L10):** the app now ships IBM Plex Sans and IBM Plex Mono instead of Inter and JetBrains Mono. Same licence (OFL 1.1), same duties; the text is in `packages/design_system/fonts/IBMPlex-OFL.txt`, and the versions are in `docs/development/dependencies.md`.

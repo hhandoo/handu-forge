@@ -30,7 +30,7 @@ Constraints:
    - Validation refuses keys with spaces around them, keys that are not warehouse or connection tables, empty rule ids and a rule chosen twice.
    - The host carries it out (`hds_service::quality::run_checks`) through `hds_governance::quality::run_for_pipeline`.
    - It fails on any rule that failed, could not be checked (error) or was skipped (custom SQL not approved on this computer, a check of an unknown kind). It fails on warnings only with `fail_on: warning`.
-   - The failure message names up to five rules and gives the quality run's id: `1 of 3 data-quality rules did not pass: "Emails present" failed (quality run 7; see Catalogue, Quality)`.
+   - The failure message names up to five rules and gives the quality run's id: `1 of 3 data-quality rules did not pass: "Emails present" failed (quality run 7; see Catalog, Quality)`.
    - On success, the output is the counts and the quality run's id.
    - A chosen rule that no longer exists fails the activity with that reason, before anything is checked. So do a project with no rules, a table with no rules, and rules that are all turned off.
    - Cancelling the run stops the checks: warehouses in use are interrupted and connection queries cancelled.

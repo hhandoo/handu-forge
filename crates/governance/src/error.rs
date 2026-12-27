@@ -7,7 +7,7 @@ pub enum GovernanceError {
     #[error("{0}")]
     Invalid(String),
     /// A glossary term that assets still use.
-    #[error("the term \"{term}\" is still used by {} asset(s); remove it from them first", .assets.len())]
+    #[error("the term \"{term}\" is still used by {}; take it off first", asset_count(.assets.len()))]
     TermInUse { term: String, assets: Vec<String> },
     /// A catalogue file written by a newer app.
     #[error(
@@ -18,7 +18,7 @@ pub enum GovernanceError {
         found: u32,
         supported: u32,
     },
-    #[error("{file} is not a valid catalogue file: {message}")]
+    #[error("{file} is not a valid catalog file: {message}")]
     Format { file: String, message: String },
     /// A source (warehouse, connection) could not be read.
     #[error("{source_name}: {message}")]
@@ -34,6 +34,10 @@ pub enum GovernanceError {
     },
     #[error("project database: {0}")]
     Db(#[from] rusqlite::Error),
+}
+
+fn asset_count(n: usize) -> String {
+    format!("{n} asset{}", if n == 1 { "" } else { "s" })
 }
 
 impl GovernanceError {

@@ -116,7 +116,11 @@ fn loads_replace_append_incremental_and_merge() {
             },
         ))
         .expect_err("duplicate keys");
-    assert!(err.to_string().contains("more than once"), "{err}");
+    assert!(
+        err.to_string()
+            .contains("1 key value appears more than once"),
+        "{err}"
+    );
     let err = w
         .load(&req(
             query("SELECT NULL::INT AS id, 1 AS amount"),
@@ -126,7 +130,10 @@ fn loads_replace_append_incremental_and_merge() {
             },
         ))
         .expect_err("null key");
-    assert!(err.to_string().contains("NULL"), "{err}");
+    assert!(
+        err.to_string().contains("1 source row has an empty key"),
+        "{err}"
+    );
     assert_eq!(cell(&w, "SELECT amount FROM orders WHERE id = 1"), "11");
 
     // A failure part-way (type error on insert) rolls back the update too.
@@ -213,6 +220,10 @@ fn loads_replace_append_incremental_and_merge() {
     );
     assert_eq!(history[4].rows_inserted, 2);
     assert_eq!(history[0].target, "\"main\".\"orders\"");
+    // The time names its zone (UTC), or a reader takes it for local time.
+    assert_eq!(history[0].at.len(), 24, "{}", history[0].at);
+    assert_eq!(history[0].at.as_bytes()[10], b'T');
+    assert!(history[0].at.ends_with('Z'), "{}", history[0].at);
 }
 
 #[test]

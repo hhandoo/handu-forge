@@ -47,6 +47,25 @@ class ResizableSplit extends StatefulWidget {
 class _ResizableSplitState extends State<ResizableSplit> {
   late double _extent = widget.initialExtent;
   static const double _handle = 5;
+  bool _focused = false;
+
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addHighlightModeListener(_onMode);
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeHighlightModeListener(_onMode);
+    super.dispose();
+  }
+
+  void _onMode(FocusHighlightMode _) {
+    if (mounted && _focused) {
+      setState(() {});
+    }
+  }
 
   bool get _sizedFirst => widget.sizedPane == SplitPane.first;
 
@@ -73,7 +92,23 @@ class _ResizableSplitState extends State<ResizableSplit> {
           return widget.second;
         }
         final sized = _clamp(_extent, total);
+        final ring = _focused && FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+        final line = ring ? HdsSize.focusWidth : 1.0;
+        double moved(double delta) => _clamp(sized + (_sizedFirst ? delta : -delta), total);
+        // The part the first pane has, which is what grows on "increase".
+        // A window too small for both panes, or minimized to nothing, still has one.
+        String share(double v) {
+          final first = _sizedFirst ? v : total - v;
+          return '${total > 0 ? (first / total * 100).clamp(0, 100).round() : (_sizedFirst ? 100 : 0)}%';
+        }
+
+        void step(double delta) {
+          _move(sized, delta, total);
+          widget.onExtentChanged?.call(_extent);
+        }
+
         final divider = Focus(
+          onFocusChange: (bool v) => setState(() => _focused = v),
           onKeyEvent: (FocusNode node, KeyEvent e) {
             if (e is KeyUpEvent) {
               return KeyEventResult.ignored;
@@ -81,8 +116,7 @@ class _ResizableSplitState extends State<ResizableSplit> {
             final dec = horizontal ? LogicalKeyboardKey.arrowLeft : LogicalKeyboardKey.arrowUp;
             final inc = horizontal ? LogicalKeyboardKey.arrowRight : LogicalKeyboardKey.arrowDown;
             if (e.logicalKey == dec || e.logicalKey == inc) {
-              _move(sized, e.logicalKey == inc ? 16 : -16, total);
-              widget.onExtentChanged?.call(_extent);
+              step(e.logicalKey == inc ? 16 : -16);
               return KeyEventResult.handled;
             }
             return KeyEventResult.ignored;
@@ -90,6 +124,11 @@ class _ResizableSplitState extends State<ResizableSplit> {
           child: Semantics(
             label: 'Resize panel',
             slider: true,
+            value: share(sized),
+            increasedValue: share(moved(16)),
+            decreasedValue: share(moved(-16)),
+            onIncrease: () => step(16),
+            onDecrease: () => step(-16),
             child: MouseRegion(
               cursor: horizontal ? SystemMouseCursors.resizeColumn : SystemMouseCursors.resizeRow,
               child: GestureDetector(
@@ -100,7 +139,11 @@ class _ResizableSplitState extends State<ResizableSplit> {
                   width: horizontal ? _handle : null,
                   height: horizontal ? null : _handle,
                   child: Center(
-                    child: Container(width: horizontal ? 1 : null, height: horizontal ? null : 1, color: c.border),
+                    child: Container(
+                      width: horizontal ? line : null,
+                      height: horizontal ? null : line,
+                      color: ring ? c.focusRing : c.border,
+                    ),
                   ),
                 ),
               ),

@@ -13,7 +13,7 @@
 
 - the version and system. In **Settings → About → Components**, **Copy** gives the full list;
 - what you did, what you expected, and what happened;
-- the log lines that matter. Settings shows the log folder.
+- the log lines that matter. Settings > Storage shows the log folder.
 
 Issues are public. Leave out passwords, connection details and data you may not share.
 

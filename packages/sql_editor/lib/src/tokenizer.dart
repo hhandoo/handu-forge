@@ -25,15 +25,10 @@ enum SqlDialect {
   mysql,
   sqlite;
 
-  /// The dialect of a driver token (`postgres`, `mysql`, `mariadb`,
-  /// `sqlite`, `duckdb`); [generic] for anything else, or null.
-  static SqlDialect forDriver(String? driver) => switch (driver) {
-    'duckdb' => SqlDialect.duckdb,
-    'postgres' => SqlDialect.postgres,
-    'mysql' || 'mariadb' => SqlDialect.mysql,
-    'sqlite' => SqlDialect.sqlite,
-    _ => SqlDialect.generic,
-  };
+  /// The dialect of a lexer token, as the engine names it for a driver
+  /// (`Dialect::token`): the names of these values; [generic] for a lexer
+  /// this version does not have, or null.
+  static SqlDialect forToken(String? lexer) => SqlDialect.values.asNameMap()[lexer] ?? SqlDialect.generic;
 
   bool get _pgLike => this == SqlDialect.duckdb || this == SqlDialect.postgres;
 }

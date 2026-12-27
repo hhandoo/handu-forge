@@ -214,6 +214,16 @@ class VendoredCode(unittest.TestCase):
         self.assertEqual(tp.classify("Boost Software License - Version 1.0\n\nPermission is hereby granted, free of charge"), "BSL-1.0")
 
 
+    def test_the_bundled_fonts_are_named_with_their_own_revision_and_licence(self):
+        fonts = {c.name: c for c in tp.font_components()}
+        self.assertEqual({n: c.version for n, c in fonts.items()}, {"IBM Plex Sans": "3.005", "IBM Plex Mono": "2.004"})
+        for c in fonts.values():
+            self.assertEqual([p.name for p in c.licence_files], ["IBMPlex-OFL.txt"])
+            self.assertIn("Reserved Font Name", c.licence_files[0].read_text())
+        shipped = {p.name.split("-")[0] for p in (tp.ROOT / "packages" / "design_system" / "fonts").glob("*.ttf")}
+        self.assertEqual(shipped, {"IBMPlexSans", "IBMPlexMono"}, "every shipped font is on the list")
+
+
 @unittest.skipUnless(shutil.which("cargo") and shutil.which(os.environ.get("FLUTTER", "flutter")), "needs cargo and flutter")
 class Release(unittest.TestCase):
     @classmethod
@@ -224,7 +234,7 @@ class Release(unittest.TestCase):
         self.assertEqual(tp.check(self.comps), [])
         names = {(c.ecosystem, c.name) for c in self.comps}
         # What ships, and what does not.
-        for expected in (("cargo", "duckdb"), ("cargo", "rusqlite"), ("cargo", "git2"), ("pub", "window_manager"), ("font", "Inter")):
+        for expected in (("cargo", "duckdb"), ("cargo", "rusqlite"), ("cargo", "git2"), ("pub", "window_manager"), ("font", "IBM Plex Sans"), ("font", "IBM Plex Mono")):
             self.assertIn(expected, names)
         for dev_only in (("cargo", "tempfile_dev_only_never"), ("pub", "flutter_test"), ("pub", "flutter_lints")):
             self.assertNotIn(dev_only, names)

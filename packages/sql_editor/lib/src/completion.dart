@@ -275,7 +275,7 @@ SqlCompletionResult completeSql(
 
   void addColumnsOf(SqlCatalogRelation r) {
     for (final c in catalog.columnsOf(r) ?? const <SqlCatalogColumn>[]) {
-      add(c.name, SqlCompletionKind.column, detail: c.dataType.isEmpty ? r.name : '${c.dataType} · ${r.name}');
+      add(c.name, SqlCompletionKind.column, detail: c.dataType.isEmpty ? r.name : '${c.dataType}, ${r.name}');
     }
   }
 

@@ -1,5 +1,8 @@
+import 'dart:ui' show Tristate;
+
 import 'package:design_system/design_system.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -15,6 +18,12 @@ class _Host extends StatefulWidget {
 class _HostState extends State<_Host> {
   final List<String> tabs = <String>['a', 'b', 'c', 'd'];
   int active = 0;
+
+  /// Takes a tab out as the app itself may do, not through the strip.
+  void removeTab(String id) => setState(() {
+    tabs.remove(id);
+    active = active.clamp(0, tabs.length - 1);
+  });
 
   @override
   Widget build(BuildContext context) => DocumentTabStrip(
@@ -89,23 +98,23 @@ void main() {
     final log = await _pump(tester);
     await tester.tap(find.text('File b'), buttons: kSecondaryButton);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Close to the Right'));
+    await tester.tap(find.text('Close to the right'));
     await tester.pumpAndSettle();
     expect(log, <String>['right b']);
     expect(find.text('File c'), findsNothing);
 
     await tester.tap(find.text('File a'), buttons: kSecondaryButton);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Close Others'));
+    await tester.tap(find.text('Close others'));
     await tester.pumpAndSettle();
     expect(log.last, 'others a');
     expect(find.text('File b'), findsNothing);
 
     await tester.tap(find.text('File a'), buttons: kSecondaryButton);
     await tester.pumpAndSettle();
-    final others = tester.widget<PopupMenuItem<String>>(find.widgetWithText(PopupMenuItem<String>, 'Close Others'));
+    final others = tester.widget<PopupMenuItem<String>>(find.widgetWithText(PopupMenuItem<String>, 'Close others'));
     expect(others.enabled, isFalse, reason: 'there is only one tab');
-    await tester.tap(find.text('Close All'));
+    await tester.tap(find.text('Close all'));
     await tester.pumpAndSettle();
     expect(log.last, 'all');
   });
@@ -127,5 +136,63 @@ void main() {
     };
     expect(xs['a']! > xs['c']!, isTrue, reason: 'a moved after c: $xs');
     expect(xs['b']! < xs['c']!, isTrue);
+  });
+
+  testWidgets('the keyboard reaches the active tab, switches with the arrows and closes', (WidgetTester tester) async {
+    final log = await _pump(tester);
+    String focused() => FocusManager.instance.primaryFocus!.debugLabel ?? '';
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(focused(), 'tab-a');
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft); // already the first
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    expect(focused(), 'tab-b');
+    expect(tester.getSemantics(find.bySemanticsLabel('Tab File b')).flagsCollection.isSelected, Tristate.isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+    await tester.pump();
+    await tester.pump();
+    expect(log, <String>['close b']);
+    expect(focused(), 'tab-c', reason: 'the focus stays in the strip');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyW);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+    await tester.pump();
+    await tester.pump();
+    expect(log, <String>['close b', 'close c']);
+    // The close button of the active tab is the next stop, not another tab.
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+    await tester.pump();
+    expect(log, hasLength(2), reason: 'Delete on the button inside a tab does nothing');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(log.last, 'close d');
+  });
+
+  testWidgets('the context menu acts on its own tab when the tabs change while it is open', (WidgetTester tester) async {
+    final log = await _pump(tester);
+    final host = tester.state<_HostState>(find.byType(_Host));
+    Future<void> open(String tab) async {
+      await tester.tap(find.text('File $tab'), buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+    }
+
+    await open('b');
+    expect(tester.getSize(find.widgetWithText(PopupMenuItem<String>, 'Close')).height, HdsSize.controlHeight);
+    host.removeTab('a');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    expect(log, <String>['close b']);
+
+    // Its tab is gone: the menu closes nothing in its place.
+    await open('c');
+    host.removeTab('c');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    expect(log, <String>['close b']);
+    expect(find.text('File d'), findsOneWidget);
   });
 }

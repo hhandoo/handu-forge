@@ -4,9 +4,11 @@ import 'package:data_grid/data_grid.dart';
 import 'package:design_system/design_system.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app/app_controller.dart' show describeTime;
 import '../app/scope.dart';
 import '../connections/connection_dialogs.dart' show confirmAction;
 import '../engine/engine.dart';
+import '../explorer/workspace_parts.dart';
 import '../source_control/source_control_dialogs.dart' show askFields;
 import '../updates/update_dialog.dart' show formatBytes;
 import 'warehouse_controller.dart';
@@ -47,7 +49,7 @@ class _WarehousePageState extends State<WarehousePage> {
           return Material(
             color: c.canvas,
             child: Center(
-              child: ctl.loading ? const HdsSpinner(size: 28) : OutlinedButton(onPressed: ctl.refreshList, child: const Text('Try Again')),
+              child: ctl.loading ? const HdsSpinner(size: 28) : OutlinedButton(onPressed: ctl.refreshList, child: const Text('Try again')),
             ),
           );
         }
@@ -64,7 +66,7 @@ class _WarehousePageState extends State<WarehousePage> {
                 FilledButton(
                   key: const ValueKey<String>('wh-new'),
                   onPressed: ctl.busy == null ? () => _newWarehouse(context, ctl) : null,
-                  child: const Text('New Warehouse'),
+                  child: const Text('New warehouse'),
                 ),
               ],
             ),
@@ -80,7 +82,7 @@ Future<void> _newWarehouse(BuildContext context, WarehouseController ctl) async 
   final v = await askFields(
     context,
     title: 'New warehouse',
-    confirm: 'Create',
+    confirm: 'Create warehouse',
     fields: const <String>['Name'],
     message: 'Letters, digits, "-" and "_". It is stored in the app\'s data folder on this computer.',
   );
@@ -90,7 +92,7 @@ Future<void> _newWarehouse(BuildContext context, WarehouseController ctl) async 
 }
 
 Future<void> _newSchema(BuildContext context, WarehouseController ctl) async {
-  final v = await askFields(context, title: 'New schema', confirm: 'Create', fields: const <String>['Name']);
+  final v = await askFields(context, title: 'New schema', confirm: 'Create schema', fields: const <String>['Name']);
   if (v != null && v[0].trim().isNotEmpty) {
     await ctl.createSchema(v[0]);
   }
@@ -101,7 +103,7 @@ Future<void> _newTable(BuildContext context, WarehouseController ctl, {required 
   final v = await askFields(
     context,
     title: view ? 'New view' : 'New table from a query',
-    confirm: 'Create',
+    confirm: view ? 'Create view' : 'Create table',
     fields: const <String>['Schema', 'Name', 'Query'],
     initial: <String>[schema, '', ''],
     message: view ? 'A view stores the query, not its rows.' : 'The table is created with the query\'s columns and filled with its rows.',
@@ -154,6 +156,7 @@ Future<void> _drop(BuildContext context, WarehouseController ctl, WarehouseObjec
       _ => 'The table and all its rows are deleted from the warehouse. Take a backup first if you may need them.',
     },
     confirm: 'Drop',
+    destructive: true,
   );
   if (ok) {
     await ctl.dropObject(o.schema, o.name);
@@ -172,6 +175,7 @@ Future<void> _retire(BuildContext context, WarehouseController ctl) async {
         'It is closed and its folder, with its backups, is moved to "warehouses/.deleted" in the app\'s data folder. '
         'Nothing is erased; move the folder back to restore it.',
     confirm: 'Remove',
+    destructive: true,
   );
   if (ok) {
     await ctl.retire();
@@ -194,92 +198,113 @@ class _Workspace extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          HdsToolbar(
-            children: <Widget>[
-              const Icon(Icons.warehouse_outlined, size: 16),
-              const SizedBox(width: HdsSpace.sm),
-              DropdownButton<String>(
-                key: const ValueKey<String>('wh-select'),
-                value: ctl.current,
-                isDense: true,
-                underline: const SizedBox.shrink(),
-                items: <DropdownMenuItem<String>>[
-                  for (final w in ctl.warehouses) DropdownMenuItem<String>(value: w.name, child: Text(w.name)),
-                ],
-                onChanged: idle
-                    ? (String? v) {
-                        if (v != null) {
-                          unawaited(ctl.open(v));
-                        }
-                      }
-                    : null,
-              ),
-              ToolbarIconButton(
-                key: const ValueKey<String>('wh-new'),
-                icon: Icons.add,
-                tooltip: 'New warehouse',
-                onPressed: idle ? () => _newWarehouse(context, ctl) : null,
-              ),
-              const ToolbarSeparator(),
-              TextButton.icon(
-                key: const ValueKey<String>('wh-load'),
-                onPressed: idle && open ? () => _load(context, ctl) : null,
-                icon: const Icon(Icons.download_outlined, size: 16),
-                label: const Text('Load Data'),
-              ),
-              TextButton.icon(
-                key: const ValueKey<String>('wh-scd2'),
-                onPressed: idle && open ? () => _scd2(context, ctl) : null,
-                icon: const Icon(Icons.history_toggle_off, size: 16),
-                label: const Text('SCD2'),
-              ),
-              ToolbarIconButton(
-                key: const ValueKey<String>('wh-external'),
-                icon: Icons.link,
-                tooltip: 'Register external files',
-                onPressed: idle && open ? () => _external(context, ctl) : null,
-              ),
-              ToolbarIconButton(
-                key: const ValueKey<String>('wh-new-table'),
-                icon: Icons.table_chart_outlined,
-                tooltip: 'New table from a query',
-                onPressed: idle && open ? () => _newTable(context, ctl, view: false) : null,
-              ),
-              ToolbarIconButton(
-                key: const ValueKey<String>('wh-new-view'),
-                icon: Icons.visibility_outlined,
-                tooltip: 'New view',
-                onPressed: idle && open ? () => _newTable(context, ctl, view: true) : null,
-              ),
-              ToolbarIconButton(
-                key: const ValueKey<String>('wh-new-schema'),
-                icon: Icons.create_new_folder_outlined,
-                tooltip: 'New schema',
-                onPressed: idle && open ? () => _newSchema(context, ctl) : null,
-              ),
-              const ToolbarSeparator(),
-              ToolbarIconButton(
-                key: const ValueKey<String>('wh-backup'),
-                icon: Icons.backup_outlined,
-                tooltip: 'Back up now',
-                onPressed: idle && open ? ctl.backup : null,
-              ),
-              ToolbarIconButton(icon: Icons.refresh, tooltip: 'Refresh', onPressed: idle ? ctl.refreshList : null),
-              ToolbarIconButton(
-                key: const ValueKey<String>('wh-retire'),
-                icon: Icons.delete_outline,
-                tooltip: 'Remove warehouse',
-                onPressed: idle && open ? () => _retire(context, ctl) : null,
-              ),
-              const Spacer(),
-              if (ctl.busy != null) ...<Widget>[
-                Text(ctl.busy!, style: TextStyle(color: c.textMuted)),
+          FittedToolbar(
+            minWidth: 540,
+            builder: (BuildContext context, double width) {
+              final labels = width >= 760;
+              return <Widget>[
+                const SizedBox(width: HdsSpace.xs),
+                Icon(Icons.warehouse_outlined, size: HdsSize.iconMd, color: c.textMuted),
                 const SizedBox(width: HdsSpace.sm),
-                TextButton(key: const ValueKey<String>('wh-cancel'), onPressed: ctl.cancel, child: const Text('Cancel')),
-              ],
-            ],
+                DropdownButton<String>(
+                  key: const ValueKey<String>('wh-select'),
+                  value: ctl.current,
+                  isDense: true,
+                  underline: const SizedBox.shrink(),
+                  items: <DropdownMenuItem<String>>[
+                    for (final w in ctl.warehouses)
+                      DropdownMenuItem<String>(
+                        value: w.name,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: labels ? 180 : 90),
+                          child: Text(w.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        ),
+                      ),
+                  ],
+                  onChanged: idle
+                      ? (String? v) {
+                          if (v != null) {
+                            unawaited(ctl.open(v));
+                          }
+                        }
+                      : null,
+                ),
+                ToolbarIconButton(
+                  key: const ValueKey<String>('wh-new'),
+                  icon: Icons.add,
+                  tooltip: 'New warehouse',
+                  onPressed: idle ? () => _newWarehouse(context, ctl) : null,
+                ),
+                const ToolbarSeparator(),
+                ToolbarButton(
+                  key: const ValueKey<String>('wh-load'),
+                  icon: Icons.download_outlined,
+                  label: 'Load data',
+                  showLabel: labels,
+                  onPressed: idle && open ? () => _load(context, ctl) : null,
+                ),
+                ToolbarButton(
+                  key: const ValueKey<String>('wh-scd2'),
+                  icon: Icons.history_toggle_off,
+                  label: 'SCD2',
+                  showLabel: labels,
+                  tooltip: 'Keep every version of a row (slowly changing dimension, type 2)',
+                  onPressed: idle && open ? () => _scd2(context, ctl) : null,
+                ),
+                ToolbarIconButton(
+                  key: const ValueKey<String>('wh-external'),
+                  icon: Icons.link,
+                  tooltip: 'Register external files',
+                  onPressed: idle && open ? () => _external(context, ctl) : null,
+                ),
+                ToolbarIconButton(
+                  key: const ValueKey<String>('wh-new-table'),
+                  icon: Icons.table_chart_outlined,
+                  tooltip: 'New table from a query',
+                  onPressed: idle && open ? () => _newTable(context, ctl, view: false) : null,
+                ),
+                ToolbarIconButton(
+                  key: const ValueKey<String>('wh-new-view'),
+                  icon: Icons.visibility_outlined,
+                  tooltip: 'New view',
+                  onPressed: idle && open ? () => _newTable(context, ctl, view: true) : null,
+                ),
+                ToolbarIconButton(
+                  key: const ValueKey<String>('wh-new-schema'),
+                  icon: Icons.create_new_folder_outlined,
+                  tooltip: 'New schema',
+                  onPressed: idle && open ? () => _newSchema(context, ctl) : null,
+                ),
+                const ToolbarSeparator(),
+                ToolbarIconButton(
+                  key: const ValueKey<String>('wh-backup'),
+                  icon: Icons.backup_outlined,
+                  tooltip: 'Back up now',
+                  onPressed: idle && open ? ctl.backup : null,
+                ),
+                ToolbarIconButton(icon: Icons.refresh, tooltip: 'Refresh', onPressed: idle ? ctl.refreshList : null),
+                ToolbarIconButton(
+                  key: const ValueKey<String>('wh-retire'),
+                  icon: Icons.delete_outline,
+                  tooltip: 'Remove warehouse',
+                  onPressed: idle && open ? () => _retire(context, ctl) : null,
+                ),
+                const SizedBox(width: HdsSpace.md),
+                Expanded(
+                  child: Text(
+                    ctl.busy ?? '',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.end,
+                    style: context.text.bodySmall?.copyWith(color: c.textMuted),
+                  ),
+                ),
+                if (ctl.busy != null)
+                  TextButton(key: const ValueKey<String>('wh-cancel'), onPressed: ctl.cancel, child: const Text('Cancel')),
+              ];
+            },
           ),
-          if (ctl.busy != null || ctl.loading) const HdsActivityBar() else const SizedBox(height: 2),
+          if (ctl.busy != null || ctl.loading) const HdsActivityBar() else const SizedBox(height: HdsSpace.xxs),
           Expanded(
             child: LayoutBuilder(
               builder: (BuildContext context, BoxConstraints box) => ResizableSplit(
@@ -289,12 +314,7 @@ class _Workspace extends StatelessWidget {
                 minSecond: 360,
                 first: Material(
                   color: c.panel,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      border: Border(right: BorderSide(color: c.border)),
-                    ),
-                    child: _ObjectTree(controller: ctl),
-                  ),
+                  child: _ObjectTree(controller: ctl),
                 ),
                 second: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -328,7 +348,7 @@ IconData _kindIcon(String kind) => switch (kind) {
   _ => Icons.table_chart_outlined,
 };
 
-String _rowsLabel(int? n) => n == null ? '' : (n == 1 ? '1 row' : '$n rows');
+String _rowsLabel(int? n) => n == null ? '' : countLabel(n, 'row');
 
 class _ObjectTree extends StatelessWidget {
   const _ObjectTree({required this.controller});
@@ -345,31 +365,25 @@ class _ObjectTree extends StatelessWidget {
     return ListView(
       children: <Widget>[
         for (final schema in ctl.schemas) ...<Widget>[
-          Container(
-            color: c.panelAlt,
-            padding: const EdgeInsets.fromLTRB(HdsSpace.md, HdsSpace.xs, HdsSpace.xs, HdsSpace.xs),
-            child: Row(
-              children: <Widget>[
-                Icon(Icons.folder_outlined, size: 16, color: c.textMuted),
-                const SizedBox(width: HdsSpace.sm),
-                Expanded(
-                  child: Text(schema, style: const TextStyle(fontWeight: FontWeight.w600)),
-                ),
-                if (schema != 'main' && !ctl.objects.any((WarehouseObjectDto o) => o.schema == schema))
-                  ToolbarIconButton(
-                    key: ValueKey<String>('wh-drop-schema-$schema'),
-                    icon: Icons.close,
-                    tooltip: 'Drop empty schema',
-                    onPressed: ctl.busy == null ? () => ctl.dropSchema(schema) : null,
-                  ),
-              ],
+          Padding(
+            padding: const EdgeInsets.fromLTRB(HdsSpace.lg, HdsSpace.md, HdsSpace.xs, HdsSpace.xs),
+            child: HdsSectionLabel(
+              schema,
+              trailing: schema != 'main' && !ctl.objects.any((WarehouseObjectDto o) => o.schema == schema)
+                  ? ToolbarIconButton(
+                      key: ValueKey<String>('wh-drop-schema-$schema'),
+                      icon: Icons.close,
+                      tooltip: 'Drop empty schema',
+                      onPressed: ctl.busy == null ? () => ctl.dropSchema(schema) : null,
+                    )
+                  : null,
             ),
           ),
           for (final o in ctl.objects.where((WarehouseObjectDto o) => o.schema == schema)) _ObjectRow(controller: ctl, object: o),
           if (!ctl.objects.any((WarehouseObjectDto o) => o.schema == schema))
             Padding(
-              padding: const EdgeInsets.fromLTRB(HdsSpace.xl, HdsSpace.xs, HdsSpace.md, HdsSpace.sm),
-              child: Text('Empty', style: TextStyle(color: c.textSubtle)),
+              padding: const EdgeInsets.fromLTRB(HdsSpace.lg, HdsSpace.xs, HdsSpace.md, HdsSpace.sm),
+              child: Text('No tables yet', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
             ),
         ],
       ],
@@ -388,31 +402,31 @@ class _ObjectRow extends StatelessWidget {
     final c = context.hds;
     final o = object;
     final selected = controller.selected == (o.schema, o.name);
-    return Material(
-      color: selected ? c.selection : Colors.transparent,
-      child: InkWell(
-        key: ValueKey<String>('wh-object-${o.schema}.${o.name}'),
-        onTap: () => controller.select(o.schema, o.name),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(HdsSpace.xl, HdsSpace.xs, HdsSpace.xs, HdsSpace.xs),
-          child: Row(
-            children: <Widget>[
-              Icon(_kindIcon(o.kind), size: 16, color: o.kind == 'external' ? c.info : c.textMuted),
+    return HdsPressable(
+      key: ValueKey<String>('wh-object-${o.schema}.${o.name}'),
+      onPressed: () => controller.select(o.schema, o.name),
+      selected: selected,
+      marker: true,
+      radius: 0,
+      padding: const EdgeInsets.only(left: HdsSpace.lg, right: HdsSpace.xs),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: HdsSize.rowHeight),
+        child: Row(
+          children: <Widget>[
+            Icon(_kindIcon(o.kind), size: HdsSize.iconSm, color: c.textMuted),
+            const SizedBox(width: HdsSpace.sm),
+            Expanded(child: Text(o.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
+            if (o.estimatedRows != null) ...<Widget>[
               const SizedBox(width: HdsSpace.sm),
-              Expanded(child: Text(o.name, overflow: TextOverflow.ellipsis)),
-              if (o.estimatedRows != null)
-                Text(
-                  _rowsLabel(o.estimatedRows),
-                  style: TextStyle(color: c.textSubtle, fontSize: HdsType.small),
-                ),
-              ToolbarIconButton(
-                key: ValueKey<String>('wh-drop-${o.schema}.${o.name}'),
-                icon: Icons.delete_outline,
-                tooltip: 'Drop',
-                onPressed: controller.busy == null ? () => _drop(context, controller, o) : null,
-              ),
+              Text(_rowsLabel(o.estimatedRows), style: context.text.bodySmall?.copyWith(color: c.textMuted)),
             ],
-          ),
+            ToolbarIconButton(
+              key: ValueKey<String>('wh-drop-${o.schema}.${o.name}'),
+              icon: Icons.delete_outline,
+              tooltip: 'Drop',
+              onPressed: controller.busy == null ? () => _drop(context, controller, o) : null,
+            ),
+          ],
         ),
       ),
     );
@@ -428,37 +442,22 @@ class _Tabs extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = context.hds;
-    final ctl = controller;
-    String label(WarehouseTab t) => switch (t) {
-      WarehouseTab.data => 'Data',
-      WarehouseTab.sql => 'SQL',
-      WarehouseTab.loads => 'Load History',
-      WarehouseTab.backups => 'Backups',
-      WarehouseTab.storage => 'Storage',
-    };
-    return Container(
-      decoration: BoxDecoration(
-        color: c.panelAlt,
-        border: Border(bottom: BorderSide(color: c.border)),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.xs, vertical: HdsSpace.xs),
-      child: Wrap(
-        spacing: HdsSpace.xxs,
-        children: <Widget>[
+    return ColoredBox(
+      color: context.hds.panel,
+      child: HdsViewTabs(
+        key: const ValueKey<String>('wh-tabs'),
+        labels: <String>[
           for (final t in WarehouseTab.values)
-            TextButton(
-              key: ValueKey<String>('wh-tab-${t.name}'),
-              style: TextButton.styleFrom(
-                backgroundColor: ctl.tab == t ? c.accentSoft : null,
-                foregroundColor: ctl.tab == t ? c.accent : c.textMuted,
-                padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md),
-                minimumSize: const Size(0, 28),
-              ),
-              onPressed: () => ctl.setTab(t),
-              child: Text(label(t)),
-            ),
+            switch (t) {
+              WarehouseTab.data => 'Data',
+              WarehouseTab.sql => 'SQL',
+              WarehouseTab.loads => 'Load history',
+              WarehouseTab.backups => 'Backups',
+              WarehouseTab.storage => 'Storage',
+            },
         ],
+        selected: controller.tab.index,
+        onChanged: (int i) => controller.setTab(WarehouseTab.values[i]),
       ),
     );
   }
@@ -525,8 +524,8 @@ class _DataTab extends StatelessWidget {
             : 'Its columns and first rows appear here.',
         actions: ctl.objects.isEmpty
             ? <Widget>[
-                FilledButton(onPressed: ctl.busy == null ? () => _load(context, ctl) : null, child: const Text('Load Data')),
-                OutlinedButton(onPressed: ctl.busy == null ? () => _external(context, ctl) : null, child: const Text('Register Files')),
+                FilledButton(onPressed: ctl.busy == null ? () => _load(context, ctl) : null, child: const Text('Load data')),
+                OutlinedButton(onPressed: ctl.busy == null ? () => _external(context, ctl) : null, child: const Text('Register files')),
               ]
             : const <Widget>[],
       );
@@ -536,17 +535,14 @@ class _DataTab extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         Padding(
-          padding: const EdgeInsets.fromLTRB(HdsSpace.md, HdsSpace.sm, HdsSpace.sm, 0),
+          padding: const EdgeInsets.fromLTRB(HdsSpace.lg, HdsSpace.md, HdsSpace.md, 0),
           child: Row(
             children: <Widget>[
-              Icon(_kindIcon(o.kind), size: 18, color: c.textMuted),
-              const SizedBox(width: HdsSpace.sm),
+              Icon(_kindIcon(o.kind), size: HdsSize.iconMd, color: c.textMuted),
+              const SizedBox(width: HdsSpace.md),
               // Object names keep their case: DuckDB matches them case-insensitively but stores them as written.
               Expanded(
-                child: Text(
-                  '${o.schema}.${o.name}',
-                  style: const TextStyle(fontSize: HdsType.title, fontWeight: FontWeight.w600),
-                ),
+                child: Text('${o.schema}.${o.name}', maxLines: 1, overflow: TextOverflow.ellipsis, style: context.text.titleSmall),
               ),
               StatusBadge(
                 key: const ValueKey<String>('wh-kind'),
@@ -555,7 +551,6 @@ class _DataTab extends StatelessWidget {
                   'view' => 'View',
                   _ => 'Table',
                 },
-                tone: o.kind == 'external' ? HdsTone.info : HdsTone.neutral,
               ),
               const SizedBox(width: HdsSpace.sm),
               TextButton(
@@ -569,19 +564,37 @@ class _DataTab extends StatelessWidget {
             ],
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md, vertical: HdsSpace.xs),
-          child: Wrap(
-            spacing: HdsSpace.sm,
-            runSpacing: HdsSpace.xxs,
-            children: <Widget>[
-              if (o.location != null) Text('Reads ${o.location}', style: TextStyle(color: c.textMuted)),
-              for (final col in ctl.columns)
-                Text(
-                  '${col.name} ${col.dataType.toLowerCase()}',
-                  style: context.mono.copyWith(color: c.textMuted, fontSize: HdsType.small),
+        // A wide table must not push its rows off the pane.
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 84),
+          child: SingleChildScrollView(
+            primary: false,
+            padding: const EdgeInsets.fromLTRB(HdsSpace.lg, HdsSpace.xs, HdsSpace.lg, HdsSpace.md),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                if (o.location != null) Text('Reads ${o.location}', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
+                Wrap(
+                  spacing: HdsSpace.xl,
+                  runSpacing: HdsSpace.xxs,
+                  children: <Widget>[
+                    for (final col in ctl.columns)
+                      Text.rich(
+                        TextSpan(
+                          text: col.name,
+                          children: <InlineSpan>[
+                            TextSpan(
+                              text: ' ${col.dataType.toLowerCase()}',
+                              style: TextStyle(color: c.textMuted),
+                            ),
+                          ],
+                        ),
+                        style: context.mono.copyWith(fontSize: HdsType.small),
+                      ),
+                  ],
                 ),
-            ],
+              ],
+            ),
           ),
         ),
         const Divider(height: 1),
@@ -593,13 +606,11 @@ class _DataTab extends StatelessWidget {
               : _RowsGrid(rows: p.result),
         ),
         if (p != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm, vertical: HdsSpace.xs),
-            child: Text(
-              p.truncated ? 'First ${WarehouseController.previewLimit} rows' : '${p.result.rows.length} row(s)',
-              key: const ValueKey<String>('wh-preview-count'),
-              style: TextStyle(color: c.textMuted),
-            ),
+          InfoLine(
+            key: const ValueKey<String>('wh-preview-count'),
+            parts: <String>[
+              p.truncated ? 'First ${countLabel(WarehouseController.previewLimit, 'row')}' : countLabel(p.result.rows.length, 'row'),
+            ],
           ),
       ],
     );
@@ -641,51 +652,57 @@ class _SqlTabState extends State<_SqlTab> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         Padding(
-          padding: const EdgeInsets.all(HdsSpace.sm),
+          padding: const EdgeInsets.fromLTRB(HdsSpace.lg, HdsSpace.lg, HdsSpace.lg, HdsSpace.md),
           child: TextField(
             key: const ValueKey<String>('wh-sql'),
             controller: _text,
             minLines: 4,
             maxLines: 10,
             style: context.mono,
-            decoration: const InputDecoration(hintText: 'SELECT … FROM main.orders', isDense: true),
+            decoration: const InputDecoration(hintText: 'SELECT … FROM main.orders'),
             onChanged: ctl.setSql,
           ),
         ),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm),
+          padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg),
           child: Row(
             children: <Widget>[
               FilledButton.icon(
                 key: const ValueKey<String>('wh-run'),
                 onPressed: ctl.sqlRunning ? null : ctl.runSql,
-                icon: const Icon(Icons.play_arrow, size: 16),
+                icon: const Icon(Icons.play_arrow),
                 label: const Text('Run'),
               ),
-              const SizedBox(width: HdsSpace.sm),
+              const SizedBox(width: HdsSpace.md),
               if (ctl.sqlRunning) OutlinedButton(onPressed: ctl.cancel, child: const Text('Cancel')),
-              const Spacer(),
-              if (r != null)
-                Text(
-                  r.truncated
-                      ? 'First ${WarehouseController.sqlRowLimit} rows · ${r.elapsedMs} ms'
-                      : '${r.result.rows.length} row(s) · ${r.elapsedMs} ms',
+              const SizedBox(width: HdsSpace.md),
+              Expanded(
+                child: Text(
+                  r == null
+                      ? ''
+                      : '${r.truncated ? 'First ${countLabel(WarehouseController.sqlRowLimit, 'row')}' : countLabel(r.result.rows.length, 'row')}, '
+                            '${r.elapsedMs} ms',
                   key: const ValueKey<String>('wh-sql-count'),
-                  style: TextStyle(color: c.textMuted),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.end,
+                  style: context.text.bodySmall?.copyWith(color: c.textMuted),
                 ),
+              ),
             ],
           ),
         ),
-        const SizedBox(height: HdsSpace.sm),
+        const SizedBox(height: HdsSpace.md),
         const Divider(height: 1),
         Expanded(
           child: ctl.sqlError != null
-              ? Padding(
-                  padding: const EdgeInsets.all(HdsSpace.md),
+              ? SingleChildScrollView(
+                  primary: false,
+                  padding: const EdgeInsets.all(HdsSpace.lg),
                   child: SelectableText(
                     ctl.sqlError!,
                     key: const ValueKey<String>('wh-sql-error'),
-                    style: TextStyle(color: c.danger),
+                    style: context.mono.copyWith(color: c.danger),
                   ),
                 )
               : r == null || r.result.columns.isEmpty
@@ -716,32 +733,44 @@ class _LoadsTab extends StatelessWidget {
       separatorBuilder: (_, _) => const Divider(height: 1),
       itemBuilder: (BuildContext context, int i) {
         final l = h[i];
+        final quiet = context.text.bodySmall?.copyWith(color: c.textMuted);
+        final changes = <String>[
+          if (l.rowsInserted > 0) '${groupDigits(l.rowsInserted)} inserted',
+          if (l.rowsUpdated > 0) '${groupDigits(l.rowsUpdated)} updated',
+          if (l.rowsDeleted > 0) '${groupDigits(l.rowsDeleted)} deleted',
+          if (l.watermark != null) '${l.operation == 'scd2' ? 'as of' : 'watermark'} ${l.watermark}',
+        ];
         return Padding(
           key: ValueKey<String>('wh-history-${l.id}'),
-          padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md, vertical: HdsSpace.sm),
+          padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.md),
           child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               SizedBox(
                 width: 96,
-                child: StatusBadge(label: l.operation, tone: HdsTone.neutral),
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: StatusBadge(label: l.operation),
+                ),
               ),
-              const SizedBox(width: HdsSpace.sm),
+              const SizedBox(width: HdsSpace.md),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(l.target.replaceAll('"', '')),
-                    Text(
-                      '${l.source} · +${l.rowsInserted} · ~${l.rowsUpdated} · −${l.rowsDeleted}'
-                      '${l.watermark == null ? '' : ' · ${l.operation == 'scd2' ? 'as of' : 'watermark'} ${l.watermark}'}',
-                      style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
-                    ),
+                    Text(changes.isEmpty ? 'No rows changed' : changes.join(', '), style: quiet),
+                    Text(l.source, maxLines: 2, overflow: TextOverflow.ellipsis, style: quiet),
                   ],
                 ),
               ),
-              Text(
-                '${l.at.split('.').first} · ${l.elapsedMs} ms',
-                style: TextStyle(color: c.textSubtle, fontSize: HdsType.small),
+              const SizedBox(width: HdsSpace.md),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: <Widget>[
+                  Text(describeTime(l.at), style: quiet),
+                  Text('${groupDigits(l.elapsedMs)} ms', style: quiet),
+                ],
               ),
             ],
           ),
@@ -764,22 +793,24 @@ class _BackupsTab extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        PanelHeader(
-          title: 'Backups',
-          actions: <Widget>[
-            FilledButton.icon(
-              key: const ValueKey<String>('wh-backup-now'),
-              onPressed: idle ? ctl.backup : null,
-              icon: const Icon(Icons.backup_outlined, size: 16),
-              label: const Text('Back Up Now'),
-            ),
-          ],
-        ),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md, vertical: HdsSpace.xs),
-          child: Text(
-            'A backup is a complete copy of the warehouse file. Restoring one first backs up the current state, so it can be undone.',
-            style: TextStyle(color: c.textMuted),
+          padding: const EdgeInsets.all(HdsSpace.lg),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  'A backup is a complete copy of the warehouse file. Restoring one first backs up the current state, so it can be undone.',
+                  style: context.text.bodySmall?.copyWith(color: c.textMuted),
+                ),
+              ),
+              const SizedBox(width: HdsSpace.xl),
+              FilledButton.icon(
+                key: const ValueKey<String>('wh-backup-now'),
+                onPressed: idle ? ctl.backup : null,
+                icon: const Icon(Icons.backup_outlined),
+                label: const Text('Back up now'),
+              ),
+            ],
           ),
         ),
         const Divider(height: 1),
@@ -792,23 +823,30 @@ class _BackupsTab extends StatelessWidget {
                   itemBuilder: (BuildContext context, int i) {
                     final b = ctl.backups[i];
                     return Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md, vertical: HdsSpace.xs),
+                      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg, vertical: HdsSpace.sm),
                       child: Row(
                         children: <Widget>[
-                          Icon(b.beforeRestore ? Icons.restore : Icons.inventory_2_outlined, size: 18, color: c.textMuted),
-                          const SizedBox(width: HdsSpace.sm),
+                          Icon(b.beforeRestore ? Icons.restore : Icons.inventory_2_outlined, size: HdsSize.iconMd, color: c.textMuted),
+                          const SizedBox(width: HdsSpace.md),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: <Widget>[
                                 Text(b.createdAt),
                                 Text(
-                                  '${b.id} · ${formatBytes(b.sizeBytes)}${b.beforeRestore ? ' · taken before a restore' : ''}',
-                                  style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
+                                  b.id,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: context.text.bodySmall?.copyWith(color: c.textMuted),
                                 ),
+                                if (b.beforeRestore)
+                                  Text('Taken before a restore', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
                               ],
                             ),
                           ),
+                          const SizedBox(width: HdsSpace.md),
+                          Text(formatBytes(b.sizeBytes), style: context.text.bodySmall?.copyWith(color: c.textMuted)),
+                          const SizedBox(width: HdsSpace.md),
                           TextButton(
                             key: ValueKey<String>('wh-restore-${b.id}'),
                             onPressed: idle
@@ -869,49 +907,32 @@ class _StorageTab extends StatelessWidget {
     if (u == null) {
       return const HdsLoadingView();
     }
-    Widget tile(String label, String value, {Key? key}) => Container(
+    Widget tile(String label, String value, IconData icon, {Key? key}) => SizedBox(
       key: key,
-      width: 180,
-      padding: const EdgeInsets.all(HdsSpace.md),
-      decoration: BoxDecoration(
-        color: c.panel,
-        border: Border.all(color: c.border),
-        borderRadius: BorderRadius.circular(HdsRadius.md),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            label,
-            style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
-          ),
-          const SizedBox(height: HdsSpace.xs),
-          Text(
-            value,
-            style: const TextStyle(fontSize: HdsType.headline, fontWeight: FontWeight.w600),
-          ),
-        ],
-      ),
+      width: 190,
+      child: StatTile(label: label, value: value, icon: icon),
     );
     final total = u.blockSize * (u.usedBlocks + u.freeBlocks);
     return ListView(
-      padding: const EdgeInsets.all(HdsSpace.md),
+      padding: const EdgeInsets.all(HdsSpace.lg),
       children: <Widget>[
         Wrap(
           spacing: HdsSpace.md,
           runSpacing: HdsSpace.md,
           children: <Widget>[
-            tile('Database file', formatBytes(u.databaseBytes), key: const ValueKey<String>('wh-usage-db')),
-            tile('Write-ahead log', formatBytes(u.walBytes)),
-            tile('Backups (${u.backupCount})', formatBytes(u.backupBytes), key: const ValueKey<String>('wh-usage-backups')),
-            tile('Free space in file', total == 0 ? '0 B' : formatBytes(u.blockSize * u.freeBlocks)),
+            tile('Database file', formatBytes(u.databaseBytes), Icons.storage_outlined, key: const ValueKey<String>('wh-usage-db')),
+            tile('Write-ahead log', formatBytes(u.walBytes), Icons.receipt_long_outlined),
+            tile(
+              'Backups (${u.backupCount})',
+              formatBytes(u.backupBytes),
+              Icons.backup_outlined,
+              key: const ValueKey<String>('wh-usage-backups'),
+            ),
+            tile('Free space in file', total == 0 ? '0 B' : formatBytes(u.blockSize * u.freeBlocks), Icons.pie_chart_outline),
           ],
         ),
-        const SizedBox(height: HdsSpace.lg),
-        Text(
-          'Tables',
-          style: TextStyle(color: c.textMuted, fontWeight: FontWeight.w600),
-        ),
+        const SizedBox(height: HdsSpace.xxl),
+        const HdsSectionLabel('Tables'),
         const SizedBox(height: HdsSpace.xs),
         if (u.tables.isEmpty) Text('No managed tables.', style: TextStyle(color: c.textMuted)),
         for (final t in u.tables)
@@ -919,7 +940,7 @@ class _StorageTab extends StatelessWidget {
             padding: const EdgeInsets.symmetric(vertical: HdsSpace.xxs),
             child: Row(
               children: <Widget>[
-                Expanded(child: Text('${t.schema}.${t.name}')),
+                Expanded(child: Text('${t.schema}.${t.name}', maxLines: 1, overflow: TextOverflow.ellipsis)),
                 SizedBox(
                   width: 120,
                   child: Text(
@@ -932,11 +953,11 @@ class _StorageTab extends StatelessWidget {
               ],
             ),
           ),
-        const SizedBox(height: HdsSpace.sm),
+        const SizedBox(height: HdsSpace.md),
         Text(
           'Table sizes count the storage blocks each table uses and are approximate. Deleted rows leave free space in the file, '
           'which later loads reuse.',
-          style: TextStyle(color: c.textSubtle, fontSize: HdsType.small),
+          style: context.text.bodySmall?.copyWith(color: c.textMuted),
         ),
       ],
     );

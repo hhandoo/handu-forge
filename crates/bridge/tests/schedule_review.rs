@@ -24,6 +24,8 @@ fn settings(file: &str, read_only: bool) -> ConnectionSettingsDto {
         read_only,
         connect_timeout_secs: 15,
         query_timeout_secs: 0,
+        auth: String::new(),
+        options: vec![],
     }
 }
 

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use hds_core::AppPaths;
 use hds_service::ipc::{Handler, RpcError, Server, answer, codes};
-use hds_service::systemd::{MARKER, StartMode, SystemdUser, unit_text};
+use hds_service::systemd::{MARKER, StartMode, SystemdUser, UnitState, unit_text};
 use hds_service::{Client, IpcError, RuntimeDir};
 use serde_json::{Value, json};
 
@@ -30,6 +30,20 @@ impl Handler for Echo {
 
 fn mode(p: &Path) -> u32 {
     std::fs::metadata(p).expect("meta").permissions().mode() & 0o777
+}
+
+/// Old data folders on macOS have paths longer than a socket's may be
+/// (HDS-254). No runtime can listen there, so none runs: an error would
+/// stop the move of that data.
+#[test]
+fn no_runtime_runs_where_the_path_is_too_long_for_a_socket() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let data = dir.path().join("long ".repeat(24)).join("data");
+    std::fs::create_dir_all(&data).expect("data");
+    let rt = RuntimeDir::new(&data);
+    let client = Client::new(rt.clone());
+    assert_eq!(client.call("status", json!({})), Err(IpcError::NotRunning));
+    assert!(matches!(Server::bind(&rt), Err(IpcError::Io(m)) if m.contains("too long")));
 }
 
 #[test]
@@ -156,6 +170,7 @@ fn the_systemd_unit_is_written_enabled_reported_and_removed() {
     assert!(text.contains(
         r#"ExecStart="/opt/hds/hds-runtime" run --data-dir "/home/ana/My Data/100%% $$HOME/data""#
     ));
+    assert!(text.contains(r#" --state-dir "/home/ana/My Data/100%% $$HOME/state""#));
     // A stop by SIGTERM that systemd did not ask for (a package upgrade)
     // brings the runtime back; one it asked for is clean.
     assert!(text.contains("SuccessExitStatus=75\n"));
@@ -209,6 +224,103 @@ fn the_systemd_unit_is_written_enabled_reported_and_removed() {
     assert!(!sd.status().ours);
 }
 
+/// The data moved: the unit names the new folders and stays as it was. (The
+/// adapter never installs one the user did not ask for.)
+#[test]
+fn a_rewritten_unit_stays_enabled_and_running_as_it_was() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).expect("bin");
+    let sd = SystemdUser {
+        unit_dir: dir.path().join("units"),
+        systemctl: fake_tool(&bin, "systemctl"),
+        loginctl: fake_tool(&bin, "loginctl"),
+        user: None,
+    };
+    let program = Path::new("/opt/hds/hds-runtime");
+    let new = AppPaths::rooted_at("/new");
+    let ours = |enabled, active| UnitState::Ours { enabled, active };
+
+    // Nothing there: nothing is made.
+    assert_eq!(sd.unit_state().expect("ask"), UnitState::Absent);
+    sd.rewrite_unit(program, &new, ours(true, true))
+        .expect("nothing to do");
+    assert!(!sd.unit_path().exists());
+    assert!(!bin.join("systemctl.log").exists());
+
+    std::fs::create_dir_all(&sd.unit_dir).expect("units");
+    let calls = |enabled: &str, active: &str, was: UnitState| {
+        let old = unit_text(program, &AppPaths::rooted_at("/old")).expect("unit");
+        std::fs::write(sd.unit_path(), old).expect("w");
+        std::fs::write(bin.join("enabled"), enabled).expect("w");
+        std::fs::write(bin.join("active"), active).expect("w");
+        assert_eq!(sd.unit_state().expect("ask"), was);
+        std::fs::write(bin.join("systemctl.log"), "").expect("w");
+        sd.rewrite_unit(program, &new, was).expect("rewrite");
+        assert_eq!(
+            std::fs::read_to_string(sd.unit_path()).expect("unit"),
+            unit_text(program, &new).expect("unit")
+        );
+        let log = std::fs::read_to_string(bin.join("systemctl.log")).expect("log");
+        log.lines().map(str::to_string).collect::<Vec<_>>()
+    };
+    let reload = "--user daemon-reload";
+    let enable = "--user enable hds-runtime.service";
+    let restart = "--user restart hds-runtime.service";
+    assert_eq!(calls("disabled", "inactive", ours(false, false)), [reload]);
+    assert_eq!(
+        calls("disabled", "active", ours(false, true)),
+        [reload, restart]
+    );
+    assert_eq!(
+        calls("enabled", "failed", ours(true, false)),
+        [reload, enable]
+    );
+    // Between two attempts to start counts as running.
+    assert_eq!(
+        calls("enabled", "activating", ours(true, true)),
+        [reload, enable, restart]
+    );
+
+    // Someone else's unit is left as it is.
+    std::fs::write(sd.unit_path(), "[Unit]\nDescription=mine\n").expect("w");
+    assert_eq!(sd.unit_state().expect("ask"), UnitState::Foreign);
+    assert!(sd.rewrite_unit(program, &new, ours(true, true)).is_err());
+    assert!(
+        std::fs::read_to_string(sd.unit_path())
+            .expect("kept")
+            .contains("mine")
+    );
+}
+
+/// A unit that is not even text was not written by the app either.
+#[test]
+fn a_unit_that_is_not_text_is_never_replaced_or_removed() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).expect("bin");
+    let sd = SystemdUser {
+        unit_dir: dir.path().join("units"),
+        systemctl: fake_tool(&bin, "systemctl"),
+        loginctl: fake_tool(&bin, "loginctl"),
+        user: None,
+    };
+    std::fs::create_dir_all(&sd.unit_dir).expect("units");
+    let theirs = b"[Unit]\nDescription=caf\xe9\n";
+    std::fs::write(sd.unit_path(), theirs).expect("w");
+    let program = Path::new("/opt/hds/hds-runtime");
+    let paths = AppPaths::rooted_at("/new");
+
+    let was = sd.unit_state().expect("read");
+    assert_eq!(was, UnitState::Foreign);
+    let st = sd.status();
+    assert!(st.installed && !st.ours);
+    assert!(sd.install(program, &paths).is_err());
+    assert!(sd.rewrite_unit(program, &paths, was).is_err());
+    assert!(sd.remove().is_err());
+    assert_eq!(std::fs::read(sd.unit_path()).expect("kept"), theirs);
+}
+
 #[test]
 fn an_unreachable_user_session_is_reported_not_guessed() {
     let dir = tempfile::tempdir().expect("tmp");
@@ -240,4 +352,29 @@ fn an_unreachable_user_session_is_reported_not_guessed() {
     assert_eq!(st.mode, StartMode::Manual);
     assert!(!st.active);
     assert!(st.problem.expect("problem").contains("could not be asked"));
+    // Neither is it taken for "off", which would lose the user's setting.
+    assert!(sd.unit_state().is_err());
+    let moved = AppPaths::rooted_at("/new");
+    let was = UnitState::Ours {
+        enabled: true,
+        active: true,
+    };
+    assert!(
+        sd.rewrite_unit(Path::new("/opt/hds/hds-runtime"), &moved, was)
+            .is_err()
+    );
+    assert!(
+        std::fs::read_to_string(sd.unit_path())
+            .expect("unit")
+            .contains("/new/data"),
+        "the next login uses the new folders"
+    );
+
+    // No systemd at all.
+    let none = SystemdUser {
+        systemctl: dir.path().join("missing-systemctl"),
+        ..sd
+    };
+    assert!(none.unit_state().is_err());
+    assert!(none.status().problem.is_some());
 }

@@ -1,0 +1,43 @@
+//! MariaDB: the MySQL protocol and SQL, with sequences.
+
+use super::{DATABASE, HOST, PASSWORD, USERNAME, mysql, port};
+use crate::adapters;
+use crate::registry::{
+    CaRoots, Category, DefaultDatabase, EngineDescriptor, Modeling, ReadOnlyEnforcement, Support,
+    SupportLevel,
+};
+use crate::{Capabilities, TlsMode};
+use hds_file_engine::sql_traits::SqlTraits;
+
+pub(crate) static DESC: EngineDescriptor = EngineDescriptor {
+    token: "mariadb",
+    config_name: "maria_db",
+    aliases: &[],
+    label: "MariaDB",
+    category: Category::Relational,
+    summary: "Open-source relational database server, a fork of MySQL",
+    adapter: &adapters::mysql::MySqlAdapter,
+    default_port: 3306,
+    fields: &[HOST, port("3306"), DATABASE, USERNAME],
+    auth: &[PASSWORD],
+    tls_modes: &[TlsMode::Disable, TlsMode::Require, TlsMode::VerifyFull],
+    ca_roots: CaRoots::MozillaPlusFile,
+    capabilities: Capabilities {
+        sequences: true,
+        ..mysql::CAPABILITIES
+    },
+    sql: SqlTraits::MYSQL,
+    modeling: Modeling {
+        dialect: Some("mysql"),
+        import_tested: true,
+        ddl_tested: true,
+    },
+    default_database: DefaultDatabase::Configured,
+    read_only: ReadOnlyEnforcement::ServerEnforced,
+    support: Support {
+        level: SupportLevel::Tested,
+        versions: &["11.4"],
+        limits: &["Encrypted connections were not tested."],
+    },
+    notes: &[],
+};

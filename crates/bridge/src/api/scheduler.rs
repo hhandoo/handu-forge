@@ -117,10 +117,7 @@ fn service() -> Result<Arc<JobService>> {
         return Ok(s.clone());
     }
     let st = state::get()?;
-    let ledger = Ledger::open(
-        &st.paths.data_dir.join("runtime.sqlite"),
-        &st.paths.backups_dir(),
-    )?;
+    let ledger = Ledger::open(&st.paths.runtime_database(), &st.paths.backups_dir())?;
     let s = Arc::new(JobService::new(
         ledger,
         store()?,
@@ -226,6 +223,15 @@ pub fn scheduler_stop() -> Result<()> {
     let s = SERVICE.lock().clone();
     if let Some(s) = s {
         s.stop(Duration::from_secs(5));
+    }
+    // The app calls this as it closes. A copy of the database files alone
+    // is complete then.
+    if let Ok(st) = state::get() {
+        for db in [st.paths.app_database(), st.paths.runtime_database()] {
+            if let Err(e) = hds_scheduler::checkpoint(&db) {
+                tracing::warn!("a database was not written back in full: {e}");
+            }
+        }
     }
     Ok(())
 }
@@ -415,7 +421,12 @@ fn schedule_review_of(
         Err(format!("pipeline {id} is not pinned"))
     };
     crate::api::pipelines::unapproved(
-        hds_service::review::review(pipeline, Some(root), &load),
+        hds_service::review::review(
+            pipeline,
+            Some(root),
+            &load,
+            &crate::api::pipelines::driver_of,
+        ),
         &crate::api::pipelines::scheduled_read_only,
     )
 }

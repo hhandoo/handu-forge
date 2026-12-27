@@ -1355,7 +1355,7 @@ impl<'a> Walk<'a> {
         if !ALLOWED_TABLE_FUNCTIONS.contains(&name.as_str()) {
             return self.fail(format!(
                 "calls the table function {name}, which the check does not know (only file \
-                 readers and catalogue functions may run; some run SQL or a table name held in text)"
+                 readers and catalog functions may run; some run SQL or a table name held in text)"
             ));
         }
         if COMPUTED_ARGS_OK.contains(&name.as_str()) {

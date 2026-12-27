@@ -5,9 +5,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app/app_controller.dart' show describeError, describeTime;
 import '../app/scope.dart';
+import '../catalog/quality_table.dart';
 import '../connections/connection_dialogs.dart' show confirmAction;
 import '../engine/engine.dart';
-import '../pipelines/pipeline_doc.dart' show qualityTableLabel;
 import 'schedule_draft.dart';
 import 'scheduler_controller.dart';
 
@@ -128,6 +128,22 @@ HdsTone _tone(String? status) => switch (status) {
   _ => HdsTone.neutral,
 };
 
+/// The badge for an outcome or run status.
+StatusBadge _outcomeBadge(String status) => StatusBadge(
+  label: switch (status) {
+    'succeeded' => 'Succeeded',
+    'failed' => 'Failed',
+    'interrupted' => 'Interrupted',
+    'cancelled' => 'Canceled',
+    'running' => 'Running',
+    'queued' => 'Queued',
+    'skipped' => 'Skipped',
+    'run' => 'Run',
+    _ => status,
+  },
+  tone: _tone(status),
+);
+
 /// The outcome of an occurrence in a word: skipped, queued, running, or how its run ended.
 String outcomeOf(OccurrenceDto o) {
   if (o.decision == 'skipped') {
@@ -171,7 +187,7 @@ class _ModeBanner extends StatelessWidget {
       ),
       child: Row(
         children: <Widget>[
-          Icon(Icons.schedule, size: 18, color: c.textMuted),
+          Icon(Icons.schedule, size: HdsSize.iconMd, color: c.textMuted),
           const SizedBox(width: HdsSpace.sm),
           Expanded(
             child: Text(
@@ -201,7 +217,7 @@ class _ModeBanner extends StatelessWidget {
             ToolbarIconButton(
               key: const ValueKey<String>('sch-stop'),
               icon: Icons.pause_circle_outline,
-              tooltip: 'Stop running schedules in this window (runs in progress are cancelled)',
+              tooltip: 'Stop running schedules in this window (runs in progress are canceled)',
               onPressed: ctl.busy == null ? () => unawaited(ctl.stop()) : null,
             )
           else
@@ -244,7 +260,7 @@ class _NoTriggers extends StatelessWidget {
           FilledButton.icon(
             key: const ValueKey<String>('sch-new'),
             onPressed: () => _edit(context, ctl),
-            icon: const Icon(Icons.add, size: 18),
+            icon: const Icon(Icons.add),
             label: const Text('New trigger'),
           ),
       ],
@@ -302,7 +318,7 @@ class _TriggerList extends StatelessWidget {
                   : _isEvent(t)
                   ? Icons.bolt
                   : Icons.schedule,
-              size: 18,
+              size: HdsSize.iconMd,
             ),
             title: Text(t.name, maxLines: 1, overflow: TextOverflow.ellipsis),
             subtitle: Text(
@@ -323,10 +339,10 @@ class _TriggerList extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
             ),
             trailing: t.runsInProgress > 0
-                ? const StatusBadge(label: 'running', tone: HdsTone.info)
+                ? _outcomeBadge('running')
                 : t.last == null
                 ? null
-                : StatusBadge(label: outcomeOf(t.last!), tone: _tone(outcomeOf(t.last!))),
+                : _outcomeBadge(outcomeOf(t.last!)),
             onTap: () => unawaited(ctl.select(t.id)),
           ),
       ],
@@ -391,7 +407,7 @@ class _Detail extends StatelessWidget {
             ToolbarIconButton(
               key: const ValueKey<String>('sch-toggle'),
               icon: t.enabled ? Icons.pause : Icons.schedule,
-              tooltip: t.enabled ? 'Turn off (queued scheduled runs are cancelled)' : 'Turn on',
+              tooltip: t.enabled ? 'Turn off (queued scheduled runs are canceled)' : 'Turn on',
               onPressed: idle ? () => unawaited(ctl.setEnabled(t, !t.enabled)) : null,
             ),
             ToolbarIconButton(
@@ -433,14 +449,14 @@ class _Detail extends StatelessWidget {
                   if (draft.kind == ScheduleKind.pipelineFinished)
                     _Fact('Counts', draft.includeManual ? 'all its runs' : 'runs started by triggers'),
                   if (draft.kind == ScheduleKind.qualityResult)
-                    const _Fact('Counts', 'checks from the Catalogue and from pipelines, not those of the runs it starts'),
+                    const _Fact('Counts', 'checks from the Catalog and from pipelines, not those of the runs it starts'),
                   if (draft.kind == ScheduleKind.sqlCondition)
                     _Fact('Query', draft.conditionSql, key: const ValueKey<String>('sch-fact-query')),
                   _Fact(
                     'Pipeline',
                     t.pipelineId == null
                         ? 'none: edit and save the trigger'
-                        : '${pipeline?.name ?? t.pipelineId!} · version ${t.pipelineVersion ?? '?'}',
+                        : '${pipeline?.name ?? t.pipelineId!}, version ${t.pipelineVersion ?? '?'}',
                   ),
                   _Fact(
                     'Runs',
@@ -464,7 +480,7 @@ class _Detail extends StatelessWidget {
                 Row(
                   key: const ValueKey<String>('sch-watch-problem'),
                   children: <Widget>[
-                    Icon(Icons.warning_amber, size: 18, color: c.danger),
+                    Icon(Icons.warning_amber, size: HdsSize.iconMd, color: c.danger),
                     const SizedBox(width: HdsSpace.sm),
                     Expanded(
                       child: Text(switch (draft.kind) {
@@ -517,8 +533,9 @@ class _Detail extends StatelessWidget {
     final ok = await confirmAction(
       context,
       title: 'Remove trigger "${trigger.name}"?',
-      message: 'It stops running. Queued runs and runs in progress are cancelled. Its history and the pipeline are kept.',
+      message: 'It stops running. Queued runs and runs in progress are canceled. Its history and the pipeline are kept.',
       confirm: 'Remove',
+      destructive: true,
     );
     if (ok) {
       await controller.delete(trigger);
@@ -577,10 +594,7 @@ class _HistoryTable extends StatelessWidget {
       ),
     );
     Widget head(String s, {int flex = 1}) => cell(
-      Text(
-        s,
-        style: TextStyle(color: c.textMuted, fontSize: HdsType.small, fontWeight: FontWeight.w600),
-      ),
+      Text(s, style: context.text.labelSmall?.copyWith(color: c.textMuted)),
       flex: flex,
     );
     return DecoratedBox(
@@ -602,13 +616,7 @@ class _HistoryTable extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   cell(Text(o.key.startsWith('manual:') ? '${describeTime(o.scheduledFor)} (now)' : describeTime(o.scheduledFor)), flex: 3),
-                  cell(
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: StatusBadge(label: outcomeOf(o), tone: _tone(outcomeOf(o))),
-                    ),
-                    flex: 2,
-                  ),
+                  cell(Align(alignment: Alignment.centerLeft, child: _outcomeBadge(outcomeOf(o))), flex: 2),
                   cell(Text(o.reason), flex: 4),
                   cell(
                     Text(
@@ -875,19 +883,33 @@ class _TriggerDialogState extends State<TriggerDialog> {
     }
   }
 
-  Widget _field(String key, String label, TextEditingController c, {String? hint, double width = 160, bool mono = false}) => SizedBox(
+  Widget _field(
+    String key,
+    String label,
+    TextEditingController c, {
+    String? hint,
+    double width = 160,
+    bool mono = false,
+    bool required = false,
+    Widget? trailing,
+  }) => SizedBox(
     width: width,
-    child: TextField(
-      key: ValueKey<String>(key),
-      controller: c,
-      style: mono ? context.mono : null,
-      decoration: InputDecoration(labelText: label, hintText: hint, isDense: true, border: const OutlineInputBorder()),
-      onChanged: (_) => _changed(),
+    child: HdsField(
+      label: label,
+      required: required,
+      trailing: trailing,
+      child: TextField(
+        key: ValueKey<String>(key),
+        controller: c,
+        style: mono ? context.mono : null,
+        decoration: InputDecoration(hintText: hint),
+        onChanged: (_) => _changed(),
+      ),
     ),
   );
 
   Future<void> _browse() async {
-    final picked = await AppScope.of(context).dialogs.folder(confirm: 'Watch This Folder');
+    final picked = await AppScope.of(context).dialogs.folder(confirm: 'Watch this folder');
     if (!mounted || picked == null) {
       return;
     }
@@ -905,7 +927,7 @@ class _TriggerDialogState extends State<TriggerDialog> {
       'Runs each time a run of that pipeline ${switch (d.upstreamOn) {
             UpstreamOn.succeeded => 'succeeds',
             UpstreamOn.failed => 'fails or is interrupted',
-            UpstreamOn.completed => 'ends (succeeds, fails or is interrupted; not when cancelled)',
+            UpstreamOn.completed => 'ends (succeeds, fails or is interrupted; not when canceled)',
           }}. ${d.includeManual ? 'Runs you start yourself count too.' : 'Only runs started by triggers count.'} '
           'Runs that ended while the trigger was off do not count. Chains that would loop are refused.',
     ScheduleKind.fileArrival =>
@@ -916,7 +938,7 @@ class _TriggerDialogState extends State<TriggerDialog> {
       'Runs once for each data-quality check of the project in which '
           '${d.qualityOn == QualityOn.failed ? 'a rule of severity failure' : 'any rule'}'
           '${d.qualityAsset.isEmpty ? '' : ' about ${qualityTableLabel(d.qualityAsset)}'} does not hold'
-          '${d.qualityOn == QualityOn.warning ? ', warnings included' : ''}: checks run from the Catalogue or by a pipeline\'s '
+          '${d.qualityOn == QualityOn.warning ? ', warnings included' : ''}: checks run from the Catalog or by a pipeline\'s '
           'Data quality activity. Checks that ended while the trigger was off do not count. Checks made by runs a data-quality '
           'trigger started (directly, or through pipelines they finish) are noted, not run, so a fix that does not work does not '
           'start itself again. Rules that could not be checked or were skipped do not count.',
@@ -949,65 +971,63 @@ class _TriggerDialogState extends State<TriggerDialog> {
     return <Widget>[
       SizedBox(
         width: 260,
-        child: DropdownButtonFormField<String>(
-          key: const ValueKey<String>('sch-cond-connection'),
-          isExpanded: true,
-          initialValue: known && current.isNotEmpty ? current : null,
-          decoration: InputDecoration(
-            labelText: 'Connection',
-            isDense: true,
-            border: const OutlineInputBorder(),
-            errorText: known ? null : 'Unknown connection $current',
+        child: HdsField(
+          label: 'Connection',
+          error: known ? null : 'Unknown connection $current',
+          child: DropdownButtonFormField<String>(
+            key: const ValueKey<String>('sch-cond-connection'),
+            isExpanded: true,
+            initialValue: known && current.isNotEmpty ? current : null,
+            items: <DropdownMenuItem<String>>[
+              for (final x in connections.connections)
+                DropdownMenuItem<String>(
+                  value: x.id,
+                  child: Text('${x.name}${connections.isConnected(x.id) ? '' : ' (not connected)'}', overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (String? v) {
+              d.conditionConnectionId = v ?? '';
+              _changed();
+            },
           ),
-          items: <DropdownMenuItem<String>>[
-            for (final x in connections.connections)
-              DropdownMenuItem<String>(
-                value: x.id,
-                child: Text('${x.name}${connections.isConnected(x.id) ? '' : ' (not connected)'}', overflow: TextOverflow.ellipsis),
-              ),
-          ],
-          onChanged: (String? v) {
-            d.conditionConnectionId = v ?? '';
-            _changed();
-          },
         ),
       ),
       _field('sch-cond-db', 'Database', _condDb, hint: 'Empty: the current one', width: 180),
       _field('sch-cond-every', 'Check every (minutes)', _condEvery, width: 170),
       SizedBox(
         width: 230,
-        child: DropdownButtonFormField<SqlConditionOn>(
-          key: const ValueKey<String>('sch-cond-on'),
-          isExpanded: true,
-          initialValue: d.conditionOn,
-          decoration: const InputDecoration(labelText: 'Run when', isDense: true, border: OutlineInputBorder()),
-          items: const <DropdownMenuItem<SqlConditionOn>>[
-            DropdownMenuItem<SqlConditionOn>(value: SqlConditionOn.becomesTrue, child: Text('It becomes true')),
-            DropdownMenuItem<SqlConditionOn>(value: SqlConditionOn.changes, child: Text('Its value changes')),
-          ],
-          onChanged: (SqlConditionOn? v) {
-            if (v != null) {
-              d.conditionOn = v;
-              _changed();
-            }
-          },
+        child: HdsField(
+          label: 'Run when',
+          child: DropdownButtonFormField<SqlConditionOn>(
+            key: const ValueKey<String>('sch-cond-on'),
+            isExpanded: true,
+            initialValue: d.conditionOn,
+            items: const <DropdownMenuItem<SqlConditionOn>>[
+              DropdownMenuItem<SqlConditionOn>(value: SqlConditionOn.becomesTrue, child: Text('It becomes true')),
+              DropdownMenuItem<SqlConditionOn>(value: SqlConditionOn.changes, child: Text('Its value changes')),
+            ],
+            onChanged: (SqlConditionOn? v) {
+              if (v != null) {
+                d.conditionOn = v;
+                _changed();
+              }
+            },
+          ),
         ),
       ),
       SizedBox(
-        width: 640,
-        child: TextField(
-          key: const ValueKey<String>('sch-cond-sql'),
-          controller: _condSql,
-          style: context.mono,
-          minLines: 3,
-          maxLines: 8,
-          decoration: const InputDecoration(
-            labelText: 'Query (one statement that reads)',
-            hintText: "SELECT count(*) > 0 FROM orders WHERE state = 'new'",
-            isDense: true,
-            border: OutlineInputBorder(),
+        width: double.infinity,
+        child: HdsField(
+          label: 'Query (one statement that reads)',
+          child: TextField(
+            key: const ValueKey<String>('sch-cond-sql'),
+            controller: _condSql,
+            style: context.mono,
+            minLines: 3,
+            maxLines: 8,
+            decoration: const InputDecoration(hintText: "SELECT count(*) > 0 FROM orders WHERE state = 'new'"),
+            onChanged: (_) => _changed(),
           ),
-          onChanged: (_) => _changed(),
         ),
       ),
     ];
@@ -1024,42 +1044,46 @@ class _TriggerDialogState extends State<TriggerDialog> {
     return <Widget>[
       SizedBox(
         width: 300,
-        child: DropdownButtonFormField<String>(
-          key: const ValueKey<String>('sch-quality-asset'),
-          isExpanded: true,
-          initialValue: d.qualityAsset,
-          decoration: const InputDecoration(labelText: 'Table', isDense: true, border: OutlineInputBorder()),
-          items: <DropdownMenuItem<String>>[
-            const DropdownMenuItem<String>(value: '', child: Text('Any table')),
-            for (final a in assets)
-              DropdownMenuItem<String>(
-                value: a,
-                child: Text(qualityTableLabel(a), overflow: TextOverflow.ellipsis),
-              ),
-          ],
-          onChanged: (String? v) {
-            d.qualityAsset = v ?? '';
-            _changed();
-          },
+        child: HdsField(
+          label: 'Table',
+          child: DropdownButtonFormField<String>(
+            key: const ValueKey<String>('sch-quality-asset'),
+            isExpanded: true,
+            initialValue: d.qualityAsset,
+            items: <DropdownMenuItem<String>>[
+              const DropdownMenuItem<String>(value: '', child: Text('Any table')),
+              for (final a in assets)
+                DropdownMenuItem<String>(
+                  value: a,
+                  child: Text(qualityTableLabel(a), overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (String? v) {
+              d.qualityAsset = v ?? '';
+              _changed();
+            },
+          ),
         ),
       ),
       SizedBox(
         width: 230,
-        child: DropdownButtonFormField<QualityOn>(
-          key: const ValueKey<String>('sch-quality-on'),
-          isExpanded: true,
-          initialValue: d.qualityOn,
-          decoration: const InputDecoration(labelText: 'When', isDense: true, border: OutlineInputBorder()),
-          items: const <DropdownMenuItem<QualityOn>>[
-            DropdownMenuItem<QualityOn>(value: QualityOn.failed, child: Text('A rule fails')),
-            DropdownMenuItem<QualityOn>(value: QualityOn.warning, child: Text('A rule fails or warns')),
-          ],
-          onChanged: (QualityOn? v) {
-            if (v != null) {
-              d.qualityOn = v;
-              _changed();
-            }
-          },
+        child: HdsField(
+          label: 'When',
+          child: DropdownButtonFormField<QualityOn>(
+            key: const ValueKey<String>('sch-quality-on'),
+            isExpanded: true,
+            initialValue: d.qualityOn,
+            items: const <DropdownMenuItem<QualityOn>>[
+              DropdownMenuItem<QualityOn>(value: QualityOn.failed, child: Text('A rule fails')),
+              DropdownMenuItem<QualityOn>(value: QualityOn.warning, child: Text('A rule fails or warns')),
+            ],
+            onChanged: (QualityOn? v) {
+              if (v != null) {
+                d.qualityOn = v;
+                _changed();
+              }
+            },
+          ),
         ),
       ),
       if (_rulesError != null)
@@ -1076,7 +1100,7 @@ class _TriggerDialogState extends State<TriggerDialog> {
         )
       else if (_rules != null && _rules!.isEmpty)
         Text(
-          'This project has no data-quality rules yet; add them in the Catalogue, Quality.',
+          'This project has no data-quality rules yet; add them in Catalog, Quality.',
           key: const ValueKey<String>('sch-quality-none'),
           style: TextStyle(color: context.hds.textMuted, fontSize: HdsType.small),
         ),
@@ -1110,7 +1134,7 @@ class _TriggerDialogState extends State<TriggerDialog> {
           TextButton.icon(
             key: const ValueKey<String>('sch-window-add'),
             onPressed: d.maintenance.length >= 16 ? null : () => unawaited(edit(null)),
-            icon: const Icon(Icons.add, size: 16),
+            icon: const Icon(Icons.add),
             label: const Text('Add window'),
           ),
         ],
@@ -1125,19 +1149,19 @@ class _TriggerDialogState extends State<TriggerDialog> {
           Row(
             key: ValueKey<String>('sch-window-$i'),
             children: <Widget>[
-              Icon(Icons.construction_outlined, size: 16, color: c.textMuted),
+              Icon(Icons.construction_outlined, size: HdsSize.iconMd, color: c.textMuted),
               const SizedBox(width: HdsSpace.xs),
               Expanded(child: Text(w.describe(), overflow: TextOverflow.ellipsis)),
-              IconButton(
+              ToolbarIconButton(
                 key: ValueKey<String>('sch-window-edit-$i'),
                 tooltip: 'Edit window',
-                icon: const Icon(Icons.edit_outlined, size: 16),
+                icon: Icons.edit_outlined,
                 onPressed: () => unawaited(edit(i)),
               ),
-              IconButton(
+              ToolbarIconButton(
                 key: ValueKey<String>('sch-window-remove-$i'),
                 tooltip: 'Remove window',
-                icon: const Icon(Icons.close, size: 16),
+                icon: Icons.close,
                 onPressed: () {
                   d.maintenance.removeAt(i);
                   _changed();
@@ -1155,25 +1179,155 @@ class _TriggerDialogState extends State<TriggerDialog> {
     final pipelines = widget.controller.pipelines;
     final usesZone = d.cronExpression != null;
     final zones = widget.controller.timezones;
-    return AlertDialog(
-      title: Text(widget.trigger == null ? 'New trigger' : 'Edit trigger'),
-      content: SizedBox(
-        width: 620,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+    return HdsDialog(
+      closable: !_saving,
+      title: widget.trigger == null ? 'New trigger' : 'Edit trigger',
+      width: HdsSize.dialogLg,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Row(
-                children: <Widget>[
-                  Expanded(child: _field('sch-name', 'Name', _name, width: double.infinity)),
-                  const SizedBox(width: HdsSpace.md),
-                  Expanded(
-                    child: DropdownButtonFormField<String>(
-                      key: const ValueKey<String>('sch-pipeline'),
-                      initialValue: pipelines.any((PipelineSummaryDto p) => p.id == _pipeline) ? _pipeline : null,
+              Expanded(child: _field('sch-name', 'Name', _name, width: double.infinity, required: true)),
+              const SizedBox(width: HdsSpace.md),
+              Expanded(
+                child: HdsField(
+                  label: 'Pipeline',
+                  child: DropdownButtonFormField<String>(
+                    key: const ValueKey<String>('sch-pipeline'),
+                    initialValue: pipelines.any((PipelineSummaryDto p) => p.id == _pipeline) ? _pipeline : null,
+                    isExpanded: true,
+                    items: <DropdownMenuItem<String>>[
+                      for (final p in pipelines)
+                        DropdownMenuItem<String>(
+                          value: p.id,
+                          child: Text(p.name, overflow: TextOverflow.ellipsis),
+                        ),
+                    ],
+                    onChanged: (String? v) => setState(() => _pipeline = v),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: HdsSpace.xs),
+          Text(
+            'Saving publishes the pipeline as it is now; the trigger runs that version until it is saved again.',
+            style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
+          ),
+          const SizedBox(height: HdsSpace.lg),
+          Wrap(
+            spacing: HdsSpace.md,
+            runSpacing: HdsSpace.md,
+            children: <Widget>[
+              SizedBox(
+                width: 230,
+                child: HdsField(
+                  label: 'Runs',
+                  child: DropdownButtonFormField<ScheduleKind>(
+                    key: const ValueKey<String>('sch-kind'),
+                    isExpanded: true,
+                    initialValue: d.kind,
+                    items: const <DropdownMenuItem<ScheduleKind>>[
+                      DropdownMenuItem<ScheduleKind>(value: ScheduleKind.minutes, child: Text('Every N minutes')),
+                      DropdownMenuItem<ScheduleKind>(value: ScheduleKind.hours, child: Text('Every N hours')),
+                      DropdownMenuItem<ScheduleKind>(value: ScheduleKind.daily, child: Text('Daily')),
+                      DropdownMenuItem<ScheduleKind>(value: ScheduleKind.weekdays, child: Text('Weekdays')),
+                      DropdownMenuItem<ScheduleKind>(value: ScheduleKind.weekly, child: Text('Weekly')),
+                      DropdownMenuItem<ScheduleKind>(value: ScheduleKind.cron, child: Text('Cron expression')),
+                      DropdownMenuItem<ScheduleKind>(value: ScheduleKind.once, child: Text('Once')),
+                      DropdownMenuItem<ScheduleKind>(value: ScheduleKind.window, child: Text('Time windows')),
+                      DropdownMenuItem<ScheduleKind>(value: ScheduleKind.appStart, child: Text('When the app starts')),
+                      DropdownMenuItem<ScheduleKind>(value: ScheduleKind.pipelineFinished, child: Text('When a pipeline finishes')),
+                      DropdownMenuItem<ScheduleKind>(value: ScheduleKind.fileArrival, child: Text('When a file arrives')),
+                      DropdownMenuItem<ScheduleKind>(value: ScheduleKind.qualityResult, child: Text('When data-quality rules fail')),
+                      DropdownMenuItem<ScheduleKind>(value: ScheduleKind.sqlCondition, child: Text('When a SQL condition holds')),
+                      DropdownMenuItem<ScheduleKind>(value: ScheduleKind.customEvent, child: Text('When an event is raised')),
+                      DropdownMenuItem<ScheduleKind>(value: ScheduleKind.login, child: Text('When you log in')),
+                      DropdownMenuItem<ScheduleKind>(value: ScheduleKind.resume, child: Text('When the computer wakes')),
+                    ],
+                    onChanged: (ScheduleKind? v) {
+                      if (v != null) {
+                        d.kind = v;
+                        if (v == ScheduleKind.qualityResult) {
+                          unawaited(_loadRules());
+                        }
+                        _changed();
+                      }
+                    },
+                  ),
+                ),
+              ),
+              if (d.kind == ScheduleKind.minutes || d.kind == ScheduleKind.hours)
+                _field('sch-every', d.kind == ScheduleKind.hours ? 'Hours' : 'Minutes', _every, width: 110),
+              if (d.kind == ScheduleKind.weekly)
+                SizedBox(
+                  width: 150,
+                  child: HdsField(
+                    label: 'Day',
+                    child: DropdownButtonFormField<int>(
+                      key: const ValueKey<String>('sch-weekday'),
                       isExpanded: true,
-                      decoration: const InputDecoration(labelText: 'Pipeline', isDense: true, border: OutlineInputBorder()),
+                      initialValue: d.weekday,
+                      items: <DropdownMenuItem<int>>[
+                        for (final (i, n) in weekdayNames.indexed) DropdownMenuItem<int>(value: i, child: Text(n)),
+                      ],
+                      onChanged: (int? v) {
+                        if (v != null) {
+                          d.weekday = v;
+                          _changed();
+                        }
+                      },
+                    ),
+                  ),
+                ),
+              if (d.kind == ScheduleKind.daily || d.kind == ScheduleKind.weekdays || d.kind == ScheduleKind.weekly)
+                _field('sch-time', 'At (hh:mm)', _time, width: 110),
+              if (d.kind == ScheduleKind.cron) _field('sch-cron', 'Cron (min hour day month weekday)', _cron, width: 280, mono: true),
+              if (usesZone)
+                SizedBox(
+                  width: 220,
+                  child: Autocomplete<String>(
+                    initialValue: TextEditingValue(text: _tz.text),
+                    optionsBuilder: (TextEditingValue v) {
+                      final q = v.text.toLowerCase();
+                      return zones.where((String z) => z.toLowerCase().contains(q)).take(30);
+                    },
+                    onSelected: (String z) {
+                      _tz.text = z;
+                      _changed();
+                    },
+                    fieldViewBuilder: (BuildContext context, TextEditingController text, FocusNode focus, VoidCallback submit) => HdsField(
+                      label: 'Time zone',
+                      child: TextField(
+                        key: const ValueKey<String>('sch-tz'),
+                        controller: text,
+                        focusNode: focus,
+                        onChanged: (String v) {
+                          _tz.text = v;
+                          _changed();
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+              if (d.kind == ScheduleKind.once) _field('sch-once', 'At (yyyy-mm-dd hh:mm)', _once, width: 200),
+              if (d.kind == ScheduleKind.window) ...<Widget>[
+                _field('sch-window', 'Window (minutes)', _window, width: 140),
+                _field('sch-window-start', 'First window starts', _windowStart, hint: 'yyyy-mm-dd hh:mm', width: 190),
+                _field('sch-window-delay', 'Run after (minutes)', _delay, width: 150),
+              ],
+              if (d.kind == ScheduleKind.pipelineFinished) ...<Widget>[
+                SizedBox(
+                  width: 240,
+                  child: HdsField(
+                    label: 'After pipeline',
+                    child: DropdownButtonFormField<String>(
+                      key: const ValueKey<String>('sch-upstream'),
+                      isExpanded: true,
+                      initialValue: pipelines.any((PipelineSummaryDto p) => p.id == d.upstreamPipelineId) ? d.upstreamPipelineId : null,
                       items: <DropdownMenuItem<String>>[
                         for (final p in pipelines)
                           DropdownMenuItem<String>(
@@ -1181,332 +1335,213 @@ class _TriggerDialogState extends State<TriggerDialog> {
                             child: Text(p.name, overflow: TextOverflow.ellipsis),
                           ),
                       ],
-                      onChanged: (String? v) => setState(() => _pipeline = v),
+                      onChanged: (String? v) {
+                        d.upstreamPipelineId = v;
+                        _changed();
+                      },
                     ),
                   ),
-                ],
-              ),
-              const SizedBox(height: HdsSpace.xs),
-              Text(
-                'Saving publishes the pipeline as it is now; the trigger runs that version until it is saved again.',
-                style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
-              ),
-              const SizedBox(height: HdsSpace.lg),
-              Wrap(
-                spacing: HdsSpace.md,
-                runSpacing: HdsSpace.md,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: <Widget>[
-                  SizedBox(
-                    width: 230,
-                    child: DropdownButtonFormField<ScheduleKind>(
-                      key: const ValueKey<String>('sch-kind'),
+                ),
+                SizedBox(
+                  width: 150,
+                  child: HdsField(
+                    label: 'When it',
+                    child: DropdownButtonFormField<UpstreamOn>(
+                      key: const ValueKey<String>('sch-upstream-on'),
                       isExpanded: true,
-                      initialValue: d.kind,
-                      decoration: const InputDecoration(labelText: 'Runs', isDense: true, border: OutlineInputBorder()),
-                      items: const <DropdownMenuItem<ScheduleKind>>[
-                        DropdownMenuItem<ScheduleKind>(value: ScheduleKind.minutes, child: Text('Every N minutes')),
-                        DropdownMenuItem<ScheduleKind>(value: ScheduleKind.hours, child: Text('Every N hours')),
-                        DropdownMenuItem<ScheduleKind>(value: ScheduleKind.daily, child: Text('Daily')),
-                        DropdownMenuItem<ScheduleKind>(value: ScheduleKind.weekdays, child: Text('Weekdays')),
-                        DropdownMenuItem<ScheduleKind>(value: ScheduleKind.weekly, child: Text('Weekly')),
-                        DropdownMenuItem<ScheduleKind>(value: ScheduleKind.cron, child: Text('Cron expression')),
-                        DropdownMenuItem<ScheduleKind>(value: ScheduleKind.once, child: Text('Once')),
-                        DropdownMenuItem<ScheduleKind>(value: ScheduleKind.window, child: Text('Time windows')),
-                        DropdownMenuItem<ScheduleKind>(value: ScheduleKind.appStart, child: Text('When the app starts')),
-                        DropdownMenuItem<ScheduleKind>(value: ScheduleKind.pipelineFinished, child: Text('When a pipeline finishes')),
-                        DropdownMenuItem<ScheduleKind>(value: ScheduleKind.fileArrival, child: Text('When a file arrives')),
-                        DropdownMenuItem<ScheduleKind>(value: ScheduleKind.qualityResult, child: Text('When data-quality rules fail')),
-                        DropdownMenuItem<ScheduleKind>(value: ScheduleKind.sqlCondition, child: Text('When a SQL condition holds')),
-                        DropdownMenuItem<ScheduleKind>(value: ScheduleKind.customEvent, child: Text('When an event is raised')),
-                        DropdownMenuItem<ScheduleKind>(value: ScheduleKind.login, child: Text('When you log in')),
-                        DropdownMenuItem<ScheduleKind>(value: ScheduleKind.resume, child: Text('When the computer wakes')),
+                      initialValue: d.upstreamOn,
+                      items: const <DropdownMenuItem<UpstreamOn>>[
+                        DropdownMenuItem<UpstreamOn>(value: UpstreamOn.succeeded, child: Text('Succeeds')),
+                        DropdownMenuItem<UpstreamOn>(value: UpstreamOn.failed, child: Text('Fails')),
+                        DropdownMenuItem<UpstreamOn>(value: UpstreamOn.completed, child: Text('Ends either way')),
                       ],
-                      onChanged: (ScheduleKind? v) {
+                      onChanged: (UpstreamOn? v) {
                         if (v != null) {
-                          d.kind = v;
-                          if (v == ScheduleKind.qualityResult) {
-                            unawaited(_loadRules());
-                          }
+                          d.upstreamOn = v;
                           _changed();
                         }
                       },
                     ),
                   ),
-                  if (d.kind == ScheduleKind.minutes || d.kind == ScheduleKind.hours)
-                    _field('sch-every', d.kind == ScheduleKind.hours ? 'Hours' : 'Minutes', _every, width: 110),
-                  if (d.kind == ScheduleKind.weekly)
-                    SizedBox(
-                      width: 150,
-                      child: DropdownButtonFormField<int>(
-                        key: const ValueKey<String>('sch-weekday'),
-                        isExpanded: true,
-                        initialValue: d.weekday,
-                        decoration: const InputDecoration(labelText: 'Day', isDense: true, border: OutlineInputBorder()),
-                        items: <DropdownMenuItem<int>>[
-                          for (final (i, n) in weekdayNames.indexed) DropdownMenuItem<int>(value: i, child: Text(n)),
-                        ],
-                        onChanged: (int? v) {
-                          if (v != null) {
-                            d.weekday = v;
-                            _changed();
-                          }
-                        },
-                      ),
-                    ),
-                  if (d.kind == ScheduleKind.daily || d.kind == ScheduleKind.weekdays || d.kind == ScheduleKind.weekly)
-                    _field('sch-time', 'At (hh:mm)', _time, width: 110),
-                  if (d.kind == ScheduleKind.cron) _field('sch-cron', 'Cron (min hour day month weekday)', _cron, width: 280, mono: true),
-                  if (usesZone)
-                    SizedBox(
-                      width: 220,
-                      child: Autocomplete<String>(
-                        initialValue: TextEditingValue(text: _tz.text),
-                        optionsBuilder: (TextEditingValue v) {
-                          final q = v.text.toLowerCase();
-                          return zones.where((String z) => z.toLowerCase().contains(q)).take(30);
-                        },
-                        onSelected: (String z) {
-                          _tz.text = z;
-                          _changed();
-                        },
-                        fieldViewBuilder: (BuildContext context, TextEditingController text, FocusNode focus, VoidCallback submit) =>
-                            TextField(
-                              key: const ValueKey<String>('sch-tz'),
-                              controller: text,
-                              focusNode: focus,
-                              decoration: const InputDecoration(labelText: 'Time zone', isDense: true, border: OutlineInputBorder()),
-                              onChanged: (String v) {
-                                _tz.text = v;
-                                _changed();
-                              },
-                            ),
-                      ),
-                    ),
-                  if (d.kind == ScheduleKind.once) _field('sch-once', 'At (yyyy-mm-dd hh:mm)', _once, width: 200),
-                  if (d.kind == ScheduleKind.window) ...<Widget>[
-                    _field('sch-window', 'Window (minutes)', _window, width: 140),
-                    _field('sch-window-start', 'First window starts', _windowStart, hint: 'yyyy-mm-dd hh:mm', width: 190),
-                    _field('sch-window-delay', 'Run after (minutes)', _delay, width: 150),
-                  ],
-                  if (d.kind == ScheduleKind.pipelineFinished) ...<Widget>[
-                    SizedBox(
-                      width: 240,
-                      child: DropdownButtonFormField<String>(
-                        key: const ValueKey<String>('sch-upstream'),
-                        isExpanded: true,
-                        initialValue: pipelines.any((PipelineSummaryDto p) => p.id == d.upstreamPipelineId) ? d.upstreamPipelineId : null,
-                        decoration: const InputDecoration(labelText: 'After pipeline', isDense: true, border: OutlineInputBorder()),
-                        items: <DropdownMenuItem<String>>[
-                          for (final p in pipelines)
-                            DropdownMenuItem<String>(
-                              value: p.id,
-                              child: Text(p.name, overflow: TextOverflow.ellipsis),
-                            ),
-                        ],
-                        onChanged: (String? v) {
-                          d.upstreamPipelineId = v;
-                          _changed();
-                        },
-                      ),
-                    ),
-                    SizedBox(
-                      width: 150,
-                      child: DropdownButtonFormField<UpstreamOn>(
-                        key: const ValueKey<String>('sch-upstream-on'),
-                        isExpanded: true,
-                        initialValue: d.upstreamOn,
-                        decoration: const InputDecoration(labelText: 'When it', isDense: true, border: OutlineInputBorder()),
-                        items: const <DropdownMenuItem<UpstreamOn>>[
-                          DropdownMenuItem<UpstreamOn>(value: UpstreamOn.succeeded, child: Text('Succeeds')),
-                          DropdownMenuItem<UpstreamOn>(value: UpstreamOn.failed, child: Text('Fails')),
-                          DropdownMenuItem<UpstreamOn>(value: UpstreamOn.completed, child: Text('Ends either way')),
-                        ],
-                        onChanged: (UpstreamOn? v) {
-                          if (v != null) {
-                            d.upstreamOn = v;
-                            _changed();
-                          }
-                        },
-                      ),
-                    ),
-                    SizedBox(
-                      width: 230,
-                      child: CheckboxListTile(
-                        key: const ValueKey<String>('sch-include-manual'),
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                        controlAffinity: ListTileControlAffinity.leading,
-                        value: d.includeManual,
-                        onChanged: (bool? v) {
-                          d.includeManual = v ?? false;
-                          _changed();
-                        },
-                        title: const Text('Count runs you start too'),
-                      ),
-                    ),
-                  ],
-                  if (d.kind == ScheduleKind.fileArrival) ...<Widget>[
-                    _field('sch-folder', 'Folder (full path)', _folder, width: 420, mono: true),
-                    OutlinedButton.icon(
-                      key: const ValueKey<String>('sch-browse'),
-                      onPressed: () => unawaited(_browse()),
-                      icon: const Icon(Icons.folder_open, size: 18),
-                      label: const Text('Browse'),
-                    ),
-                    _field('sch-pattern', 'Files', _pattern, hint: '*.csv; *.parquet', width: 180, mono: true),
-                    _field('sch-settle', 'Unchanged for (seconds)', _settle, width: 180),
-                    SizedBox(
-                      width: 190,
-                      child: CheckboxListTile(
-                        key: const ValueKey<String>('sch-recursive'),
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                        controlAffinity: ListTileControlAffinity.leading,
-                        value: d.recursive,
-                        onChanged: (bool? v) {
-                          d.recursive = v ?? false;
-                          _changed();
-                        },
-                        title: const Text('Include subfolders'),
-                      ),
-                    ),
-                  ],
-                  if (d.kind == ScheduleKind.qualityResult) ..._qualityFields(d),
-                  if (d.kind == ScheduleKind.sqlCondition) ..._conditionFields(d),
-                  if (d.kind == ScheduleKind.login)
-                    SizedBox(
-                      width: 300,
-                      child: CheckboxListTile(
-                        key: const ValueKey<String>('sch-login-remote'),
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                        controlAffinity: ListTileControlAffinity.leading,
-                        value: d.loginRemote,
-                        onChanged: (bool? v) {
-                          d.loginRemote = v ?? false;
-                          _changed();
-                        },
-                        title: const Text('Count logins over the network (SSH)'),
-                      ),
-                    ),
-                  if (d.kind == ScheduleKind.customEvent)
-                    _field('sch-event-name', 'Event name', _event, hint: 'orders_ready', width: 260, mono: true),
-                ],
-              ),
-              const SizedBox(height: HdsSpace.lg),
-              Wrap(
-                spacing: HdsSpace.md,
-                runSpacing: HdsSpace.md,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: <Widget>[
-                  if (!d.isEvent)
-                    SizedBox(
-                      width: 260,
-                      child: DropdownButtonFormField<MissedPolicy>(
-                        key: const ValueKey<String>('sch-missed'),
-                        initialValue: d.missed,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Runs missed while closed',
-                          isDense: true,
-                          border: OutlineInputBorder(),
-                        ),
-                        items: const <DropdownMenuItem<MissedPolicy>>[
-                          DropdownMenuItem<MissedPolicy>(value: MissedPolicy.runLatest, child: Text('Run the latest once')),
-                          DropdownMenuItem<MissedPolicy>(value: MissedPolicy.skip, child: Text('Skip them')),
-                          DropdownMenuItem<MissedPolicy>(value: MissedPolicy.runAll, child: Text('Catch up, oldest first')),
-                        ],
-                        onChanged: (MissedPolicy? v) {
-                          if (v != null) {
-                            d.missed = v;
-                            _changed();
-                          }
-                        },
-                      ),
-                    ),
-                  if (!d.isEvent && d.missed == MissedPolicy.runAll) _field('sch-catch-up', 'At most', _catchUp, width: 100),
-                  _field('sch-concurrent', 'Runs at once', _concurrent, width: 110),
-                  Tooltip(
-                    message:
-                        'Empty: the pipeline as the project folder holds it now. A commit, branch or tag: '
-                        'the pipeline as that commit holds it; a run refuses a recipe, notebook or script '
-                        'that no longer matches the commit.',
-                    child: _field('sch-commit', 'Git commit', _commit, hint: 'empty: working folder', width: 200, mono: true),
-                  ),
-                  _field('sch-from', 'Active from', _from, hint: 'yyyy-mm-dd hh:mm', width: 170),
-                  _field('sch-until', 'Active until', _until, hint: 'yyyy-mm-dd hh:mm', width: 170),
-                ],
-              ),
-              if (!d.isEvent) ..._maintenance(context, d, zones),
-              const SizedBox(height: HdsSpace.sm),
-              CheckboxListTile(
-                key: const ValueKey<String>('sch-enabled'),
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                controlAffinity: ListTileControlAffinity.leading,
-                value: _enabled,
-                onChanged: (bool? v) => setState(() => _enabled = v ?? true),
-                title: Text(d.isEvent ? 'On (watches for its event)' : 'On (runs on its schedule)'),
-              ),
-              const Divider(),
-              Text(d.isEvent ? 'What starts it' : 'Next runs', style: context.text.titleSmall),
-              const SizedBox(height: HdsSpace.xs),
-              if (_problem != null)
-                Text(
-                  _problem!,
-                  key: const ValueKey<String>('sch-problem'),
-                  style: TextStyle(color: c.danger),
-                )
-              else if (d.isEvent)
-                Text(
-                  _eventNote(d),
-                  key: const ValueKey<String>('sch-event-note'),
-                  style: TextStyle(color: c.textMuted),
-                )
-              else if (_preview.isEmpty)
-                Text(
-                  'None in the next year.',
-                  key: const ValueKey<String>('sch-preview-none'),
-                  style: TextStyle(color: c.textMuted),
-                )
-              else
-                for (final (i, p) in _preview.indexed)
-                  Text(
-                    (p.windowStart == null
-                            ? describeTime(p.at)
-                            : '${describeTime(p.at)}  (window ${describeTime(p.windowStart!)} to ${describeTime(p.windowEnd!)})') +
-                        (p.maintenance == null ? '' : '  · ${p.maintenance}'),
-                    key: ValueKey<String>('sch-preview-$i'),
-                    style: p.maintenance == null ? context.mono : context.mono.copyWith(color: c.warning),
-                  ),
-              if (usesZone)
-                Padding(
-                  padding: const EdgeInsets.only(top: HdsSpace.xs),
-                  child: Text(
-                    'Shown in this computer\'s time.',
-                    style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
+                ),
+                SizedBox(
+                  width: 230,
+                  child: CheckboxListTile(
+                    key: const ValueKey<String>('sch-include-manual'),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    value: d.includeManual,
+                    onChanged: (bool? v) {
+                      d.includeManual = v ?? false;
+                      _changed();
+                    },
+                    title: const Text('Count runs you start too'),
                   ),
                 ),
-              if (_saveError != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: HdsSpace.sm),
-                  child: Text(
-                    _saveError!,
-                    key: const ValueKey<String>('sch-save-error'),
-                    style: TextStyle(color: c.danger),
+              ],
+              if (d.kind == ScheduleKind.fileArrival) ...<Widget>[
+                _field(
+                  'sch-folder',
+                  'Folder (full path)',
+                  _folder,
+                  width: double.infinity,
+                  mono: true,
+                  trailing: OutlinedButton.icon(
+                    key: const ValueKey<String>('sch-browse'),
+                    onPressed: () => unawaited(_browse()),
+                    icon: const Icon(Icons.folder_open),
+                    label: const Text('Browse'),
                   ),
                 ),
+                _field('sch-pattern', 'Files', _pattern, hint: '*.csv; *.parquet', width: 180, mono: true),
+                _field('sch-settle', 'Unchanged for (seconds)', _settle, width: 180),
+                SizedBox(
+                  width: 190,
+                  child: CheckboxListTile(
+                    key: const ValueKey<String>('sch-recursive'),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    value: d.recursive,
+                    onChanged: (bool? v) {
+                      d.recursive = v ?? false;
+                      _changed();
+                    },
+                    title: const Text('Include subfolders'),
+                  ),
+                ),
+              ],
+              if (d.kind == ScheduleKind.qualityResult) ..._qualityFields(d),
+              if (d.kind == ScheduleKind.sqlCondition) ..._conditionFields(d),
+              if (d.kind == ScheduleKind.login)
+                SizedBox(
+                  width: 300,
+                  child: CheckboxListTile(
+                    key: const ValueKey<String>('sch-login-remote'),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    value: d.loginRemote,
+                    onChanged: (bool? v) {
+                      d.loginRemote = v ?? false;
+                      _changed();
+                    },
+                    title: const Text('Count logins over the network (SSH)'),
+                  ),
+                ),
+              if (d.kind == ScheduleKind.customEvent)
+                _field('sch-event-name', 'Event name', _event, hint: 'orders_ready', width: 260, mono: true),
             ],
           ),
-        ),
+          const SizedBox(height: HdsSpace.lg),
+          Wrap(
+            spacing: HdsSpace.md,
+            runSpacing: HdsSpace.md,
+            children: <Widget>[
+              if (!d.isEvent)
+                SizedBox(
+                  width: 260,
+                  child: HdsField(
+                    label: 'Runs missed while closed',
+                    child: DropdownButtonFormField<MissedPolicy>(
+                      key: const ValueKey<String>('sch-missed'),
+                      initialValue: d.missed,
+                      isExpanded: true,
+                      items: const <DropdownMenuItem<MissedPolicy>>[
+                        DropdownMenuItem<MissedPolicy>(value: MissedPolicy.runLatest, child: Text('Run the latest once')),
+                        DropdownMenuItem<MissedPolicy>(value: MissedPolicy.skip, child: Text('Skip them')),
+                        DropdownMenuItem<MissedPolicy>(value: MissedPolicy.runAll, child: Text('Catch up, oldest first')),
+                      ],
+                      onChanged: (MissedPolicy? v) {
+                        if (v != null) {
+                          d.missed = v;
+                          _changed();
+                        }
+                      },
+                    ),
+                  ),
+                ),
+              if (!d.isEvent && d.missed == MissedPolicy.runAll) _field('sch-catch-up', 'At most', _catchUp, width: 100),
+              _field('sch-concurrent', 'Runs at once', _concurrent, width: 110),
+              Tooltip(
+                message:
+                    'Empty: the pipeline as the project folder holds it now. A commit, branch or tag: '
+                    'the pipeline as that commit holds it; a run refuses a recipe, notebook or script '
+                    'that no longer matches the commit.',
+                child: _field('sch-commit', 'Git commit', _commit, hint: 'empty: working folder', width: 200, mono: true),
+              ),
+              _field('sch-from', 'Active from', _from, hint: 'yyyy-mm-dd hh:mm', width: 170),
+              _field('sch-until', 'Active until', _until, hint: 'yyyy-mm-dd hh:mm', width: 170),
+            ],
+          ),
+          if (!d.isEvent) ..._maintenance(context, d, zones),
+          const SizedBox(height: HdsSpace.sm),
+          CheckboxListTile(
+            key: const ValueKey<String>('sch-enabled'),
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            controlAffinity: ListTileControlAffinity.leading,
+            value: _enabled,
+            onChanged: (bool? v) => setState(() => _enabled = v ?? true),
+            title: Text(d.isEvent ? 'On (watches for its event)' : 'On (runs on its schedule)'),
+          ),
+          const Divider(),
+          Text(d.isEvent ? 'What starts it' : 'Next runs', style: context.text.titleSmall),
+          const SizedBox(height: HdsSpace.xs),
+          if (_problem != null)
+            Text(
+              _problem!,
+              key: const ValueKey<String>('sch-problem'),
+              style: TextStyle(color: c.danger),
+            )
+          else if (d.isEvent)
+            Text(
+              _eventNote(d),
+              key: const ValueKey<String>('sch-event-note'),
+              style: TextStyle(color: c.textMuted),
+            )
+          else if (_preview.isEmpty)
+            Text(
+              'None in the next year.',
+              key: const ValueKey<String>('sch-preview-none'),
+              style: TextStyle(color: c.textMuted),
+            )
+          else
+            for (final (i, p) in _preview.indexed)
+              Text(
+                (p.windowStart == null
+                        ? describeTime(p.at)
+                        : '${describeTime(p.at)}  (window ${describeTime(p.windowStart!)} to ${describeTime(p.windowEnd!)})') +
+                    (p.maintenance == null ? '' : ', ${p.maintenance}'),
+                key: ValueKey<String>('sch-preview-$i'),
+                style: p.maintenance == null ? context.mono : context.mono.copyWith(color: c.warning),
+              ),
+          if (usesZone)
+            Padding(
+              padding: const EdgeInsets.only(top: HdsSpace.xs),
+              child: Text(
+                'Shown in this computer\'s time.',
+                style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
+              ),
+            ),
+          if (_saveError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: HdsSpace.sm),
+              child: Text(
+                _saveError!,
+                key: const ValueKey<String>('sch-save-error'),
+                style: TextStyle(color: c.danger),
+              ),
+            ),
+        ],
       ),
       actions: <Widget>[
         TextButton(onPressed: _saving ? null : () => Navigator.pop(context), child: const Text('Cancel')),
         FilledButton(
           key: const ValueKey<String>('sch-save'),
           onPressed: _saving ? null : () => unawaited(_save()),
-          child: Text(widget.trigger == null ? 'Create' : 'Save'),
+          child: Text(widget.trigger == null ? 'Create trigger' : 'Save'),
         ),
       ],
     );
@@ -1560,36 +1595,39 @@ class _WindowDialogState extends State<_WindowDialog> {
     final zones = <String>{...widget.zones, _zone}.toList()..sort();
     Widget field(String key, String label, TextEditingController ctl, {String? hint, double width = 120}) => SizedBox(
       width: width,
-      child: TextField(
-        key: ValueKey<String>(key),
-        controller: ctl,
-        decoration: InputDecoration(labelText: label, hintText: hint, isDense: true, border: const OutlineInputBorder()),
-        onChanged: (_) => setState(() => _problem = null),
+      child: HdsField(
+        label: label,
+        child: TextField(
+          key: ValueKey<String>(key),
+          controller: ctl,
+          decoration: InputDecoration(hintText: hint),
+          onChanged: (_) => setState(() => _problem = null),
+        ),
       ),
     );
-    return AlertDialog(
-      title: const Text('Maintenance window'),
-      content: SizedBox(
-        width: 460,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            field('win-name', 'Name (optional)', _name, hint: 'Backups', width: double.infinity),
-            const SizedBox(height: HdsSpace.md),
-            Wrap(
-              spacing: HdsSpace.md,
-              runSpacing: HdsSpace.md,
-              children: <Widget>[
-                field('win-start', 'From', _start, hint: 'hh:mm'),
-                field('win-end', 'To', _end, hint: 'hh:mm'),
-                SizedBox(
-                  width: 190,
+    return HdsDialog(
+      title: 'Maintenance window',
+      width: HdsSize.dialogMd,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          field('win-name', 'Name (optional)', _name, hint: 'Backups', width: double.infinity),
+          const SizedBox(height: HdsSpace.md),
+          Wrap(
+            spacing: HdsSpace.md,
+            runSpacing: HdsSpace.md,
+            children: <Widget>[
+              field('win-start', 'From', _start, hint: 'hh:mm'),
+              field('win-end', 'To', _end, hint: 'hh:mm'),
+              SizedBox(
+                width: 190,
+                child: HdsField(
+                  label: 'Time zone',
                   child: DropdownButtonFormField<String>(
                     key: const ValueKey<String>('win-zone'),
                     initialValue: _zone,
                     isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'Time zone', isDense: true, border: OutlineInputBorder()),
                     items: <DropdownMenuItem<String>>[
                       for (final z in zones)
                         DropdownMenuItem<String>(
@@ -1600,64 +1638,64 @@ class _WindowDialogState extends State<_WindowDialog> {
                     onChanged: (String? v) => setState(() => _zone = v ?? _zone),
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: HdsSpace.md),
-            Text(
-              'Starts on (none ticked: every day)',
-              style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
-            ),
-            const SizedBox(height: HdsSpace.xs),
-            Wrap(
-              spacing: HdsSpace.xs,
-              children: <Widget>[
-                for (final (day, label) in windowDays)
-                  FilterChip(
-                    key: ValueKey<String>('win-day-$day'),
-                    label: Text(label),
-                    selected: _days.contains(day),
-                    onSelected: (bool on) => setState(() => on ? _days.add(day) : _days.remove(day)),
-                  ),
-              ],
-            ),
-            const SizedBox(height: HdsSpace.md),
-            RadioGroup<bool>(
-              groupValue: _skip,
-              onChanged: (bool? v) => setState(() => _skip = v ?? false),
-              child: const Column(
-                children: <Widget>[
-                  RadioListTile<bool>(
-                    key: ValueKey<String>('win-hold'),
-                    value: false,
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    title: Text('Hold runs until it ends, then follow the missed-run setting'),
-                  ),
-                  RadioListTile<bool>(
-                    key: ValueKey<String>('win-skip'),
-                    value: true,
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    title: Text('Skip runs due inside it'),
-                  ),
-                ],
               ),
-            ),
-            Text(
-              'A window that ends at or before its start ends the next day.',
-              style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
-            ),
-            if (_problem != null)
-              Padding(
-                padding: const EdgeInsets.only(top: HdsSpace.sm),
-                child: Text(
-                  _problem!,
-                  key: const ValueKey<String>('win-problem'),
-                  style: TextStyle(color: c.danger),
+            ],
+          ),
+          const SizedBox(height: HdsSpace.md),
+          Text(
+            'Starts on (none ticked: every day)',
+            style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
+          ),
+          const SizedBox(height: HdsSpace.xs),
+          Wrap(
+            spacing: HdsSpace.xs,
+            children: <Widget>[
+              for (final (day, label) in windowDays)
+                FilterChip(
+                  key: ValueKey<String>('win-day-$day'),
+                  label: Text(label),
+                  selected: _days.contains(day),
+                  onSelected: (bool on) => setState(() => on ? _days.add(day) : _days.remove(day)),
                 ),
+            ],
+          ),
+          const SizedBox(height: HdsSpace.md),
+          RadioGroup<bool>(
+            groupValue: _skip,
+            onChanged: (bool? v) => setState(() => _skip = v ?? false),
+            child: const Column(
+              children: <Widget>[
+                RadioListTile<bool>(
+                  key: ValueKey<String>('win-hold'),
+                  value: false,
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('Hold runs until it ends, then follow the missed-run setting'),
+                ),
+                RadioListTile<bool>(
+                  key: ValueKey<String>('win-skip'),
+                  value: true,
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('Skip runs due inside it'),
+                ),
+              ],
+            ),
+          ),
+          Text(
+            'A window that ends at or before its start ends the next day.',
+            style: TextStyle(color: c.textMuted, fontSize: HdsType.small),
+          ),
+          if (_problem != null)
+            Padding(
+              padding: const EdgeInsets.only(top: HdsSpace.sm),
+              child: Text(
+                _problem!,
+                key: const ValueKey<String>('win-problem'),
+                style: TextStyle(color: c.danger),
               ),
-          ],
-        ),
+            ),
+        ],
       ),
       actions: <Widget>[
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
@@ -1693,10 +1731,11 @@ class _CalendarDialogState extends State<_CalendarDialog> {
   Widget build(BuildContext context) {
     final c = context.hds;
     final ctl = widget.controller;
-    return AlertDialog(
-      title: const Text('Next 7 days'),
+    return HdsDialog(
+      title: 'Next 7 days',
+      width: HdsSize.dialogLg,
+      scrollable: false,
       content: SizedBox(
-        width: 560,
         height: 460,
         child: ListenableBuilder(
           listenable: ctl,
@@ -1731,47 +1770,45 @@ class _CalendarDialogState extends State<_CalendarDialog> {
                   Padding(
                     padding: const EdgeInsets.only(top: HdsSpace.sm, bottom: HdsSpace.xs),
                     child: Text(
-                      '${_weekdayShort[day.weekday - 1]} ${day.day} ${_monthShort[day.month - 1]} · ${entries.length} run${entries.length == 1 ? '' : 's'}',
+                      '${_weekdayShort[day.weekday - 1]} ${day.day} ${_monthShort[day.month - 1]}, ${entries.length} run${entries.length == 1 ? '' : 's'}',
                       key: ValueKey<String>('sch-calendar-day-${day.year}-${two(day.month)}-${two(day.day)}'),
                       style: context.text.titleSmall,
                     ),
                   ),
                   for (final e in entries)
-                    InkWell(
+                    HdsPressable(
                       key: ValueKey<String>('sch-calendar-${e.triggerId}-${e.at}'),
-                      onTap: () {
+                      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm, vertical: HdsSpace.xs),
+                      onPressed: () {
                         Navigator.pop(context);
                         unawaited(ctl.select(e.triggerId));
                       },
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 3),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            SizedBox(
-                              width: 56,
-                              child: Builder(
-                                builder: (BuildContext context) {
-                                  final t = DateTime.parse(e.at).toLocal();
-                                  return Text('${two(t.hour)}:${two(t.minute)}', style: context.mono);
-                                },
-                              ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          SizedBox(
+                            width: 56,
+                            child: Builder(
+                              builder: (BuildContext context) {
+                                final t = DateTime.parse(e.at).toLocal();
+                                return Text('${two(t.hour)}:${two(t.minute)}', style: context.mono);
+                              },
                             ),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: <Widget>[
-                                  Text(e.triggerName, overflow: TextOverflow.ellipsis),
-                                  if (e.maintenance != null)
-                                    Text(
-                                      e.maintenance!,
-                                      style: TextStyle(color: c.warning, fontSize: HdsType.small),
-                                    ),
-                                ],
-                              ),
+                          ),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(e.triggerName, overflow: TextOverflow.ellipsis),
+                                if (e.maintenance != null)
+                                  Text(
+                                    e.maintenance!,
+                                    style: TextStyle(color: c.warning, fontSize: HdsType.small),
+                                  ),
+                              ],
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     ),
                 ],

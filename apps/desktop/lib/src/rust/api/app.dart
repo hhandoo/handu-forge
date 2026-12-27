@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `bundled_runtimes`, `components_in`, `duckdb_row`, `duckdb_version`, `get_ui_object`, `parse_ui_object`, `row`, `set_network_settings_unaudited`
+// These functions are ignored because they are not marked as `pub`: `bundled_runtimes`, `components_in`, `duckdb_row`, `duckdb_version`, `get_ui_object`, `linked_duckdb_version`, `parse_ui_object`, `row`, `set_network_settings_unaudited`, `startup_line`
 
 AppInfo appInfo() => RustLib.instance.api.crateApiAppAppInfo();
 
@@ -18,6 +18,21 @@ AppInfo appInfo() => RustLib.instance.api.crateApiAppAppInfo();
 /// and Dart are added by the UI, which knows them.
 Future<List<ComponentVersion>> componentVersions() =>
     RustLib.instance.api.crateApiAppComponentVersions();
+
+/// How far [`init_engine`] is. Trivially cheap: the splash polls it.
+StartupProgressDto startupProgress() =>
+    RustLib.instance.api.crateApiAppStartupProgress();
+
+/// The folders of a started engine, or those [`init_engine`] would use.
+Future<StartupPathsDto> startupPaths({String? dataDirOverride}) => RustLib
+    .instance
+    .api
+    .crateApiAppStartupPaths(dataDirOverride: dataDirOverride);
+
+/// Write the app's start-up times to the local log, as one line. Only the
+/// known marks: nothing else can reach the log this way.
+Future<void> recordStartup({required List<StartupStageDto> stages}) =>
+    RustLib.instance.api.crateApiAppRecordStartup(stages: stages);
 
 /// Initialise the engine. `data_dir_override` supports portable mode and the
 /// sandboxed data directories of mobile platforms.
@@ -55,7 +70,6 @@ Future<void> setOpenTabs({required String json}) =>
 
 class AppInfo {
   final String name;
-  final String company;
   final String tagline;
   final String version;
   final String os;
@@ -64,7 +78,6 @@ class AppInfo {
 
   const AppInfo({
     required this.name,
-    required this.company,
     required this.tagline,
     required this.version,
     required this.os,
@@ -75,7 +88,6 @@ class AppInfo {
   @override
   int get hashCode =>
       name.hashCode ^
-      company.hashCode ^
       tagline.hashCode ^
       version.hashCode ^
       os.hashCode ^
@@ -88,7 +100,6 @@ class AppInfo {
       other is AppInfo &&
           runtimeType == other.runtimeType &&
           name == other.name &&
-          company == other.company &&
           tagline == other.tagline &&
           version == other.version &&
           os == other.os &&
@@ -142,6 +153,9 @@ class EngineStatus {
   final String migrationSummary;
   final String? migrationBackup;
 
+  /// How long each step of [`init_engine`] took, in order.
+  final List<StartupStageDto> startupStages;
+
   const EngineStatus({
     required this.info,
     required this.dataDir,
@@ -149,6 +163,7 @@ class EngineStatus {
     required this.defaultProjectsDir,
     required this.migrationSummary,
     this.migrationBackup,
+    required this.startupStages,
   });
 
   @override
@@ -158,7 +173,8 @@ class EngineStatus {
       logDir.hashCode ^
       defaultProjectsDir.hashCode ^
       migrationSummary.hashCode ^
-      migrationBackup.hashCode;
+      migrationBackup.hashCode ^
+      startupStages.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -170,7 +186,8 @@ class EngineStatus {
           logDir == other.logDir &&
           defaultProjectsDir == other.defaultProjectsDir &&
           migrationSummary == other.migrationSummary &&
-          migrationBackup == other.migrationBackup;
+          migrationBackup == other.migrationBackup &&
+          startupStages == other.startupStages;
 }
 
 class NetworkSettingsDto {
@@ -198,4 +215,72 @@ class NetworkSettingsDto {
           offlineMode == other.offlineMode &&
           blockDatabaseConnections == other.blockDatabaseConnections &&
           updateChecksEnabled == other.updateChecksEnabled;
+}
+
+/// Where the app keeps its files, for a screen shown before, or instead of,
+/// a started engine.
+class StartupPathsDto {
+  final String dataDir;
+  final String logDir;
+
+  /// This process writes the local log.
+  final bool logging;
+
+  const StartupPathsDto({
+    required this.dataDir,
+    required this.logDir,
+    required this.logging,
+  });
+
+  @override
+  int get hashCode => dataDir.hashCode ^ logDir.hashCode ^ logging.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StartupPathsDto &&
+          runtimeType == other.runtimeType &&
+          dataDir == other.dataDir &&
+          logDir == other.logDir &&
+          logging == other.logging;
+}
+
+class StartupProgressDto {
+  /// `idle`, `folders`, `logging`, `metadata`, `settings`, `ready` or
+  /// `failed`.
+  final String stage;
+
+  /// Since [`init_engine`] began.
+  final PlatformInt64 elapsedMs;
+
+  const StartupProgressDto({required this.stage, required this.elapsedMs});
+
+  @override
+  int get hashCode => stage.hashCode ^ elapsedMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StartupProgressDto &&
+          runtimeType == other.runtimeType &&
+          stage == other.stage &&
+          elapsedMs == other.elapsedMs;
+}
+
+class StartupStageDto {
+  final String name;
+  final PlatformInt64 micros;
+
+  const StartupStageDto({required this.name, required this.micros});
+
+  @override
+  int get hashCode => name.hashCode ^ micros.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StartupStageDto &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          micros == other.micros;
 }

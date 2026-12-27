@@ -2,100 +2,170 @@ import 'package:material_ui/material_ui.dart';
 
 import 'tokens.dart';
 
+/// The outline of a button: [rest], and a 2 px ring outside it while it has
+/// the keyboard focus. On a gold [filled] button the ring is in the text
+/// colour, because the ring's own gold would look like a bigger button.
+WidgetStateProperty<BorderSide?> hdsSide(HdsColors c, {BorderSide? rest, bool filled = false}) =>
+    WidgetStateProperty.resolveWith((Set<WidgetState> s) => s.contains(WidgetState.focused) ? _ring(filled ? c.text : c.focusRing) : rest);
+
+BorderSide _ring(Color color) => BorderSide(color: color, width: HdsSize.focusWidth, strokeAlign: BorderSide.strokeAlignOutside);
+
+/// Styles for buttons that the theme cannot tell apart by their type.
+abstract final class HdsButtons {
+  /// A filled button that deletes or discards something.
+  static ButtonStyle destructive(BuildContext context) => _filled(context.hds, context.hds.dangerFill, Colors.white);
+
+  static ButtonStyle _filled(HdsColors c, Color fill, Color ink) => ButtonStyle(
+    backgroundColor: WidgetStateProperty.resolveWith((Set<WidgetState> s) => s.contains(WidgetState.disabled) ? c.selection : fill),
+    foregroundColor: WidgetStateProperty.resolveWith((Set<WidgetState> s) => s.contains(WidgetState.disabled) ? c.textMuted : ink),
+    iconColor: WidgetStateProperty.resolveWith((Set<WidgetState> s) => s.contains(WidgetState.disabled) ? c.textMuted : ink),
+    overlayColor: WidgetStateProperty.resolveWith(
+      (Set<WidgetState> s) => s.contains(WidgetState.pressed)
+          ? ink.withValues(alpha: 0.14)
+          : s.contains(WidgetState.hovered)
+          ? ink.withValues(alpha: 0.08)
+          : Colors.transparent,
+    ),
+  );
+}
+
 /// Builds the dense desktop theme for the given brightness.
 ///
 /// Every Material component the app uses is mapped onto the design tokens:
-/// compact 30 px controls, 4 px corners (no pills), hairline borders, the
-/// bundled Inter typeface, and one accent colour. Screens should rely on
-/// these themes rather than styling individual widgets.
+/// 30 px controls with 6 px corners, hairline borders, the bundled IBM Plex
+/// Sans typeface, one gold for the main action, and a 2 px focus ring.
+/// Screens should rely on these themes rather than styling individual
+/// widgets. The rules are in `docs/DESIGN.md`.
 ThemeData buildHdsTheme(Brightness brightness) {
   final dark = brightness == Brightness.dark;
   final c = dark ? HdsColors.dark : HdsColors.light;
-  final onSurface = dark ? const Color(0xFFE6E9EF) : const Color(0xFF111827);
   final scheme = ColorScheme(
     brightness: brightness,
+    // The readable gold, so a Material widget without a theme here stays
+    // legible. Filled shapes name accentFill themselves.
     primary: c.accent,
-    onPrimary: c.onAccent,
+    onPrimary: dark ? c.onAccentFill : Colors.white,
     primaryContainer: c.accentSoft,
     onPrimaryContainer: c.accent,
-    secondary: c.accent,
-    onSecondary: c.onAccent,
-    secondaryContainer: c.accentSoft,
-    onSecondaryContainer: onSurface,
+    secondary: c.textMuted,
+    onSecondary: c.panel,
+    secondaryContainer: c.selection,
+    onSecondaryContainer: c.text,
     error: c.danger,
-    onError: Colors.white,
+    onError: dark ? c.canvas : Colors.white,
     surface: c.panel,
-    onSurface: onSurface,
+    onSurface: c.text,
     onSurfaceVariant: c.textMuted,
     surfaceContainerLowest: c.canvas,
     surfaceContainerLow: c.panelAlt,
     surfaceContainer: c.panel,
-    surfaceContainerHigh: c.panel,
-    surfaceContainerHighest: c.hover,
+    surfaceContainerHigh: c.popover,
+    surfaceContainerHighest: c.popover,
     surfaceTint: Colors.transparent,
     outline: c.borderStrong,
     outlineVariant: c.border,
     shadow: Colors.black,
-    inverseSurface: dark ? const Color(0xFFE6E9EF) : const Color(0xFF1F2937),
-    onInverseSurface: dark ? const Color(0xFF111827) : Colors.white,
+    scrim: c.scrim,
+    inverseSurface: c.popover,
+    onInverseSurface: c.text,
   );
 
-  final radius = BorderRadius.circular(HdsRadius.sm);
+  final radius = BorderRadius.circular(HdsRadius.md);
   final shape = RoundedRectangleBorder(borderRadius: radius);
+  final chipShape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(HdsRadius.sm));
+  final popoverShape = RoundedRectangleBorder(
+    borderRadius: radius,
+    side: BorderSide(color: c.border),
+  );
+  final menuShadow = Colors.black.withValues(alpha: 0.25);
   const controlSize = Size(0, HdsSize.controlHeight);
+
+  /// Hover and press fills of a button that has no fill of its own.
+  final quietOverlay = WidgetStateProperty.resolveWith(
+    (Set<WidgetState> s) => s.contains(WidgetState.pressed)
+        ? c.selection
+        : s.contains(WidgetState.hovered)
+        ? c.hover
+        : Colors.transparent,
+  );
+  WidgetStateProperty<Color?> unlessDisabled(Color color) => WidgetStateProperty.resolveWith(
+    (Set<WidgetState> s) => s.contains(WidgetState.disabled) ? c.textMuted.withValues(alpha: 0.6) : color,
+  );
+
+  final label = HdsFonts.sansStyle(size: HdsType.body, weight: FontWeight.w500, height: 1.3);
+  final body = HdsFonts.sansStyle(size: HdsType.body, color: c.text);
+  final small = HdsFonts.sansStyle(size: HdsType.small, color: c.textMuted);
 
   final base = ThemeData(
     useMaterial3: true,
     colorScheme: scheme,
     brightness: brightness,
-    fontFamily: HdsFonts.sans,
-    package: HdsFonts.package,
+    fontFamily: HdsFonts.sansFamily,
+    fontFamilyFallback: HdsFonts.sansFallback,
     visualDensity: VisualDensity.compact,
     materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
     splashFactory: NoSplash.splashFactory,
     highlightColor: Colors.transparent,
     hoverColor: c.hover,
-    focusColor: c.accent.withValues(alpha: 0.12),
+    // Only for rows that are still a bare InkWell; HdsPressable draws a ring.
+    focusColor: c.focusRing.withValues(alpha: 0.18),
     scaffoldBackgroundColor: c.canvas,
-    canvasColor: c.panel,
+    // The menu of a DropdownButton has no theme of its own and uses this.
+    canvasColor: c.popover,
     cardColor: c.panel,
     dividerColor: c.border,
     disabledColor: c.textSubtle,
     extensions: <ThemeExtension<dynamic>>[c],
   );
 
-  final text = base.textTheme.apply(bodyColor: onSurface, displayColor: onSurface);
-  TextStyle size(TextStyle? s, double px, [FontWeight? w, double? spacing]) =>
-      (s ?? const TextStyle()).copyWith(fontSize: px, fontWeight: w, height: 1.35, letterSpacing: spacing ?? 0);
+  final text = base.textTheme.apply(bodyColor: c.text, displayColor: c.text);
+  TextStyle size(TextStyle? s, double px, FontWeight w, {double height = 1.4}) =>
+      (s ?? const TextStyle()).copyWith(fontSize: px, fontWeight: w, height: height, letterSpacing: 0);
 
-  final labelStyle = TextStyle(fontSize: HdsType.small, color: c.textMuted, fontWeight: FontWeight.w500);
   OutlineInputBorder outline(Color color, [double width = 1]) => OutlineInputBorder(
     borderRadius: radius,
     borderSide: BorderSide(color: color, width: width),
   );
+  final menuStyle = MenuStyle(
+    backgroundColor: WidgetStatePropertyAll(c.popover),
+    surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+    elevation: const WidgetStatePropertyAll(6),
+    shadowColor: WidgetStatePropertyAll(menuShadow),
+    side: WidgetStatePropertyAll(BorderSide(color: c.border)),
+    shape: WidgetStatePropertyAll(shape),
+    padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: 4)),
+  );
 
   return base.copyWith(
     textTheme: text.copyWith(
-      displaySmall: size(text.displaySmall, 28, FontWeight.w600, -0.4),
-      headlineMedium: size(text.headlineMedium, 24, FontWeight.w600, -0.3),
-      headlineSmall: size(text.headlineSmall, HdsType.display, FontWeight.w600, -0.2),
-      titleLarge: size(text.titleLarge, HdsType.headline, FontWeight.w600, -0.1),
-      titleMedium: size(text.titleMedium, HdsType.title, FontWeight.w600),
-      titleSmall: size(text.titleSmall, HdsType.body, FontWeight.w600),
-      bodyLarge: size(text.bodyLarge, HdsType.bodyLarge),
-      bodyMedium: size(text.bodyMedium, HdsType.body),
-      bodySmall: size(text.bodySmall, HdsType.small),
-      labelLarge: size(text.labelLarge, HdsType.body, FontWeight.w500),
-      labelMedium: size(text.labelMedium, HdsType.small, FontWeight.w500),
-      labelSmall: size(text.labelSmall, HdsType.caption, FontWeight.w600, 0.4),
+      displaySmall: size(text.displaySmall, HdsType.display, FontWeight.w600, height: 1.3),
+      headlineMedium: size(text.headlineMedium, HdsType.display, FontWeight.w600, height: 1.3),
+      headlineSmall: size(text.headlineSmall, HdsType.display, FontWeight.w600, height: 1.3),
+      titleLarge: size(text.titleLarge, HdsType.headline, FontWeight.w600, height: 1.3),
+      // DropdownButton draws its value and items with titleMedium, so it is
+      // plain body text here. Section titles are titleSmall.
+      titleMedium: size(text.titleMedium, HdsType.body, FontWeight.w400),
+      titleSmall: size(text.titleSmall, HdsType.title, FontWeight.w600, height: 1.3),
+      // TextField draws what is typed with bodyLarge.
+      bodyLarge: size(text.bodyLarge, HdsType.body, FontWeight.w400),
+      bodyMedium: size(text.bodyMedium, HdsType.body, FontWeight.w400),
+      bodySmall: size(text.bodySmall, HdsType.small, FontWeight.w400),
+      labelLarge: size(text.labelLarge, HdsType.body, FontWeight.w500, height: 1.3),
+      labelMedium: size(text.labelMedium, HdsType.small, FontWeight.w500, height: 1.3),
+      labelSmall: size(text.labelSmall, HdsType.caption, FontWeight.w600, height: 1.3),
     ),
     iconTheme: IconThemeData(size: HdsSize.iconMd, color: c.textMuted),
     dividerTheme: DividerThemeData(color: c.border, thickness: 1, space: 1),
+    textSelectionTheme: TextSelectionThemeData(selectionColor: c.textSelection, cursorColor: c.accent, selectionHandleColor: c.accent),
     tooltipTheme: TooltipThemeData(
       waitDuration: const Duration(milliseconds: 450),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-      textStyle: const TextStyle(fontSize: 12, color: Colors.white, fontFamily: HdsFonts.sans, package: HdsFonts.package),
-      decoration: BoxDecoration(color: const Color(0xFF1F2937), borderRadius: radius),
+      textStyle: HdsFonts.sansStyle(size: HdsType.small, color: c.text, height: 1.3),
+      decoration: BoxDecoration(
+        color: c.popover,
+        borderRadius: radius,
+        border: Border.all(color: c.border),
+      ),
     ),
     inputDecorationTheme: InputDecorationTheme(
       isDense: true,
@@ -104,140 +174,197 @@ ThemeData buildHdsTheme(Brightness brightness) {
       hoverColor: Colors.transparent,
       contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
       floatingLabelBehavior: FloatingLabelBehavior.always,
-      labelStyle: labelStyle,
-      floatingLabelStyle: labelStyle,
-      hintStyle: TextStyle(fontSize: HdsType.body, color: c.textSubtle, fontFamily: HdsFonts.sans, package: HdsFonts.package),
-      helperStyle: TextStyle(fontSize: HdsType.caption, color: c.textMuted, fontFamily: HdsFonts.sans, package: HdsFonts.package),
-      errorStyle: TextStyle(fontSize: HdsType.caption, color: c.danger, fontFamily: HdsFonts.sans, package: HdsFonts.package),
+      labelStyle: small.copyWith(fontWeight: FontWeight.w500),
+      floatingLabelStyle: small.copyWith(fontWeight: FontWeight.w500),
+      hintStyle: body.copyWith(color: c.textMuted),
+      helperStyle: small,
+      errorStyle: small.copyWith(color: c.danger),
       prefixIconColor: c.textMuted,
       suffixIconColor: c.textMuted,
       border: outline(c.borderStrong),
       enabledBorder: outline(c.borderStrong),
       disabledBorder: outline(c.border),
-      focusedBorder: outline(c.accent, 1.5),
+      focusedBorder: outline(c.focusRing, HdsSize.focusWidth),
       errorBorder: outline(c.danger),
-      focusedErrorBorder: outline(c.danger, 1.5),
+      focusedErrorBorder: outline(c.danger, HdsSize.focusWidth),
     ),
-    dropdownMenuTheme: DropdownMenuThemeData(
-      textStyle: TextStyle(fontSize: HdsType.body, color: onSurface, fontFamily: HdsFonts.sans, package: HdsFonts.package),
-      menuStyle: MenuStyle(
-        backgroundColor: WidgetStatePropertyAll(c.panel),
-        surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
-        side: WidgetStatePropertyAll(BorderSide(color: c.border)),
-        shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(HdsRadius.md))),
-      ),
-    ),
+    dropdownMenuTheme: DropdownMenuThemeData(textStyle: body, menuStyle: menuStyle),
     filledButtonTheme: FilledButtonThemeData(
-      style: FilledButton.styleFrom(
-        // Standard density keeps the configured height: the theme's compact
-        // density would take 8 px off, below the 24 px WCAG target size.
+      // Standard density keeps the configured height: the theme's compact
+      // density would take 8 px off, below the 24 px WCAG target size.
+      style: HdsButtons._filled(c, c.accentFill, c.onAccentFill).copyWith(
         visualDensity: VisualDensity.standard,
-        minimumSize: controlSize,
-        padding: const EdgeInsets.symmetric(horizontal: 14),
-        shape: shape,
-        elevation: 0,
-        textStyle: const TextStyle(
-          fontSize: HdsType.body,
-          fontWeight: FontWeight.w600,
-          fontFamily: HdsFonts.sans,
-          package: HdsFonts.package,
-        ),
+        minimumSize: const WidgetStatePropertyAll(controlSize),
+        padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 12)),
+        shape: WidgetStatePropertyAll(shape),
+        side: hdsSide(c, filled: true),
+        elevation: const WidgetStatePropertyAll(0),
+        iconSize: const WidgetStatePropertyAll(HdsSize.iconMd),
+        textStyle: WidgetStatePropertyAll(label),
       ),
     ),
     elevatedButtonTheme: ElevatedButtonThemeData(
-      style: ElevatedButton.styleFrom(
+      style: ButtonStyle(
         visualDensity: VisualDensity.standard,
-        minimumSize: controlSize,
-        shape: shape,
-        elevation: 0,
-        backgroundColor: c.panel,
+        minimumSize: const WidgetStatePropertyAll(controlSize),
+        shape: WidgetStatePropertyAll(shape),
+        side: hdsSide(c, rest: BorderSide(color: c.borderInput)),
+        elevation: const WidgetStatePropertyAll(0),
+        backgroundColor: WidgetStatePropertyAll(c.panel),
+        foregroundColor: unlessDisabled(c.text),
+        overlayColor: quietOverlay,
+        textStyle: WidgetStatePropertyAll(label),
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
-      style: OutlinedButton.styleFrom(
+      style: ButtonStyle(
         visualDensity: VisualDensity.standard,
-        minimumSize: controlSize,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        foregroundColor: onSurface,
-        backgroundColor: c.panel,
-        side: BorderSide(color: c.borderStrong),
-        shape: shape,
-        textStyle: const TextStyle(
-          fontSize: HdsType.body,
-          fontWeight: FontWeight.w500,
-          fontFamily: HdsFonts.sans,
-          package: HdsFonts.package,
-        ),
+        minimumSize: const WidgetStatePropertyAll(controlSize),
+        padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 12)),
+        shape: WidgetStatePropertyAll(shape),
+        side: hdsSide(c, rest: BorderSide(color: c.borderInput)),
+        foregroundColor: unlessDisabled(c.text),
+        iconColor: unlessDisabled(c.textMuted),
+        overlayColor: quietOverlay,
+        iconSize: const WidgetStatePropertyAll(HdsSize.iconMd),
+        textStyle: WidgetStatePropertyAll(label),
       ),
     ),
     textButtonTheme: TextButtonThemeData(
-      style: TextButton.styleFrom(
+      // Neutral, not gold: a quiet action must not compete with the main one.
+      style: ButtonStyle(
         visualDensity: VisualDensity.standard,
-        minimumSize: const Size(0, 28),
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        shape: shape,
-        textStyle: const TextStyle(
-          fontSize: HdsType.body,
-          fontWeight: FontWeight.w500,
-          fontFamily: HdsFonts.sans,
-          package: HdsFonts.package,
-        ),
+        minimumSize: const WidgetStatePropertyAll(Size(0, HdsSize.iconButton)),
+        padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 10)),
+        shape: WidgetStatePropertyAll(shape),
+        side: hdsSide(c),
+        foregroundColor: unlessDisabled(c.text),
+        iconColor: unlessDisabled(c.textMuted),
+        overlayColor: quietOverlay,
+        iconSize: const WidgetStatePropertyAll(HdsSize.iconMd),
+        textStyle: WidgetStatePropertyAll(label),
       ),
     ),
     iconButtonTheme: IconButtonThemeData(
-      style: IconButton.styleFrom(
-        minimumSize: const Size(28, 28),
-        padding: const EdgeInsets.all(4),
-        iconSize: HdsSize.iconMd,
-        shape: shape,
-        foregroundColor: c.textMuted,
+      style: ButtonStyle(
+        minimumSize: const WidgetStatePropertyAll(Size.square(HdsSize.iconButton)),
+        padding: const WidgetStatePropertyAll(EdgeInsets.all(4)),
+        iconSize: const WidgetStatePropertyAll(HdsSize.iconMd),
+        shape: WidgetStatePropertyAll(shape),
+        side: hdsSide(c),
+        overlayColor: quietOverlay,
+        backgroundColor: WidgetStateProperty.resolveWith(
+          (Set<WidgetState> s) => s.contains(WidgetState.selected) ? c.selection : Colors.transparent,
+        ),
+        foregroundColor: WidgetStateProperty.resolveWith(
+          (Set<WidgetState> s) => s.contains(WidgetState.disabled)
+              ? c.textMuted.withValues(alpha: 0.6)
+              : s.contains(WidgetState.selected)
+              ? c.accent
+              : c.textMuted,
+        ),
       ),
     ),
     segmentedButtonTheme: SegmentedButtonThemeData(
       style: ButtonStyle(
         visualDensity: const VisualDensity(horizontal: -2, vertical: -3),
-        minimumSize: const WidgetStatePropertyAll(Size(0, 28)),
+        minimumSize: const WidgetStatePropertyAll(Size(0, HdsSize.iconButton)),
         padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 12)),
         shape: WidgetStatePropertyAll(shape),
-        side: WidgetStatePropertyAll(BorderSide(color: c.borderStrong)),
-        textStyle: const WidgetStatePropertyAll(
-          TextStyle(fontSize: HdsType.body, fontWeight: FontWeight.w500, fontFamily: HdsFonts.sans, package: HdsFonts.package),
+        side: hdsSide(c, rest: BorderSide(color: c.borderInput)),
+        textStyle: WidgetStatePropertyAll(label),
+        overlayColor: quietOverlay,
+        backgroundColor: WidgetStateProperty.resolveWith(
+          (Set<WidgetState> s) => s.contains(WidgetState.selected) ? c.selection : Colors.transparent,
         ),
-        backgroundColor: WidgetStateProperty.resolveWith((Set<WidgetState> s) => s.contains(WidgetState.selected) ? c.accentSoft : c.panel),
-        foregroundColor: WidgetStateProperty.resolveWith((Set<WidgetState> s) => s.contains(WidgetState.selected) ? c.accent : onSurface),
+        foregroundColor: WidgetStateProperty.resolveWith((Set<WidgetState> s) => s.contains(WidgetState.selected) ? c.text : c.textMuted),
         iconColor: WidgetStateProperty.resolveWith((Set<WidgetState> s) => s.contains(WidgetState.selected) ? c.accent : c.textMuted),
       ),
-      selectedIcon: const Icon(Icons.check, size: 14),
+      selectedIcon: const Icon(Icons.check, size: HdsSize.iconSm),
     ),
     switchTheme: SwitchThemeData(
       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      thumbColor: WidgetStateProperty.resolveWith((Set<WidgetState> s) {
-        if (s.contains(WidgetState.disabled)) {
-          return c.textSubtle;
-        }
-        return s.contains(WidgetState.selected) ? Colors.white : (dark ? const Color(0xFFB8BFCB) : Colors.white);
-      }),
-      trackColor: WidgetStateProperty.resolveWith(
-        (Set<WidgetState> s) => s.contains(WidgetState.selected) ? c.accent : (dark ? const Color(0xFF3A3F49) : const Color(0xFFD1D5DB)),
+      overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+      thumbColor: WidgetStateProperty.resolveWith(
+        (Set<WidgetState> s) => s.contains(WidgetState.selected) && !s.contains(WidgetState.disabled) ? c.onAccentFill : c.borderStrong,
       ),
-      trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
+      trackColor: WidgetStateProperty.resolveWith(
+        (Set<WidgetState> s) => s.contains(WidgetState.selected) && !s.contains(WidgetState.disabled) ? c.accentFill : c.panel,
+      ),
+      trackOutlineColor: WidgetStateProperty.resolveWith(
+        (Set<WidgetState> s) => s.contains(WidgetState.disabled)
+            ? c.borderInput
+            : s.contains(WidgetState.focused)
+            ? c.focusRing
+            : s.contains(WidgetState.selected)
+            // The fill alone is under 3:1 on the light panel.
+            ? c.accent
+            : c.borderStrong,
+      ),
+      trackOutlineWidth: WidgetStateProperty.resolveWith((Set<WidgetState> s) => s.contains(WidgetState.focused) ? 3 : 1.5),
       thumbIcon: const WidgetStatePropertyAll(Icon(null)),
     ),
     checkboxTheme: CheckboxThemeData(
       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
       visualDensity: VisualDensity.compact,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(3)),
-      side: BorderSide(color: c.borderStrong, width: 1.5),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(HdsRadius.sm)),
+      overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+      fillColor: WidgetStateProperty.resolveWith(
+        (Set<WidgetState> s) => !s.contains(WidgetState.selected)
+            ? Colors.transparent
+            : s.contains(WidgetState.disabled)
+            ? c.selection
+            : c.accentFill,
+      ),
+      checkColor: WidgetStateProperty.resolveWith((Set<WidgetState> s) => s.contains(WidgetState.disabled) ? c.textMuted : c.onAccentFill),
+      side: WidgetStateBorderSide.resolveWith(
+        (Set<WidgetState> s) => s.contains(WidgetState.disabled)
+            ? BorderSide(color: c.borderInput, width: 1.5)
+            : s.contains(WidgetState.error)
+            ? BorderSide(color: c.danger, width: 1.5)
+            : s.contains(WidgetState.focused)
+            ? _ring(c.focusRing)
+            : s.contains(WidgetState.selected)
+            ? BorderSide(color: c.accent)
+            : BorderSide(color: c.borderStrong, width: 1.5),
+      ),
     ),
-    radioTheme: const RadioThemeData(materialTapTargetSize: MaterialTapTargetSize.shrinkWrap, visualDensity: VisualDensity.compact),
+    radioTheme: RadioThemeData(
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      visualDensity: VisualDensity.compact,
+      overlayColor: WidgetStateProperty.resolveWith(
+        (Set<WidgetState> s) => s.contains(WidgetState.focused) ? c.focusRing.withValues(alpha: 0.3) : Colors.transparent,
+      ),
+      // Ring and dot are one thin mark, so they use the readable gold.
+      fillColor: WidgetStateProperty.resolveWith(
+        (Set<WidgetState> s) => s.contains(WidgetState.disabled)
+            ? c.borderInput
+            : s.contains(WidgetState.selected)
+            ? c.accent
+            : c.borderStrong,
+      ),
+    ),
+    sliderTheme: SliderThemeData(
+      activeTrackColor: c.accentFill,
+      thumbColor: c.accent,
+      inactiveTrackColor: c.borderStrong,
+      overlayColor: c.focusRing.withValues(alpha: 0.2),
+      trackHeight: 3,
+    ),
     chipTheme: ChipThemeData(
-      backgroundColor: c.panelAlt,
-      selectedColor: c.accentSoft,
-      side: BorderSide(color: c.border),
-      shape: shape,
-      labelStyle: TextStyle(fontSize: HdsType.small, color: onSurface, fontFamily: HdsFonts.sans, package: HdsFonts.package),
-      padding: const EdgeInsets.symmetric(horizontal: 4),
+      backgroundColor: Colors.transparent,
+      selectedColor: c.selection,
+      side: BorderSide(color: c.borderInput),
+      shape: chipShape,
+      labelStyle: HdsFonts.sansStyle(size: HdsType.chip, weight: FontWeight.w500, color: c.text),
+      iconTheme: IconThemeData(size: HdsSize.iconSm, color: c.accent),
+      checkmarkColor: c.accent,
+      // A chip is 32 px less its density. The tick and the remove button are
+      // as high as what the vertical padding leaves of that, so 8 makes them
+      // 16 px, like the label, and not the whole chip.
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
       labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+      deleteIconBoxConstraints: const BoxConstraints.tightFor(width: 24, height: 16),
     ),
     listTileTheme: ListTileThemeData(
       dense: true,
@@ -246,118 +373,98 @@ ThemeData buildHdsTheme(Brightness brightness) {
       minVerticalPadding: 4,
       horizontalTitleGap: 10,
       iconColor: c.textMuted,
-      selectedColor: onSurface,
+      selectedColor: c.text,
       selectedTileColor: c.selection,
       shape: shape,
-      titleTextStyle: TextStyle(fontSize: HdsType.body, color: onSurface, fontFamily: HdsFonts.sans, package: HdsFonts.package),
-      subtitleTextStyle: TextStyle(fontSize: HdsType.small, color: c.textMuted, fontFamily: HdsFonts.sans, package: HdsFonts.package),
+      titleTextStyle: body,
+      subtitleTextStyle: small,
     ),
     tabBarTheme: TabBarThemeData(
-      labelColor: onSurface,
+      labelColor: c.text,
       unselectedLabelColor: c.textMuted,
       indicatorColor: c.accent,
       dividerColor: c.border,
-      labelStyle: const TextStyle(
-        fontSize: HdsType.body,
-        fontWeight: FontWeight.w600,
-        fontFamily: HdsFonts.sans,
-        package: HdsFonts.package,
-      ),
-      unselectedLabelStyle: const TextStyle(
-        fontSize: HdsType.body,
-        fontWeight: FontWeight.w500,
-        fontFamily: HdsFonts.sans,
-        package: HdsFonts.package,
-      ),
+      labelStyle: label,
+      unselectedLabelStyle: label,
       indicatorSize: TabBarIndicatorSize.label,
+      overlayColor: WidgetStateProperty.resolveWith(
+        (Set<WidgetState> s) => s.contains(WidgetState.focused)
+            ? c.focusRing.withValues(alpha: 0.24)
+            : s.contains(WidgetState.hovered)
+            ? c.hover
+            : Colors.transparent,
+      ),
     ),
     cardTheme: CardThemeData(
       color: c.panel,
       elevation: 0,
       margin: EdgeInsets.zero,
       surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(HdsRadius.md),
-        side: BorderSide(color: c.border),
-      ),
+      shape: popoverShape,
     ),
     dialogTheme: DialogThemeData(
-      backgroundColor: c.panel,
+      backgroundColor: c.popover,
       surfaceTintColor: Colors.transparent,
+      barrierColor: c.scrim,
       elevation: 0,
       shadowColor: Colors.black,
-      titleTextStyle: TextStyle(
-        fontSize: HdsType.headline,
-        fontWeight: FontWeight.w600,
-        color: onSurface,
-        fontFamily: HdsFonts.sans,
-        package: HdsFonts.package,
-      ),
+      titleTextStyle: HdsFonts.sansStyle(size: HdsType.bodyLarge, weight: FontWeight.w600, color: c.text, height: 1.3),
+      contentTextStyle: HdsFonts.sansStyle(size: HdsType.body, color: c.text, height: 1.4),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(HdsRadius.lg),
+        borderRadius: BorderRadius.circular(HdsRadius.xl),
         side: BorderSide(color: c.border),
       ),
     ),
     popupMenuTheme: PopupMenuThemeData(
-      color: c.panel,
+      color: c.popover,
       surfaceTintColor: Colors.transparent,
       elevation: 6,
-      shadowColor: Colors.black.withValues(alpha: 0.4),
+      shadowColor: menuShadow,
       menuPadding: const EdgeInsets.symmetric(vertical: 4),
-      textStyle: TextStyle(fontSize: HdsType.body, color: onSurface, fontFamily: HdsFonts.sans, package: HdsFonts.package),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(HdsRadius.md),
-        side: BorderSide(color: c.border),
+      // Material 3 reads this one, not textStyle.
+      labelTextStyle: WidgetStateProperty.resolveWith(
+        (Set<WidgetState> s) => body.copyWith(fontWeight: FontWeight.w400, color: unlessDisabled(c.text).resolve(s)),
       ),
+      shape: popoverShape,
     ),
-    menuTheme: MenuThemeData(
-      style: MenuStyle(
-        backgroundColor: WidgetStatePropertyAll(c.panel),
-        surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
-        elevation: const WidgetStatePropertyAll(6),
-        shadowColor: WidgetStatePropertyAll(Colors.black.withValues(alpha: 0.4)),
-        side: WidgetStatePropertyAll(BorderSide(color: c.border)),
-        shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(HdsRadius.md))),
-        padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: 4)),
-      ),
-    ),
+    menuTheme: MenuThemeData(style: menuStyle),
     menuButtonTheme: MenuButtonThemeData(
       style: ButtonStyle(
         visualDensity: VisualDensity.standard,
-        minimumSize: const WidgetStatePropertyAll(Size(180, 30)),
+        minimumSize: const WidgetStatePropertyAll(Size(180, HdsSize.controlHeight)),
         padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 12)),
-        textStyle: const WidgetStatePropertyAll(TextStyle(fontSize: HdsType.body, fontFamily: HdsFonts.sans, package: HdsFonts.package)),
+        textStyle: WidgetStatePropertyAll(HdsFonts.sansStyle(size: HdsType.body)),
         shape: WidgetStatePropertyAll(shape),
       ),
     ),
     scrollbarTheme: ScrollbarThemeData(
       thickness: const WidgetStatePropertyAll(8),
-      radius: const Radius.circular(4),
-      thumbColor: WidgetStatePropertyAll(c.textMuted.withValues(alpha: 0.35)),
+      radius: const Radius.circular(HdsRadius.sm),
+      thumbColor: WidgetStateProperty.resolveWith(
+        (Set<WidgetState> s) =>
+            s.contains(WidgetState.hovered) || s.contains(WidgetState.dragged) ? c.borderStrong : c.borderStrong.withValues(alpha: 0.5),
+      ),
     ),
     progressIndicatorTheme: ProgressIndicatorThemeData(
-      color: c.accent,
-      linearTrackColor: c.accentSoft,
+      color: c.accentFill,
+      linearTrackColor: c.selection,
       circularTrackColor: Colors.transparent,
     ),
     badgeTheme: BadgeThemeData(
-      backgroundColor: c.accent,
-      textColor: c.onAccent,
-      textStyle: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600, fontFamily: HdsFonts.sans, package: HdsFonts.package),
+      backgroundColor: c.accentFill,
+      textColor: c.onAccentFill,
+      textStyle: HdsFonts.sansStyle(size: HdsType.chip, weight: FontWeight.w600),
     ),
-    navigationBarTheme: NavigationBarThemeData(
-      backgroundColor: c.panel,
-      indicatorColor: c.accentSoft,
-      surfaceTintColor: Colors.transparent,
-    ),
+    navigationBarTheme: NavigationBarThemeData(backgroundColor: c.panel, indicatorColor: c.selection, surfaceTintColor: Colors.transparent),
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
-      width: 460,
-      elevation: 8,
-      backgroundColor: dark ? const Color(0xFF262A31) : const Color(0xFF1F2937),
-      contentTextStyle: const TextStyle(color: Colors.white, fontSize: HdsType.body, fontFamily: HdsFonts.sans, package: HdsFonts.package),
-      actionTextColor: dark ? c.accent : const Color(0xFF93C5FD),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(HdsRadius.md)),
+      width: HdsSize.toastMaxWidth,
+      elevation: 6,
+      backgroundColor: c.popover,
+      contentTextStyle: body,
+      actionTextColor: c.accent,
+      closeIconColor: c.textMuted,
+      shape: popoverShape,
     ),
   );
 }

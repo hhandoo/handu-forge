@@ -13,8 +13,8 @@ name: CI
 # counts for a release.
 #
 # Four jobs, one after the other (a failure skips the jobs after it):
-#   rust: version, format, clippy, tests, connectors against real database
-#         servers, MSRV.
+#   rust: version, former names, .deb upgrade, format, clippy, tests, connectors against
+#         real database servers, MSRV.
 #   app:  Dart format, analyze and tests; licence policy; the end-to-end tests
 #         through the release-built engine; the release build of the app and
 #         the background runtime; a smoke test of that bundle; uploads it for
@@ -54,12 +54,16 @@ env:
   CARGOKIT_TOOLCHAIN: "1.100.1"
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # Debugging data made each test program several times larger, and the Rust
+  # job ran out of disk space (HDS-253). Panics still name file and line.
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
   rust:
     name: Rust
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    # 67 minutes without a cache before 0.3.0, which adds a crate and tests.
+    timeout-minutes: 120
     services:
       mysql:
         image: mysql:8.4
@@ -85,6 +89,13 @@ jobs:
           persist-credentials: false
       - name: Version consistency
         run: scripts/check_version.sh
+      - name: No former names
+        run: scripts/ci/check-identity.sh
+      - name: Icons
+        # Without Pillow the comparison with freshly made icons is skipped.
+        run: python3 scripts/brand/test_make_icons.py
+      - name: Upgrade of the .deb while the background runtime runs
+        run: scripts/ci/test-deb-upgrade.sh
       - name: Free disk space
         run: scripts/ci/free-disk.sh
       - name: System packages
@@ -129,7 +140,7 @@ jobs:
           HDS_TEST_MYSQL: host=127.0.0.1 port=3306 user=hds password=hds-test-pw dbname=hds_test
         run: |
           cargo test -p hds-connectors --locked -- --include-ignored
-          cargo test -p hds-modeler --locked --test migrate
+          cargo test -p hds-modeler --locked --test migrate --test types
           # Governance and service tests that use these servers (HDS-141);
           # without the variables they return early.
           cargo test -p hds-governance --locked --test quality --test catalog
@@ -139,7 +150,7 @@ jobs:
           HDS_TEST_MYSQL: host=127.0.0.1 port=3307 user=hds password=hds-test-pw dbname=hds_test
         run: |
           cargo test -p hds-connectors --locked mysql -- --include-ignored
-          cargo test -p hds-modeler --locked --test migrate mysql
+          cargo test -p hds-modeler --locked --test migrate --test types mysql
           cargo test -p hds-governance --locked --test quality mysql
       - name: MSRV (1.89)
         # Its own target folder, so it never invalidates the build above; not
@@ -147,6 +158,9 @@ jobs:
         env:
           CARGO_TARGET_DIR: target-msrv
         run: cargo +1.89 check --workspace --locked
+      - name: Free disk space at the end
+        if: always()
+        run: df -h .
 
   app:
     name: App (Flutter, end-to-end, release bundle)
@@ -189,7 +203,7 @@ jobs:
       - name: Dart format, analyze and tests
         run: |
           set -euo pipefail
-          for p in packages/design_system packages/data_grid packages/sql_editor apps/desktop; do
+          for p in packages/design_system packages/data_grid packages/code_editor packages/sql_editor apps/desktop; do
             echo "::group::$p"
             (cd "$p" && flutter pub get)
             (cd "$p" && find lib test -name '*.dart' -not -path 'lib/src/rust/*' -print0 2>/dev/null | xargs -0 dart format -l 140 --output=none --set-exit-if-changed)
@@ -242,7 +256,8 @@ jobs:
     name: Windows (tests, installer)
     needs: app
     runs-on: windows-latest
-    timeout-minutes: 120
+    # Up to 117 minutes without a cache before 0.3.0.
+    timeout-minutes: 180
     defaults:
       run:
         shell: bash
@@ -262,6 +277,9 @@ jobs:
           pub-cache: true
       - name: Rust tests
         run: cargo test --workspace --locked --no-fail-fast
+      - name: Free disk space after the tests
+        if: always()
+        run: df -h .
       - name: Build the app (release)
         # The update source only here, as in the app job.
         env:
@@ -309,6 +327,9 @@ jobs:
           pub-cache: true
       - name: Rust tests
         run: cargo test --workspace --locked --no-fail-fast
+      - name: Free disk space after the tests
+        if: always()
+        run: df -h .
       - name: Build the app (release)
         # The update source only here, as in the app job.
         env:

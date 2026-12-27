@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine.dart';
 import '../app/app_controller.dart' show describeError;
 import '../platform/links.dart';
+import 'source_control_controller.dart' show countOf;
 
 /// A small form: labelled text fields, returned in order, or null on cancel.
 class FieldsDialog extends StatefulWidget {
@@ -35,50 +36,69 @@ class _FieldsDialogState extends State<FieldsDialog> {
   late final List<TextEditingController> _text = <TextEditingController>[
     for (var i = 0; i < widget.fields.length; i++) TextEditingController(text: i < widget.initial.length ? widget.initial[i] : ''),
   ];
+  late final List<FocusNode> _nodes = <FocusNode>[for (final _ in widget.fields) FocusNode()];
+
+  /// Set once the person tried to confirm; empty fields then say so.
+  bool _tried = false;
 
   @override
   void dispose() {
     for (final t in _text) {
       t.dispose();
     }
+    for (final n in _nodes) {
+      n.dispose();
+    }
     super.dispose();
   }
 
+  bool _empty(int i) => _text[i].text.trim().isEmpty;
+
   void _submit() {
-    final values = _text.map((TextEditingController t) => t.text.trim()).toList();
-    if (values.any((String v) => v.isEmpty)) {
+    final missing = <int>[
+      for (var i = 0; i < _text.length; i++)
+        if (_empty(i)) i,
+    ];
+    if (missing.isNotEmpty) {
+      setState(() => _tried = true);
+      _nodes[missing.first].requestFocus();
       return;
     }
-    Navigator.pop(context, values);
+    Navigator.pop(context, _text.map((TextEditingController t) => t.text.trim()).toList());
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(widget.title),
-    content: SizedBox(
-      width: 440,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          if (widget.message != null) ...<Widget>[
-            Text(widget.message!, style: TextStyle(color: context.hds.textMuted)),
-            const SizedBox(height: HdsSpace.lg),
-          ],
-          for (var i = 0; i < widget.fields.length; i++)
-            Padding(
-              padding: const EdgeInsets.only(bottom: HdsSpace.md),
-              child: TextField(
-                key: ValueKey<String>('field-${widget.fields[i]}'),
-                controller: _text[i],
-                autofocus: i == 0,
-                obscureText: widget.obscure.contains(i),
-                decoration: InputDecoration(labelText: widget.fields[i]),
-                onSubmitted: (_) => _submit(),
-              ),
-            ),
+  Widget build(BuildContext context) => HdsDialog(
+    title: widget.title,
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        if (widget.message != null) ...<Widget>[
+          Text(widget.message!, style: TextStyle(color: context.hds.textMuted)),
+          const SizedBox(height: HdsSpace.xl),
         ],
-      ),
+        for (var i = 0; i < widget.fields.length; i++) ...<Widget>[
+          if (i > 0) const SizedBox(height: HdsSpace.lg),
+          HdsField(
+            label: widget.fields[i],
+            error: _tried && _empty(i) ? 'This field cannot be empty.' : null,
+            child: TextField(
+              key: ValueKey<String>('field-${widget.fields[i]}'),
+              controller: _text[i],
+              focusNode: _nodes[i],
+              autofocus: i == 0,
+              obscureText: widget.obscure.contains(i),
+              onChanged: (_) {
+                if (_tried) {
+                  setState(() {});
+                }
+              },
+              onSubmitted: (_) => _submit(),
+            ),
+          ),
+        ],
+      ],
     ),
     actions: <Widget>[
       TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
@@ -120,7 +140,11 @@ class FindingsList extends StatelessWidget {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Icon(f.blocking ? Icons.block : Icons.warning_amber_rounded, size: 18, color: f.blocking ? c.danger : c.warning),
+                Icon(
+                  f.blocking ? Icons.block : Icons.warning_amber_rounded,
+                  size: HdsSize.iconMd,
+                  color: f.blocking ? c.danger : c.warning,
+                ),
                 const SizedBox(width: HdsSpace.sm),
                 Expanded(
                   child: Column(
@@ -145,25 +169,21 @@ Future<bool> showCommitFindings(BuildContext context, List<GitFindingDto> findin
   final blocking = findings.any((GitFindingDto f) => f.blocking);
   final ok = await showDialog<bool>(
     context: context,
-    builder: (BuildContext ctx) => AlertDialog(
-      title: Text(blocking ? 'The commit was stopped' : 'Check these before committing'),
-      content: SizedBox(
-        width: 520,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Text(
-                blocking
-                    ? 'These files look like secrets or credentials. Unstage them (and add them to .gitignore) before committing.'
-                    : 'These lines may contain secrets. Commit only if you are sure they are safe to share.',
-              ),
-              const SizedBox(height: HdsSpace.md),
-              FindingsList(findings: findings),
-            ],
+    builder: (BuildContext ctx) => HdsDialog(
+      title: blocking ? 'The commit was stopped' : 'Check these before committing',
+      width: HdsSize.dialogLg,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Text(
+            blocking
+                ? 'These files look like secrets or credentials. Unstage them (and add them to .gitignore) before committing.'
+                : 'These lines may contain secrets. Commit only if you are sure they are safe to share.',
           ),
-        ),
+          const SizedBox(height: HdsSpace.md),
+          FindingsList(findings: findings),
+        ],
       ),
       actions: <Widget>[
         TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(blocking ? 'Close' : 'Cancel')),
@@ -171,7 +191,7 @@ Future<bool> showCommitFindings(BuildContext context, List<GitFindingDto> findin
           FilledButton(
             key: const ValueKey<String>('commit-anyway'),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Commit Anyway'),
+            child: const Text('Commit anyway'),
           ),
       ],
     ),
@@ -205,50 +225,84 @@ class _PushReviewDialogState extends State<PushReviewDialog> {
         : blocking
         ? 'Files that look like secrets would be sent. Remove them from these commits first.'
         : p.behind > 0
-        ? 'The remote has ${p.behind} commit(s) you do not have. Pull first.'
+        ? 'The remote has ${countOf(p.behind, 'commit')} you do not have. Pull first.'
         : p.commits.isEmpty
         ? 'Nothing to push: the remote already has these commits.'
         : null;
     final canPush = reason == null && (!warnings || _accepted);
-    return AlertDialog(
-      title: const Text('Review push'),
-      content: SizedBox(
-        width: 600,
-        height: 460,
+    return HdsDialog(
+      title: 'Review push',
+      width: HdsSize.dialogLg,
+      // The lists scroll; the tick below them always stays in view.
+      scrollable: false,
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 460),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             Text('${p.branch} → ${p.remote}${p.newBranch ? ' (new branch)' : ''}', style: context.text.titleSmall),
+            const SizedBox(height: HdsSpace.xxs),
             SelectableText(p.url, style: context.mono.copyWith(color: c.textMuted)),
-            const SizedBox(height: HdsSpace.md),
+            const SizedBox(height: HdsSpace.lg),
             if (reason != null)
               Padding(
-                padding: const EdgeInsets.only(bottom: HdsSpace.md),
-                child: Text(
-                  reason,
-                  key: const ValueKey<String>('push-blocked'),
-                  style: TextStyle(color: c.danger),
+                padding: const EdgeInsets.only(bottom: HdsSpace.lg),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Icon(Icons.block, size: HdsSize.iconMd, color: c.danger),
+                    const SizedBox(width: HdsSpace.sm),
+                    Expanded(
+                      child: Text(
+                        reason,
+                        key: const ValueKey<String>('push-blocked'),
+                        style: TextStyle(color: c.danger),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             Expanded(
               child: ListView(
                 children: <Widget>[
-                  Text('${p.commits.length} commit(s)', style: context.text.labelLarge),
+                  HdsSectionLabel('Commits', count: p.commits.length),
+                  const SizedBox(height: HdsSpace.xs),
                   for (final cm in p.commits)
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: HdsSpace.xxs),
-                      child: Text('${cm.shortId}  ${cm.summary}  — ${cm.author}', style: context.mono),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Expanded(flex: 3, child: Text('${cm.shortId}  ${cm.summary}', style: context.mono)),
+                          const SizedBox(width: HdsSpace.lg),
+                          Expanded(
+                            child: Text(
+                              cm.author,
+                              textAlign: TextAlign.end,
+                              style: context.text.bodySmall?.copyWith(color: c.textMuted),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  const SizedBox(height: HdsSpace.md),
-                  Text('${p.files.length} file(s) change', style: context.text.labelLarge),
+                  const SizedBox(height: HdsSpace.lg),
+                  HdsSectionLabel('Changed files', count: p.files.length),
+                  const SizedBox(height: HdsSpace.xs),
                   for (final f in p.files)
                     Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 1),
-                      child: Text('${changeLetter(f.change)}  ${f.path}', style: context.mono),
+                      padding: const EdgeInsets.symmetric(vertical: HdsSpace.xxs),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          ChangeMark(f.change),
+                          const SizedBox(width: HdsSpace.md),
+                          Expanded(child: Text(f.path, style: context.mono)),
+                        ],
+                      ),
                     ),
                   if (p.findings.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: HdsSpace.md),
-                    Text('Scanner findings', style: context.text.labelLarge),
+                    const SizedBox(height: HdsSpace.lg),
+                    HdsSectionLabel('Scanner findings', count: p.findings.length),
                     FindingsList(findings: p.findings),
                   ],
                 ],
@@ -258,6 +312,7 @@ class _PushReviewDialogState extends State<PushReviewDialog> {
               CheckboxListTile(
                 key: const ValueKey<String>('push-accept-warnings'),
                 contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
                 value: _accepted,
                 onChanged: (bool? v) => setState(() => _accepted = v ?? false),
                 title: const Text('I have checked the findings and they are safe to share'),
@@ -288,6 +343,36 @@ String changeLetter(String? change) => switch (change) {
   _ => ' ',
 };
 
+/// The letter of a change in the colour of its kind. Screen readers get the
+/// word.
+class ChangeMark extends StatelessWidget {
+  const ChangeMark(this.change, {super.key});
+
+  /// As the engine names it, or `conflict`.
+  final String? change;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.hds;
+    return SizedBox(
+      width: HdsSpace.xl,
+      child: Text(
+        change == 'conflict' ? '!' : changeLetter(change),
+        textAlign: TextAlign.center,
+        semanticsLabel: change?.replaceAll('_', ' '),
+        style: context.mono.copyWith(
+          fontWeight: FontWeight.w600,
+          color: switch (change) {
+            'added' || 'untracked' => c.success,
+            'deleted' || 'conflict' => c.danger,
+            _ => c.warning,
+          },
+        ),
+      ),
+    );
+  }
+}
+
 /// Where a token can be kept (`os` or `file`), or null after telling the
 /// person that there is no such place.
 Future<String?> tokenStore(BuildContext context, Engine engine) async {
@@ -315,14 +400,12 @@ Future<(String, String)?> _tokenStore(BuildContext context, Engine engine) async
   if (store == null) {
     await showDialog<void>(
       context: context,
-      builder: (BuildContext ctx) => AlertDialog(
-        title: const Text('No place to keep the token'),
-        content: const SizedBox(
-          width: 420,
-          child: Text(
-            'Tokens are kept only in the system credential vault or the encrypted credential file. '
-            'The system vault is not available, so create or unlock the encrypted credential file in the Connection Manager first.',
-          ),
+      builder: (BuildContext ctx) => HdsDialog(
+        title: 'No place to keep the token',
+        width: HdsSize.dialogSm,
+        content: const Text(
+          'Tokens are kept only in the system credential vault or the encrypted credential file. '
+          'The system vault is not available, so create or unlock the encrypted credential file in the Connection Manager first.',
         ),
         actions: <Widget>[TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
       ),
@@ -346,7 +429,7 @@ Future<(String, String)?> askToken(BuildContext context, Engine engine, String u
   final v = await askFields(
     context,
     title: 'Token for this remote',
-    confirm: 'Save Token',
+    confirm: 'Save token',
     fields: const <String>['Token'],
     obscure: const <int>{0},
     message:
@@ -375,8 +458,10 @@ bool isGithubRemote(String url) {
 }
 
 /// Sign in to GitHub with the device flow (ADR-0050). Returns true once a
-/// token for github.com is saved.
-Future<bool> signInWithGithub(BuildContext context, Engine engine) async {
+/// token for github.com is saved. If GitHub confirms while the person cancels,
+/// the engine has saved the token all the same: the answer is false, and
+/// [onLate] is called so that the app can say so.
+Future<bool> signInWithGithub(BuildContext context, Engine engine, {VoidCallback? onLate}) async {
   final store = await tokenStore(context, engine);
   if (store == null || !context.mounted) {
     return false;
@@ -384,16 +469,17 @@ Future<bool> signInWithGithub(BuildContext context, Engine engine) async {
   final ok = await showDialog<bool>(
     context: context,
     barrierDismissible: false,
-    builder: (BuildContext ctx) => _GithubSignInDialog(engine: engine, store: store),
+    builder: (BuildContext ctx) => _GithubSignInDialog(engine: engine, store: store, onLate: onLate),
   );
   return ok ?? false;
 }
 
 class _GithubSignInDialog extends StatefulWidget {
-  const _GithubSignInDialog({required this.engine, required this.store});
+  const _GithubSignInDialog({required this.engine, required this.store, this.onLate});
 
   final Engine engine;
   final String store;
+  final VoidCallback? onLate;
 
   @override
   State<_GithubSignInDialog> createState() => _GithubSignInDialogState();
@@ -403,6 +489,7 @@ class _GithubSignInDialogState extends State<_GithubSignInDialog> {
   GithubSignInDto? _code;
   String? _error;
   bool _done = false;
+  bool _closed = false;
   Timer? _timer;
 
   @override
@@ -423,7 +510,7 @@ class _GithubSignInDialogState extends State<_GithubSignInDialog> {
   Future<void> _start() async {
     try {
       final code = await widget.engine.gitGithubStartSignIn();
-      if (!mounted) {
+      if (!mounted || _closed) {
         return;
       }
       setState(() => _code = code);
@@ -443,10 +530,25 @@ class _GithubSignInDialogState extends State<_GithubSignInDialog> {
     _timer = Timer(Duration(seconds: seconds.clamp(1, 120)), () => unawaited(_poll()));
   }
 
+  /// The dialog stays mounted while it fades out; an answer that arrives then
+  /// must not close the page behind it.
+  void _close() {
+    if (_closed) {
+      return;
+    }
+    _closed = true;
+    _timer?.cancel();
+    Navigator.pop(context, false);
+  }
+
   Future<void> _poll() async {
     try {
+      final onLate = widget.onLate;
       final r = await widget.engine.gitGithubPollSignIn(widget.store);
-      if (!mounted) {
+      if (!mounted || _closed) {
+        if (r.state == 'signed_in') {
+          onLate?.call();
+        }
         return;
       }
       switch (r.state) {
@@ -454,6 +556,7 @@ class _GithubSignInDialogState extends State<_GithubSignInDialog> {
           _schedule(r.intervalSecs);
         case 'signed_in':
           _done = true;
+          _closed = true;
           Navigator.pop(context, true);
         case 'denied':
           setState(() {
@@ -479,69 +582,65 @@ class _GithubSignInDialogState extends State<_GithubSignInDialog> {
   @override
   Widget build(BuildContext context) {
     final code = _code;
-    return AlertDialog(
-      title: const Text('Sign in to GitHub'),
-      content: SizedBox(
-        width: 440,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            if (_error != null)
-              Text(
-                _error!,
-                key: const ValueKey<String>('scm-gh-error'),
-                style: TextStyle(color: context.hds.danger),
-              )
-            else if (code == null)
-              const Row(
-                children: <Widget>[
-                  HdsSpinner(size: 16, strokeWidth: 2),
-                  SizedBox(width: HdsSpace.sm),
-                  Text('Asking GitHub for a code…'),
-                ],
-              )
-            else ...<Widget>[
-              const Text('Open GitHub\'s sign-in page in your browser and enter this code:'),
-              const SizedBox(height: HdsSpace.sm),
-              Row(
-                children: <Widget>[
-                  SelectableText(
+    return HdsDialog(
+      title: 'Sign in to GitHub',
+      onClose: _close,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          if (_error != null)
+            Text(
+              _error!,
+              key: const ValueKey<String>('scm-gh-error'),
+              style: TextStyle(color: context.hds.danger),
+            )
+          else if (code == null)
+            const Row(
+              children: <Widget>[
+                HdsSpinner(size: HdsSize.iconMd, semanticsLabel: null),
+                SizedBox(width: HdsSpace.md),
+                Expanded(child: Text('Asking GitHub for a code…')),
+              ],
+            )
+          else ...<Widget>[
+            const Text('Open GitHub’s sign-in page in your browser and enter this code:'),
+            const SizedBox(height: HdsSpace.md),
+            Row(
+              children: <Widget>[
+                Flexible(
+                  child: SelectableText(
                     code.userCode,
                     key: const ValueKey<String>('scm-gh-code'),
                     style: context.mono.copyWith(fontSize: HdsType.display),
                   ),
-                  const SizedBox(width: HdsSpace.sm),
-                  IconButton(
-                    tooltip: 'Copy the code',
-                    icon: const Icon(Icons.copy, size: 16),
-                    onPressed: () => unawaited(Clipboard.setData(ClipboardData(text: code.userCode))),
-                  ),
-                ],
-              ),
-              SelectableText(code.verificationUri, style: context.mono),
-              const SizedBox(height: HdsSpace.sm),
-              Text(
-                'The app waits for GitHub to confirm. It asks for access to your repositories (push and pull) only, '
-                'and keeps the token in ${widget.store == 'os' ? 'the system credential vault' : 'the encrypted credential file'}.',
-                style: context.text.bodySmall,
-              ),
-            ],
+                ),
+                const SizedBox(width: HdsSpace.md),
+                ToolbarIconButton(
+                  tooltip: 'Copy the code',
+                  icon: Icons.copy,
+                  onPressed: () => unawaited(Clipboard.setData(ClipboardData(text: code.userCode))),
+                ),
+              ],
+            ),
+            SelectableText(code.verificationUri, style: context.mono),
+            const SizedBox(height: HdsSpace.lg),
+            Text(
+              'The app waits for GitHub to confirm. It asks for access to your repositories (push and pull) only, '
+              'and keeps the token in ${widget.store == 'os' ? 'the system credential vault' : 'the encrypted credential file'}.',
+              style: context.text.bodySmall?.copyWith(color: context.hds.textMuted),
+            ),
           ],
-        ),
+        ],
       ),
       actions: <Widget>[
+        TextButton(key: const ValueKey<String>('scm-gh-cancel'), onPressed: _close, child: Text(_error == null ? 'Cancel' : 'Close')),
         if (code != null && _error == null)
-          TextButton(
+          FilledButton(
             key: const ValueKey<String>('scm-gh-open'),
             onPressed: () => unawaited(openGithubPage(code.verificationUri)),
             child: const Text('Open GitHub'),
           ),
-        TextButton(
-          key: const ValueKey<String>('scm-gh-cancel'),
-          onPressed: () => Navigator.pop(context, false),
-          child: Text(_error == null ? 'Cancel' : 'Close'),
-        ),
       ],
     );
   }

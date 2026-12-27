@@ -1,7 +1,7 @@
 //! Local DuckDB warehouses (Phase 7, ADR-0024): explorer, managed and
 //! external tables, loads, SCD2, backups and storage usage.
 //!
-//! Warehouses live under `<data_dir>/warehouses/`. Each is opened on first
+//! Warehouses live in `AppPaths::warehouses_dir`. Each is opened on first
 //! use and kept open by the app, which is its single writer. Nothing here
 //! uses the network: external tables and file loads accept local paths
 //! only, and DuckDB's extension loading stays locked.
@@ -19,9 +19,7 @@ use crate::api::explorer::{rowset, RowSetDto, SqlResultDto};
 use crate::state::{self, OpenWarehouse};
 
 fn store() -> Result<WarehouseStore> {
-    Ok(WarehouseStore::new(
-        state::get()?.paths.data_dir.join("warehouses"),
-    ))
+    Ok(WarehouseStore::new(state::get()?.paths.warehouses_dir()))
 }
 
 fn open(name: &str) -> Result<Arc<OpenWarehouse>> {

@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `active`, `app_host`, `approvals`, `new_id`, `open_project_root`, `open_read_only`, `parse`, `pipelines_dir`, `process_holder`, `scheduled_read_only`, `store`, `target_label`, `time`, `unapproved`
+// These functions are ignored because they are not marked as `pub`: `active`, `app_host`, `approvals`, `driver_of`, `new_id`, `open_project_root`, `open_read_only`, `parse`, `pipelines_dir`, `process_holder`, `scheduled_read_only`, `store`, `target_label`, `time`, `unapproved`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `AppWarehouse`, `AppWarehouses`, `OpenSessions`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `cancel`, `finished`, `host_for`, `id_named`, `interrupt`, `open`, `with_conn`, `with`
 
@@ -34,12 +34,16 @@ Future<void> deletePipeline({required String id}) =>
 Future<String> importPipelineFile({required String path}) =>
     RustLib.instance.api.crateApiPipelinesImportPipelineFile(path: path);
 
+/// Write the pipeline to a file outside the project. An existing file is
+/// refused unless `overwrite` says that the person agreed to replace it.
 Future<void> exportPipelineFile({
   required String pipelineJson,
   required String path,
+  required bool overwrite,
 }) => RustLib.instance.api.crateApiPipelinesExportPipelineFile(
   pipelineJson: pipelineJson,
   path: path,
+  overwrite: overwrite,
 );
 
 /// Every problem that stops the pipeline from being published or run.

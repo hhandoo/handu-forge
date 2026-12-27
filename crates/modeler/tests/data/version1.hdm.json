@@ -1,0 +1,118 @@
+{
+  "format_version": 1,
+  "id": "m1",
+  "name": "Shop",
+  "description": "Ünïcode \"shop\"",
+  "kind": "physical",
+  "dialect": "sqlite",
+  "entities": [
+    {
+      "id": "e1",
+      "name": "customers",
+      "schema": "crm",
+      "role": "dimension",
+      "description": "People",
+      "columns": [
+        {
+          "id": "c1",
+          "name": "id",
+          "data_type": "integer",
+          "nullable": false,
+          "primary_key": true,
+          "unique": false,
+          "default_value": null,
+          "expression": null,
+          "description": ""
+        },
+        {
+          "id": "c2",
+          "name": "email",
+          "data_type": "varchar(80)",
+          "nullable": true,
+          "primary_key": false,
+          "unique": true,
+          "default_value": null,
+          "expression": null,
+          "description": "Mail"
+        }
+      ],
+      "position": {
+        "x": 16.0,
+        "y": 0.5
+      }
+    },
+    {
+      "id": "e2",
+      "name": "orders",
+      "schema": null,
+      "role": "fact",
+      "description": "",
+      "columns": [
+        {
+          "id": "c3",
+          "name": "id",
+          "data_type": "integer",
+          "nullable": false,
+          "primary_key": true,
+          "unique": false,
+          "default_value": null,
+          "expression": null,
+          "description": ""
+        },
+        {
+          "id": "c4",
+          "name": "customer_id",
+          "data_type": "integer",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default_value": null,
+          "expression": null,
+          "description": ""
+        },
+        {
+          "id": "c5",
+          "name": "total",
+          "data_type": "decimal(10,2)",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default_value": "0",
+          "expression": null,
+          "description": ""
+        },
+        {
+          "id": "c6",
+          "name": "double",
+          "data_type": "real",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default_value": null,
+          "expression": "total * 2",
+          "description": ""
+        }
+      ],
+      "position": {
+        "x": 16.0,
+        "y": 0.5
+      }
+    }
+  ],
+  "relationships": [
+    {
+      "id": "r1",
+      "name": "fk",
+      "parent": "e1",
+      "child": "e2",
+      "cardinality": "one_to_many",
+      "columns": [
+        {
+          "parent": "c1",
+          "child": "c4"
+        }
+      ],
+      "on_delete": "cascade"
+    }
+  ]
+}

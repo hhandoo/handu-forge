@@ -54,6 +54,8 @@ This is the full threat model. `security.md` describes each control in detail, a
 - The OS installers are not code-signed (Windows SmartScreen and macOS Gatekeeper warn). The update itself is signed.
 - Spreadsheets are read one sheet at a time into memory (HDS-091). CSV exports neutralise formula text by default; a user who turns that off gets the cell text as it is.
 - Unix sockets stay reachable from a sandboxed kernel; one that leads to a proxy or container engine could reach elsewhere.
+- A project can describe a Python environment. It is text only and checked; nothing is made from it until the person says so (ADR-0067).
+- Looking for Python runs the programs it finds. It leaves out what every user can write to, but not a program owned by another ordinary user (ADR-0067).
 - Anyone who can write to the data folder as the user can change the app's state. The audit log detects changes made without its hash chain; it cannot prevent them.
 
 ## Findings of this review

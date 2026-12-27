@@ -13,6 +13,8 @@
 
 - **core**: path resolution, network policy matrix (offline / update checks / DB block), redaction.
 - **metadata**: fresh migration, upgrade with pre-migration backup and row preservation, failed migration rollback leaves the original intact, newer schema refused, preferences and recent projects.
+- **relocate**: a whole move from a made-up old folder, each way it can be refused, interrupted or killed, and the old folder compared byte for byte.
+- **code_editor** (Dart package): editing rules, undo history, line numbers, Python colors.
 - **project**: create/open/rename, refuse overwrite, missing folder recovery, integrity issues, Save As copy (WAL-safe), saved queries and history, newer format refused.
 - **credentials** (11 tests): session vault, secret redaction, reference format; sealing round trip, wrong passphrase, tampering, fresh nonces/salts, hostile KDF parameters refused; encrypted credential file create/lock/unlock/delete, 0600 permissions, no plaintext in the file, passphrase change re-encrypts, swapped entries refused.
 - **metadata** connections: profile CRUD, credential-store validation, unique copy names, nested folders, cycle refusal, folder deletion keeps connections.
@@ -23,6 +25,25 @@
 - **sql_editor**: tokenizer (strings, comments, dollar quotes, numbers, keywords).
 - **connections UI** (6 widget tests): empty state, editor test (failure and success) and save with vault password, password prompt on connect, navigator database → schema → groups → objects, details with data preview and columns, delete confirmation, folders and tag/favorite filters, duplicate, status bar session count. End-to-end: SQLite profile through the real engine, metadata, read-only refusal, export never overwriting, import, encrypted credential file.
 - **app**: startup, CSV opened in paged grid with sort and close releasing native handles, unsupported files explained, SQL console success and error, offline switch, update prompt offering all four choices without installing.
+
+## The interface
+
+- **Golden pictures** (`apps/desktop/test/golden_test.dart`, `packages/design_system/test`): Linux only. `flutter test --update-goldens test/golden_test.dart` writes them; look at each one before you commit it.
+- **Design guard** (`apps/desktop/test/style_literals_test.dart`): no colours, sizes, weights, fonts, corners or capitals written in the app's own code. Its allow-list gives a reason for each exception.
+- **Smallest window** (`minimum_window_test.dart`): every workspace at 800 x 560, also with window buttons and a long project name.
+- **Python page** (`integration_test/python_ui_test.dart`): environments and packages with the real engine. It is skipped without `HDS_TEST_PYTHON`, also in CI.
+- **UI tour** (`integration_test/ui_tour_test.dart`): every workspace with the real engine. `--dart-define=HDS_SHOTS=<folder>` keeps the pictures. `--dart-define=HDS_TOUR_DIR=<empty folder>` keeps its sample project, which the app opens with `HDS_DATA_DIR=<folder>/data`.
+- The notebook parts need `HDS_TEST_PYTHON=/path/to/python` (3.11 or newer, with `ipykernel`).
+
+## The Linux window
+
+```bash
+scripts/dev/window-harness.sh <bundle> [--session wayland|x11|both] [--scale 1.5] [--out DIR] [scenario ...]
+```
+
+It starts a release bundle under a KWin of its own in a virtual display, with its own session bus and folders, uses it with real pointer events and asks KWin what it sees. Nothing opens on your screen. `--scale` needs `--session wayland`. The scenarios are listed in `scripts/dev/window_harness.py`.
+
+`HDS_STARTUP_TRACE=1` prints two lines on stderr, in microseconds since the process began: `hf-native` (window, splash, view, first frame) and `hf-dart` (Dart marks and engine stages). The second is always written to the local log.
 
 ## Database servers
 

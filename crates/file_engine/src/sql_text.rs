@@ -43,6 +43,30 @@ pub enum Dialect {
     Sqlite,
 }
 
+impl Dialect {
+    /// The readings that checks of text use when the database is not known,
+    /// or when a reading that differs from the database's own must not hide
+    /// anything (confirmation prompts, model fragments). A fixed list: one
+    /// more reading finds more in text that was accepted before, so a new
+    /// dialect is added here only after that was considered.
+    pub const COMMON: [Dialect; 4] = [
+        Dialect::DuckDb,
+        Dialect::Postgres,
+        Dialect::MySql,
+        Dialect::Sqlite,
+    ];
+
+    /// The name the editor knows these rules by.
+    pub const fn token(self) -> &'static str {
+        match self {
+            Dialect::DuckDb => "duckdb",
+            Dialect::Postgres => "postgres",
+            Dialect::MySql => "mysql",
+            Dialect::Sqlite => "sqlite",
+        }
+    }
+}
+
 /// What a token is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {

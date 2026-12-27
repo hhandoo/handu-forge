@@ -130,7 +130,7 @@ class ExplorerController extends ChangeNotifier {
 
   SqlTab openSqlConsole({String initialSql = ''}) {
     _consoles++;
-    final tab = SqlTab(id: _nextId(), title: 'SQL Console $_consoles', engine: engine, session: _consoles, initialSql: initialSql);
+    final tab = SqlTab(id: _nextId(), title: 'SQL console $_consoles', engine: engine, session: _consoles, initialSql: initialSql);
     _add(tab);
     return tab;
   }

@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import uuid
@@ -543,13 +544,33 @@ def pub_components() -> list[Component]:
     return comps
 
 
+def font_revision(path: Path) -> str:
+    """The version a TrueType file states about itself ("Version 3.005" gives "3.005")."""
+    data = path.read_bytes()
+    tables = struct.unpack_from(">H", data, 4)[0]
+    for i in range(tables):
+        tag, _, offset, _ = struct.unpack_from(">4sIII", data, 12 + 16 * i)
+        if tag != b"name":
+            continue
+        count, strings = struct.unpack_from(">HH", data, offset + 2)
+        for j in range(count):
+            platform, _, _, name_id, length, start = struct.unpack_from(">6H", data, offset + 6 + 12 * j)
+            if platform == 3 and name_id == 5:
+                at = offset + strings + start
+                m = re.match(r"Version (\d+\.\d+)", data[at:at + length].decode("utf-16-be"))
+                if m:
+                    return m.group(1)
+    raise ValueError(f"{path.name}: no version in the font's name table")
+
+
 def font_components() -> list[Component]:
     fonts = ROOT / "packages" / "design_system" / "fonts"
     comps = []
-    for name, version in (("Inter", "4"), ("JetBrains Mono", "2")):
-        files = sorted(p for p in fonts.rglob("*") if p.is_file() and "OFL" in p.name.upper()
-                       and name.split()[0].lower() in str(p).lower())
-        comps.append(Component("font", name, version, "OFL-1.1", files, "bundled font"))
+    # One licence text covers both families. The version is the font's own
+    # (name table, entry 5), read from the shipped file so it cannot be wrong.
+    files = [p for p in (fonts / "IBMPlex-OFL.txt",) if p.is_file()]
+    for name, regular in (("IBM Plex Sans", "IBMPlexSans-Regular.ttf"), ("IBM Plex Mono", "IBMPlexMono-Regular.ttf")):
+        comps.append(Component("font", name, font_revision(fonts / regular), "OFL-1.1", files, "bundled font, unmodified"))
     return comps
 
 

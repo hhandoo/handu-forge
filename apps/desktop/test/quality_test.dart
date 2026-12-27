@@ -1,8 +1,10 @@
 import 'dart:async';
 
+import 'package:design_system/design_system.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/scope.dart';
 import 'package:handu_forge/src/catalog/catalog_controller.dart';
+import 'package:handu_forge/src/catalog/quality_table.dart';
 import 'package:handu_forge/src/engine/engine.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -62,6 +64,37 @@ Future<void> ruleAction(WidgetTester tester, String id, String action) async {
 }
 
 void main() {
+  test('a table is a name and a place, read from its key alone', () {
+    expect(qualityTable('warehouse:sales/main/orders'), (table: 'orders', place: 'warehouse sales, main'));
+    expect(qualityTable('connection:Prod/shop/public/customers'), (table: 'customers', place: 'Prod, shop, public'));
+    // A connection without a database or schema, and names with the escaped signs.
+    expect(qualityTable('connection:Shop/main//v_sales'), (table: 'v_sales', place: 'Shop, main'));
+    expect(qualityTable('connection:Prod%2FEU/d/s/50%25 off'), (table: '50% off', place: 'Prod/EU, d, s'));
+    expect(qualityTable('warehouse:w/main/a%252Fb'), (table: 'a%2Fb', place: 'warehouse w, main'));
+    // What used to be the separator, and a comma, stay part of the name.
+    expect(qualityTable('warehouse:w/main/a · b, c').table, 'a · b, c');
+    // Keys of another form are still named.
+    expect(qualityTable('model:shop/orders'), (table: 'orders', place: 'model:shop/orders'));
+    expect(qualityTable('orders'), (table: 'orders', place: ''));
+
+    expect(qualityTableLabel('warehouse:sales/main/orders'), 'orders (warehouse sales, main)');
+    expect(qualityTableLabel('orders'), 'orders');
+  });
+
+  testWidgets('tables are found by the place shown under their name', (WidgetTester tester) async {
+    await pumpQuality(tester, withCatalog());
+    await tester.tap(find.byKey(key('q-add-empty')));
+    await settle(tester);
+    expect(find.text('Warehouse table, warehouse sales, main'), findsNWidgets(2));
+    final filter = find.descendant(of: find.byType(HdsDialog), matching: find.byType(TextField));
+    await tester.enterText(filter, 'sales, main');
+    await settle(tester);
+    expect(find.text('Warehouse table, warehouse sales, main'), findsNWidgets(2));
+    await tester.enterText(filter, 'elsewhere');
+    await settle(tester);
+    expect(find.text('Warehouse table, warehouse sales, main'), findsNothing);
+  });
+
   testWidgets('a rule is added to a table, checked, and its failing rows shown with sensitive values hidden', (WidgetTester tester) async {
     final engine = withCatalog();
     final scope = await pumpQuality(tester, engine);
@@ -85,7 +118,7 @@ void main() {
     // The catalogue's columns are offered.
     await tester.tap(find.byKey(key('q-rule-column-menu')));
     await settle(tester);
-    await tester.tap(find.text('email  ·  VARCHAR').last);
+    await tester.tap(find.text('email (VARCHAR)').last);
     await settle(tester);
     expect(find.widgetWithText(TextField, 'email'), findsOneWidget);
     await tester.enterText(find.byKey(key('q-rule-max-failed')), 'x');
@@ -119,7 +152,7 @@ void main() {
     await tester.tap(find.byKey(key('q-run')));
     await settle(tester);
     expect(engine.calls, contains('qualityRun:*:'));
-    expect(noticed(scope, 'Checked 1 rule(s): 0 passed, 1 failed'), isTrue);
+    expect(noticed(scope, 'Checked 1 rule: 0 passed, 1 failed'), isTrue);
     expect(inRule('every-order-has-an-email', find.text('Failed')), findsOneWidget);
     expect(find.byKey(key('q-observed-every-order-has-an-email')), findsOneWidget);
     expect(find.byKey(key('q-sample-every-order-has-an-email')), findsOneWidget);
@@ -133,7 +166,7 @@ void main() {
     await settle(tester);
     expect(find.byKey(key('q-score')), findsOneWidget);
     expect(find.text('Score 0%'), findsOneWidget);
-    expect(find.text('Run Checks of orders'), findsOneWidget);
+    expect(find.text('Run checks of orders'), findsOneWidget);
 
     // Warning instead of failing: the next run warns.
     await ruleAction(tester, 'every-order-has-an-email', 'edit');
@@ -320,7 +353,7 @@ void main() {
     expect(find.text('Stopping after the rule being checked…'), findsOneWidget);
     gate.complete();
     await settle(tester);
-    expect(noticed(scope, 'Stopped 0 rule(s)'), isTrue);
+    expect(noticed(scope, 'Stopped 0 rules'), isTrue);
     expect(find.byKey(key('q-run')), findsOneWidget);
 
     // Back to the asset.

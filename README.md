@@ -45,14 +45,15 @@ Working with data often means a database client, a notebook server, a modelling 
 | **Data Explorer** | Open CSV, Parquet, JSON, Excel, ODS, SQLite and DuckDB files. Sort, filter, search, profile and export them. |
 | **Connections** | Browse PostgreSQL, MySQL, MariaDB, SQLite and DuckDB. Passwords go to the system vault or an encrypted file. |
 | **SQL Studio** | Query local files or a connection in tabs, with completion, formatting, query plans, history and saved queries. |
-| **Notebooks** | Run Python and SQL cells in standard `.ipynb` files. A notebook from someone else runs nothing until you trust it. |
+| **Notebooks** | Write and run Python and SQL cells in standard `.ipynb` files, with a code editor and find and replace. A notebook from someone else runs nothing until you trust it. |
+| **Python** | Make and repair environments offline, from wheel files. Every change is shown before it is made. |
 | **Data Preparation** | Clean, reshape and join data with 21 kinds of step, and preview the result of each one. |
-| **Data Modeler** | Draw ER models, import them from a database, generate DDL for four databases, and compare a model with a live schema. |
+| **Data Modeler** | Draw ER models, import them from a database, refresh them, generate DDL for four databases, and compare a model with a live schema. |
 | **Pipelines** | Connect SQL, copy, recipe, notebook, Python and quality activities in a graph, with branches, loops and resume. |
 | **Schedules** | Start pipelines by time, cron, file arrival, another pipeline or a SQL condition, with a history that explains every run. |
 | **Source Control** | Use Git with a notebook-aware diff and a secret scanner. Push and pull happen only when you click them. |
 | **Warehouse** | Keep local DuckDB warehouses with incremental, merge and SCD2 loads, load history and backups. |
-| **Catalogue** | Document your data with notes and a glossary, follow column lineage, and check quality with rules. |
+| **Catalog** | Document your data with notes and a glossary, follow column lineage, and check quality with rules. |
 
 ### A closer look
 
@@ -69,9 +70,13 @@ Working with data often means a database client, a notebook server, a modelling 
     <td><img src="docs/images/data-quality.png" alt="Data quality rules and their latest results"><br><b>Data quality</b>: rules, scores and failing checks</td>
     <td><img src="docs/images/source-control.png" alt="Source Control showing changes to a notebook cell"><br><b>Source Control</b>: a diff that understands notebook cells</td>
   </tr>
+  <tr>
+    <td><img src="docs/images/notebooks.png" alt="A notebook with a text, a Python and an SQL cell and their results"><br><b>Notebooks</b>: Python and SQL cells side by side</td>
+    <td><img src="docs/images/python.png" alt="A Python environment and its packages"><br><b>Python</b>: environments and their packages</td>
+  </tr>
 </table>
 
-<sub>Screenshots of the real app with sample data, taken by its <a href="apps/desktop/integration_test/ui_tour_test.dart">automated UI tour</a> on Linux.</sub>
+<sub>Screenshots of the real app on Linux (version 0.3.0). The sample data comes from its <a href="apps/desktop/integration_test/ui_tour_test.dart">automated UI tour</a>.</sub>
 
 ## Download
 
@@ -101,7 +106,7 @@ gh attestation verify <file> --repo hhandoo/handu-forge
 
 | | Linux | Windows | macOS |
 | --- | :---: | :---: | :---: |
-| All eleven workspaces | ✅ | ✅ | ✅ |
+| All twelve workspaces | ✅ | ✅ | ✅ |
 | Python for notebooks | Bundled | Use your own | Use your own |
 | Apache Spark (local mode) | Bundled | Planned | Planned |
 | Schedules while the app is closed | ✅ | Planned | Planned |
@@ -163,7 +168,7 @@ flowchart TB
         direction LR
         DATA["<b>Data</b><br>files, connectors,<br>warehouse, preparation"]
         WORK["<b>Automation</b><br>pipelines, schedules,<br>notebooks"]
-        GOV["<b>Governance</b><br>catalogue, lineage,<br>quality, Git"]
+        GOV["<b>Governance</b><br>catalog, lineage,<br>quality, Git"]
         CORE["<b>Core</b><br>network policy, credentials,<br>metadata, updates"]
     end
     UI --> BR --> ENGINE
@@ -175,8 +180,8 @@ flowchart TB
 | Folder | Contents |
 | --- | --- |
 | [`apps/desktop`](apps/desktop) | The Flutter application |
-| [`packages`](packages) | Dart packages: design system, data grid, SQL editor |
-| [`crates`](crates) | The engine: 17 Rust crates, each tested on its own |
+| [`packages`](packages) | Dart packages: design system, data grid, code editor, SQL editor |
+| [`crates`](crates) | The engine: 18 Rust crates, each tested on its own |
 | [`docs`](docs) | Architecture, decisions, development and release guides |
 | [`scripts`](scripts) | Packaging, CI and development scripts |
 
@@ -198,7 +203,7 @@ Use `-d windows` or `-d macos` on those systems. The first build compiles DuckDB
 
 ## Project status
 
-handuFORGE is young and under active development. Version 0.2.0 was the first stable release, and it was for Linux only. Version 0.2.1 brought Windows and macOS back.
+handuFORGE is young and under active development. Version 0.2.0 was the first stable release, and it was for Linux only. Version 0.2.1 brought Windows and macOS back. Version 0.3.0 adds the Python page, a code editor in notebooks and a new look.
 
 - **Linux** is the main development platform and the most tested one.
 - **Windows and macOS** builds pass their automated tests in CI, but have had little use by hand.

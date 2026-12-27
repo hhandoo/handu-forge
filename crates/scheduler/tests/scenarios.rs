@@ -5,8 +5,8 @@
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use hds_scheduler::{
     Clock, DetectedEvent, DstPolicy, FoldPolicy, GapPolicy, Ledger, LedgerError, MaintenanceWindow,
-    ManualClock, MissedRunPolicy, Schedule, Scheduler, SchedulerConfig, TriggerDefinition,
-    UpstreamOutcome, WindowAction, plan,
+    ManualClock, MissedRunPolicy, PAUSED_BY_MOVE, Schedule, Scheduler, SchedulerConfig,
+    TriggerDefinition, UpstreamOutcome, WindowAction, checkpoint, pause_by_move, plan,
 };
 
 fn utc(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<Utc> {
@@ -166,7 +166,7 @@ fn downtime_follows_the_missed_run_policy_and_explains_itself() {
     );
     let events = s.ledger().events(Some("skip"), 5).expect("reads");
     assert!(
-        events[0].detail.starts_with("8 missed occurrence(s)"),
+        events[0].detail.starts_with("8 missed occurrences between"),
         "{}",
         events[0].detail
     );
@@ -908,4 +908,104 @@ fn maintenance_windows_hold_or_skip_runs_and_say_why() {
             "a maintenance window needs different start and end times".to_string()
         )]
     );
+}
+
+/// The app's data moved and a pinned pipeline still names the old folder.
+#[test]
+fn a_schedule_paused_by_a_move_starts_nothing_more_and_says_why() {
+    let env = Env::new();
+    let now = utc(2026, 6, 1, 9, 0);
+    let mut l = env.ledger();
+    let def = every_15_min(MissedRunPolicy::RunLatest);
+    for (id, enabled) in [("old", true), ("other", true), ("off", false)] {
+        l.upsert_trigger(id, id, &def, enabled, now).expect("saved");
+        l.queue_manual(id, now, "run now").expect("queued");
+    }
+    let why = "the pipeline reads a file in the old folder";
+    assert!(l.pause_by_move("old", why, now).expect("paused"));
+    // Once; one that is off, or not there, is left as it is.
+    for id in ["old", "off", "nobody"] {
+        assert!(!l.pause_by_move(id, why, now).expect("nothing to do"));
+    }
+
+    let on = |l: &Ledger, id: &str| l.trigger(id).expect("trigger").enabled;
+    assert_eq!(
+        (on(&l, "old"), on(&l, "other"), on(&l, "off")),
+        (false, true, false)
+    );
+    let waiting = |l: &Ledger| {
+        let queued = l.requests("queued", 10).expect("reads");
+        queued.into_iter().map(|r| r.trigger_id).collect::<Vec<_>>()
+    };
+    assert_eq!(waiting(&l), ["other", "off"]);
+    let events = l.events(Some("old"), 10).expect("events");
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        (events[0].kind.as_str(), events[0].detail.as_str()),
+        (PAUSED_BY_MOVE, why)
+    );
+    assert!(l.events(Some("off"), 10).expect("events").is_empty());
+
+    // On a connection of the caller it is part of the caller's transaction.
+    drop(l);
+    let db = env.dir.path().join("runtime.sqlite");
+    let mut conn = rusqlite::Connection::open(&db).expect("open");
+    let tx = conn.transaction().expect("begin");
+    assert!(pause_by_move(&tx, "other", why, now).expect("paused"));
+    tx.rollback().expect("undone");
+    let l = env.ledger();
+    assert!(on(&l, "other"));
+    assert_eq!(waiting(&l), ["other", "off"]);
+}
+
+#[test]
+fn a_checkpoint_leaves_everything_in_the_one_file() {
+    let env = Env::new();
+    let db = env.dir.path().join("runtime.sqlite");
+    let wal = env.dir.path().join("runtime.sqlite-wal");
+    assert!(!checkpoint(&db).expect("nothing there"));
+    assert!(!db.exists());
+
+    // Another process keeps it open but does nothing.
+    let l = env.ledger();
+    let now = utc(2026, 6, 1, 9, 0);
+    let def = every_15_min(MissedRunPolicy::RunLatest);
+    l.upsert_trigger("t", "T", &def, true, now).expect("saved");
+    assert!(std::fs::metadata(&wal).expect("wal").len() > 0);
+    assert!(checkpoint(&db).expect("written back"));
+    assert_eq!(std::fs::metadata(&wal).expect("wal").len(), 0);
+
+    let copy = env.dir.path().join("copy.sqlite");
+    std::fs::copy(&db, &copy).expect("copy");
+    let copied = Ledger::open(&copy, &env.dir.path().join("b")).expect("opens");
+    assert_eq!(copied.triggers(true).expect("reads").len(), 1);
+}
+
+#[test]
+fn lock_files_of_ended_hosts_are_removed_when_the_ledger_opens() {
+    let env = Env::new();
+    let hosts = env.dir.path().join("hosts");
+    std::fs::create_dir(&hosts).expect("folder");
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+    let file = |name: &str, old: bool| {
+        let f = std::fs::File::create(hosts.join(name)).expect("file");
+        if old {
+            f.set_modified(long_ago).expect("time");
+        }
+        f
+    };
+    drop(file("ended.lock", true));
+    let live = file("live.lock", true);
+    live.try_lock().expect("held");
+    // Made a moment ago, perhaps not locked yet.
+    drop(file("starting.lock", false));
+    drop(file("note.txt", true));
+
+    let _ledger = env.ledger();
+    let mut left: Vec<_> = std::fs::read_dir(&hosts)
+        .expect("list")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["live.lock", "note.txt", "starting.lock"]);
 }

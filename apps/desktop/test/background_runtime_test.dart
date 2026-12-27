@@ -28,6 +28,8 @@ SaveConnectionRequest profile(String name, {PasswordAction action = PasswordActi
     readOnly: false,
     connectTimeoutSecs: 15,
     queryTimeoutSecs: 0,
+    auth: '',
+    options: <OptionDto>[],
   ),
   favorite: false,
   tags: const <String>[],

@@ -2,12 +2,11 @@ import 'package:design_system/design_system.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine.dart';
+import '../explorer/workspace_parts.dart';
 import '../modeler/model_inspector.dart' show CommitField;
 import 'prep_controller.dart';
 import 'recipe_doc.dart';
 import 'source_pickers.dart';
-
-/// Data files Data Preparation reads.
 
 /// The parameters of step [index], as a form. Every change is one undoable
 /// edit of the recipe.
@@ -35,13 +34,10 @@ class StepEditor extends StatelessWidget {
       children: <Widget>[
         Row(
           children: <Widget>[
-            Icon(spec.icon, size: HdsSize.iconMd, color: c.accent),
-            const SizedBox(width: HdsSpace.sm),
-            Text('Step ${index + 1}: ${spec.label}', style: context.text.titleSmall),
-            if (step['enabled'] == false) ...<Widget>[
-              const SizedBox(width: HdsSpace.sm),
-              Text('(disabled)', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
-            ],
+            Icon(spec.icon, size: HdsSize.iconMd, color: c.textMuted),
+            const SizedBox(width: HdsSpace.md),
+            Flexible(child: Text('Step ${index + 1}: ${spec.label}', style: context.text.titleSmall)),
+            if (step['enabled'] == false) ...<Widget>[const SizedBox(width: HdsSpace.sm), const StatusBadge(label: 'Disabled')],
           ],
         ),
         const SizedBox(height: HdsSpace.xs),
@@ -71,8 +67,8 @@ class _Problem extends StatelessWidget {
       key: const ValueKey<String>('step-problem'),
       padding: const EdgeInsets.all(HdsSpace.md),
       decoration: BoxDecoration(
-        color: c.danger.withValues(alpha: 0.08),
-        border: Border.all(color: c.danger.withValues(alpha: 0.4)),
+        color: HdsTone.danger.tint(c),
+        border: Border.all(color: c.danger.withValues(alpha: 0.3)),
         borderRadius: BorderRadius.circular(HdsRadius.md),
       ),
       child: Row(
@@ -120,18 +116,10 @@ class _Field extends StatelessWidget {
         columns: _columnNames,
         onChanged: _set,
       ),
-      FieldKind.text || FieldKind.optionalText => CommitField(
-        key: key,
-        label: field.label,
-        hint: field.hint,
-        value: _text,
-        onCommit: (String v) => _set(field.kind == FieldKind.optionalText && v.isEmpty ? null : v),
-      ),
-      FieldKind.integer => CommitField(
-        key: key,
-        label: field.label,
-        hint: field.hint,
-        value: _text,
+      FieldKind.text ||
+      FieldKind.optionalText => _commit(key, onCommit: (String v) => _set(field.kind == FieldKind.optionalText && v.isEmpty ? null : v)),
+      FieldKind.integer => _commit(
+        key,
         onCommit: (String v) {
           final n = int.tryParse(v.trim());
           if (n != null && n >= 0) {
@@ -151,21 +139,19 @@ class _Field extends StatelessWidget {
         onChanged: (bool? v) => _set(v ?? false),
       ),
       FieldKind.choice => _Choice(key: key, label: field.label, value: _text, options: field.options, onChanged: _set),
-      FieldKind.type => CommitField(
-        key: key,
-        label: field.label,
-        hint: field.hint,
-        value: _text,
+      FieldKind.type => _commit(
+        key,
         mono: true,
         onCommit: _set,
         suffix: PopupMenuButton<String>(
           tooltip: 'Common types',
-          icon: const Icon(Icons.arrow_drop_down, size: 18),
+          padding: EdgeInsets.zero,
+          icon: const Icon(Icons.arrow_drop_down, size: HdsSize.iconMd),
           onSelected: _set,
           itemBuilder: (_) => <PopupMenuEntry<String>>[for (final t in commonTypes) PopupMenuItem<String>(value: t, child: Text(t))],
         ),
       ),
-      FieldKind.code => CommitField(key: key, label: field.label, hint: field.hint, value: _text, mono: true, maxLines: 8, onCommit: _set),
+      FieldKind.code => _commit(key, mono: true, maxLines: 8, onCommit: _set),
       FieldKind.source => _SourcePicker(key: key, controller: controller, label: field.label, value: _text, onChanged: _set),
       FieldKind.sources => _SourcesField(
         key: key,
@@ -177,11 +163,21 @@ class _Field extends StatelessWidget {
       FieldKind.list => _ListField(controller: controller, index: index, field: field, step: obj),
     };
   }
+
+  /// A text field applied when it loses the focus.
+  Widget _commit(Key key, {required ValueChanged<String> onCommit, bool mono = false, int maxLines = 1, Widget? suffix}) => CommitField(
+    key: key,
+    label: field.label,
+    hint: field.hint,
+    value: _text,
+    mono: mono,
+    maxLines: maxLines,
+    suffix: suffix,
+    onCommit: onCommit,
+  );
 }
 
 List<String> _strings(Object? v) => <String>[for (final s in v as List<Object?>? ?? const <Object?>[]) '$s'];
-
-InputDecoration _decoration(String label) => InputDecoration(labelText: label, isDense: true);
 
 class _Choice extends StatelessWidget {
   const _Choice({super.key, required this.label, required this.value, required this.options, required this.onChanged});
@@ -194,23 +190,24 @@ class _Choice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final known = options.any(((String, String) o) => o.$1 == value);
-    return DropdownButtonFormField<String>(
-      initialValue: known ? value : null,
-      isExpanded: true,
-      isDense: true,
-      decoration: _decoration(label),
-      items: <DropdownMenuItem<String>>[
-        for (final o in options)
-          DropdownMenuItem<String>(
-            value: o.$1,
-            child: Text(o.$2, overflow: TextOverflow.ellipsis),
-          ),
-      ],
-      onChanged: (String? v) {
-        if (v != null) {
-          onChanged(v);
-        }
-      },
+    return HdsField(
+      label: label,
+      child: DropdownButtonFormField<String>(
+        initialValue: known ? value : null,
+        isExpanded: true,
+        items: <DropdownMenuItem<String>>[
+          for (final o in options)
+            DropdownMenuItem<String>(
+              value: o.$1,
+              child: Text(o.$2, overflow: TextOverflow.ellipsis),
+            ),
+        ],
+        onChanged: (String? v) {
+          if (v != null) {
+            onChanged(v);
+          }
+        },
+      ),
     );
   }
 }
@@ -228,27 +225,27 @@ class _ColumnPicker extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final missing = value.isNotEmpty && !columns.contains(value);
-    return DropdownButtonFormField<String>(
-      initialValue: value.isEmpty ? null : value,
-      isExpanded: true,
-      isDense: true,
-      decoration: _decoration(label).copyWith(
-        hintText: columns.isEmpty ? 'No columns (check the steps above)' : 'Choose a column',
-        errorText: missing ? '"$value" is not a column here' : null,
+    return HdsField(
+      label: label,
+      error: missing ? '"$value" is not a column here' : null,
+      child: DropdownButtonFormField<String>(
+        initialValue: value.isEmpty ? null : value,
+        isExpanded: true,
+        decoration: InputDecoration(hintText: columns.isEmpty ? 'No columns (check the steps above)' : 'Choose a column'),
+        items: <DropdownMenuItem<String>>[
+          if (missing) DropdownMenuItem<String>(value: value, child: Text('$value (missing)')),
+          for (final c in columns)
+            DropdownMenuItem<String>(
+              value: c,
+              child: Text(c, overflow: TextOverflow.ellipsis),
+            ),
+        ],
+        onChanged: (String? v) {
+          if (v != null) {
+            onChanged(v);
+          }
+        },
       ),
-      items: <DropdownMenuItem<String>>[
-        if (missing) DropdownMenuItem<String>(value: value, child: Text('$value (missing)')),
-        for (final c in columns)
-          DropdownMenuItem<String>(
-            value: c,
-            child: Text(c, overflow: TextOverflow.ellipsis),
-          ),
-      ],
-      onChanged: (String? v) {
-        if (v != null) {
-          onChanged(v);
-        }
-      },
     );
   }
 }
@@ -309,41 +306,38 @@ class _ColumnsField extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.hds;
     final rest = columns.where((String n) => !value.contains(n)).toList();
-    return InputDecorator(
-      decoration: _decoration(label),
-      child: Wrap(
-        spacing: HdsSpace.xs,
-        runSpacing: HdsSpace.xs,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: <Widget>[
-          for (final n in value)
-            InputChip(
-              label: Text(n),
-              visualDensity: VisualDensity.compact,
-              backgroundColor: columns.contains(n) ? null : c.danger.withValues(alpha: 0.12),
-              tooltip: columns.contains(n) ? null : '"$n" is not a column here',
-              onDeleted: () => onChanged(<String>[...value]..remove(n)),
-            ),
-          PopupMenuButton<String>(
-            tooltip: 'Add a column',
-            enabled: rest.isNotEmpty,
-            onSelected: (String n) => onChanged(n == '\u0000all' ? <String>[...value, ...rest] : <String>[...value, n]),
-            itemBuilder: (_) => <PopupMenuEntry<String>>[
-              if (rest.length > 1) const PopupMenuItem<String>(value: '\u0000all', child: Text('All columns')),
-              for (final n in rest) PopupMenuItem<String>(value: n, child: Text(n)),
-            ],
-            child: Padding(
-              padding: const EdgeInsets.all(HdsSpace.xs),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Icon(Icons.add, size: 16, color: rest.isEmpty ? c.textMuted : c.accent),
-                  Text('Column', style: TextStyle(color: rest.isEmpty ? c.textMuted : c.accent)),
+    return HdsField(
+      label: label,
+      child: InputDecorator(
+        decoration: const InputDecoration(),
+        child: Wrap(
+          spacing: HdsSpace.xs,
+          runSpacing: HdsSpace.xs,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: <Widget>[
+            for (final n in value)
+              InputChip(
+                label: Text(n),
+                visualDensity: VisualDensity.compact,
+                backgroundColor: columns.contains(n) ? null : HdsTone.danger.tint(c),
+                tooltip: columns.contains(n) ? null : '"$n" is not a column here',
+                onDeleted: () => onChanged(<String>[...value]..remove(n)),
+              ),
+            MenuButtonRing(
+              child: PopupMenuButton<String>(
+                tooltip: 'Add a column',
+                enabled: rest.isNotEmpty,
+                borderRadius: BorderRadius.circular(HdsRadius.md),
+                onSelected: (String n) => onChanged(n == '\u0000all' ? <String>[...value, ...rest] : <String>[...value, n]),
+                itemBuilder: (_) => <PopupMenuEntry<String>>[
+                  if (rest.length > 1) const PopupMenuItem<String>(value: '\u0000all', child: Text('All columns')),
+                  for (final n in rest) PopupMenuItem<String>(value: n, child: Text(n)),
                 ],
+                child: MenuButtonFace(icon: Icons.add, label: 'Column', enabled: rest.isNotEmpty),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -357,9 +351,10 @@ class _SourcePicker extends StatelessWidget {
   final String value;
   final ValueChanged<String> onChanged;
 
-  Future<void> _add(Future<String?> chosen) async {
+  Future<void> _add(BuildContext context, Future<String?> chosen) async {
     final json = await chosen;
-    final id = json == null ? null : controller.addSource(json);
+    // Another recipe, or another project, may be open by now.
+    final id = json == null || !context.mounted ? null : controller.addSource(json);
     if (id != null) {
       onChanged(id);
     }
@@ -368,29 +363,33 @@ class _SourcePicker extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final sources = controller.recipe!.sources;
-    return Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Expanded(
-          child: _Choice(
-            label: label,
-            value: value,
-            options: <(String, String)>[for (final s in sources) (s['id']! as String, '${s['name']}  ·  ${describeSource(context, s)}')],
-            onChanged: onChanged,
-          ),
+        _Choice(
+          label: label,
+          value: value,
+          options: <(String, String)>[for (final s in sources) (s['id']! as String, '${s['name']} (${describeSource(context, s)})')],
+          onChanged: onChanged,
         ),
-        const SizedBox(width: HdsSpace.sm),
-        OutlinedButton.icon(
-          key: const ValueKey<String>('add-source-file'),
-          onPressed: () => _add(chooseFileSource(context)),
-          icon: const Icon(Icons.attach_file, size: 16),
-          label: const Text('Add file…'),
-        ),
-        const SizedBox(width: HdsSpace.xs),
-        OutlinedButton.icon(
-          key: const ValueKey<String>('add-source-table'),
-          onPressed: () => _add(chooseTableSource(context)),
-          icon: const Icon(Icons.table_chart_outlined, size: 16),
-          label: const Text('Add table…'),
+        const SizedBox(height: HdsSpace.md),
+        Wrap(
+          spacing: HdsSpace.md,
+          runSpacing: HdsSpace.md,
+          children: <Widget>[
+            OutlinedButton.icon(
+              key: const ValueKey<String>('add-source-file'),
+              onPressed: () => _add(context, chooseFileSource(context)),
+              icon: const Icon(Icons.attach_file),
+              label: const Text('Add file…'),
+            ),
+            OutlinedButton.icon(
+              key: const ValueKey<String>('add-source-table'),
+              onPressed: () => _add(context, chooseTableSource(context)),
+              icon: const Icon(Icons.table_chart_outlined),
+              label: const Text('Add table…'),
+            ),
+          ],
         ),
       ],
     );
@@ -405,9 +404,10 @@ class _SourcesField extends StatelessWidget {
   final List<String> value;
   final ValueChanged<List<String>> onChanged;
 
-  Future<void> _add(Future<String?> chosen) async {
+  Future<void> _add(BuildContext context, Future<String?> chosen) async {
     final json = await chosen;
-    final id = json == null ? null : controller.addSource(json);
+    // Another recipe, or another project, may be open by now.
+    final id = json == null || !context.mounted ? null : controller.addSource(json);
     if (id != null && !value.contains(id)) {
       onChanged(<String>[...value, id]);
     }
@@ -417,43 +417,46 @@ class _SourcesField extends StatelessWidget {
   Widget build(BuildContext context) {
     final r = controller.recipe!;
     final others = r.sources.where((Map<String, Object?> s) => !value.contains(s['id'])).toList();
-    return InputDecorator(
-      decoration: _decoration(label),
-      child: Wrap(
-        spacing: HdsSpace.xs,
-        runSpacing: HdsSpace.xs,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: <Widget>[
-          for (final id in value)
-            InputChip(
-              label: Text(r.source(id)?['name'] as String? ?? id),
-              tooltip: switch (r.source(id)) {
-                final Map<String, Object?> s => describeSource(context, s),
-                null => null,
-              },
-              visualDensity: VisualDensity.compact,
-              onDeleted: () => onChanged(<String>[...value]..remove(id)),
+    return HdsField(
+      label: label,
+      child: InputDecorator(
+        decoration: const InputDecoration(),
+        child: Wrap(
+          spacing: HdsSpace.xs,
+          runSpacing: HdsSpace.xs,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: <Widget>[
+            for (final id in value)
+              InputChip(
+                label: Text(r.source(id)?['name'] as String? ?? id),
+                tooltip: switch (r.source(id)) {
+                  final Map<String, Object?> s => describeSource(context, s),
+                  null => null,
+                },
+                visualDensity: VisualDensity.compact,
+                onDeleted: () => onChanged(<String>[...value]..remove(id)),
+              ),
+            for (final s in others)
+              ActionChip(
+                avatar: const Icon(Icons.add, size: HdsSize.iconSm),
+                label: Text(s['name']! as String),
+                visualDensity: VisualDensity.compact,
+                onPressed: () => onChanged(<String>[...value, s['id']! as String]),
+              ),
+            TextButton.icon(
+              key: const ValueKey<String>('add-union-file'),
+              onPressed: () => _add(context, chooseFileSource(context)),
+              icon: const Icon(Icons.attach_file),
+              label: const Text('Add file…'),
             ),
-          for (final s in others)
-            ActionChip(
-              avatar: const Icon(Icons.add, size: 14),
-              label: Text(s['name']! as String),
-              visualDensity: VisualDensity.compact,
-              onPressed: () => onChanged(<String>[...value, s['id']! as String]),
+            TextButton.icon(
+              key: const ValueKey<String>('add-union-table'),
+              onPressed: () => _add(context, chooseTableSource(context)),
+              icon: const Icon(Icons.table_chart_outlined),
+              label: const Text('Add table…'),
             ),
-          TextButton.icon(
-            key: const ValueKey<String>('add-union-file'),
-            onPressed: () => _add(chooseFileSource(context)),
-            icon: const Icon(Icons.attach_file, size: 16),
-            label: const Text('Add file…'),
-          ),
-          TextButton.icon(
-            key: const ValueKey<String>('add-union-table'),
-            onPressed: () => _add(chooseTableSource(context)),
-            icon: const Icon(Icons.table_chart_outlined, size: 16),
-            label: const Text('Add table…'),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -468,15 +471,17 @@ class _ListField extends StatelessWidget {
   final FieldSpec field;
   final Map<String, Object?> step;
 
+  /// Puts what has no label of its own level with the controls beside it.
+  static const double _belowLabel = HdsSpace.xl + HdsSpace.xs;
+
   @override
   Widget build(BuildContext context) {
-    final c = context.hds;
     final entries = (step[field.key] as List<Object?>? ?? const <Object?>[]).cast<Map<String, Object?>>();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Text(field.label, style: context.text.labelMedium?.copyWith(color: c.textMuted)),
-        const SizedBox(height: HdsSpace.xs),
+        HdsSectionLabel(field.label),
+        const SizedBox(height: HdsSpace.sm),
         for (final (i, e) in entries.indexed)
           Padding(
             padding: const EdgeInsets.only(bottom: HdsSpace.sm),
@@ -488,22 +493,24 @@ class _ListField extends StatelessWidget {
                     Expanded(
                       flex: f.kind == FieldKind.toggle ? 2 : 3,
                       child: Padding(
-                        padding: const EdgeInsets.only(right: HdsSpace.sm),
+                        padding: EdgeInsets.only(right: HdsSpace.md, top: f.kind == FieldKind.toggle ? _belowLabel : 0),
                         child: _Field(controller: controller, index: index, field: f, obj: e, list: field.key, item: i),
                       ),
                     ),
-                IconButton(
-                  tooltip: 'Remove',
-                  visualDensity: VisualDensity.compact,
-                  icon: const Icon(Icons.close, size: 16),
-                  onPressed: () => controller.removeItem(index, field.key, i),
+                Padding(
+                  padding: const EdgeInsets.only(top: _belowLabel),
+                  child: ToolbarIconButton(
+                    icon: Icons.close,
+                    tooltip: 'Remove',
+                    onPressed: () => controller.removeItem(index, field.key, i),
+                  ),
                 ),
               ],
             ),
           ),
         TextButton.icon(
           onPressed: () => controller.addItem(index, field.key),
-          icon: const Icon(Icons.add, size: 16),
+          icon: const Icon(Icons.add),
           label: Text(field.addLabel ?? 'Add'),
         ),
       ],
@@ -527,9 +534,9 @@ class SourcePanel extends StatelessWidget {
       children: <Widget>[
         Row(
           children: <Widget>[
-            Icon(sourceIcon(input), size: HdsSize.iconMd, color: c.accent),
-            const SizedBox(width: HdsSpace.sm),
-            Text('Source: ${input['name']}', style: context.text.titleSmall),
+            Icon(sourceIcon(input), size: HdsSize.iconMd, color: c.textMuted),
+            const SizedBox(width: HdsSpace.md),
+            Flexible(child: Text('Source: ${input['name']}', style: context.text.titleSmall)),
           ],
         ),
         const SizedBox(height: HdsSpace.sm),
@@ -566,7 +573,7 @@ class SchemaList extends StatelessWidget {
     }
     return ListView.builder(
       itemCount: columns.length,
-      itemExtent: 26,
+      itemExtent: HdsSize.rowHeight,
       itemBuilder: (BuildContext context, int i) => Padding(
         padding: const EdgeInsets.symmetric(horizontal: HdsSpace.lg),
         child: Row(

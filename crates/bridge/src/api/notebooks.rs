@@ -1,10 +1,11 @@
-//! Notebooks: Python interpreters and environments, `.ipynb` files in the
-//! project's `notebooks/` folder with trust (D13), Jupyter kernels, cell
-//! runs streamed to the UI, SQL cells run in a warehouse, and the requests
-//! of the `hds` Python SDK. The kernel work is `hds_kernel`.
+//! Notebooks: `.ipynb` files in the project's `notebooks/` folder with
+//! trust (D13), Jupyter kernels, cell runs streamed to the UI, SQL cells run
+//! in a warehouse, and the requests of the `hds` Python SDK. The kernel work
+//! is `hds_kernel`; interpreters and environments are in `python.rs`.
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -13,22 +14,21 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use hds_file_engine::sql_refs::{read_refs, Relation, SqlDialect, SqlRefs};
 use hds_governance::catalog::keys;
 use hds_governance::lineage::Direction;
-use hds_kernel::env::EnvStore;
 use hds_kernel::sdk::{self, SdkRequest};
 use hds_kernel::{
     python, CellType, ExecStatus, ExecuteHandler, Kernel, KernelError, KernelSpec, Notebook,
-    Output, OutputCollector, PythonInfo, TrustStore,
+    Output, OutputCollector, TrustStore,
 };
 use hds_warehouse::{ExportSource, FileFormat, LoadMode, LoadRequest, LoadSource};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 
 use crate::api::lineage;
 use crate::api::warehouse::open_warehouse;
 use crate::frb_generated::StreamSink;
 use crate::state;
 
-const PREF_PYTHON: &str = "python.interpreter";
 const NOTEBOOKS: &str = "notebooks";
 const HISTORY: &str = ".history";
 /// Rows of a SQL cell kept in the notebook.
@@ -40,54 +40,14 @@ const EMIT_EVERY: Duration = Duration::from_millis(100);
 
 // ---- DTOs -------------------------------------------------------------------------------
 
-pub struct PythonStatusDto {
-    /// `configured` (chosen by the user), `bundled`, `development`
-    /// (`HDS_PYTHON`) or `none`.
-    pub source: String,
-    pub executable: Option<String>,
-    pub version: Option<String>,
-    pub ipykernel: Option<String>,
-    pub pyarrow: Option<String>,
-    pub pandas: Option<String>,
-    /// Why notebooks cannot run, when they cannot.
-    pub problem: Option<String>,
-    /// The most memory a kernel may use, in MiB.
-    pub memory_limit_mb: Option<u64>,
-    /// The most processor time a kernel may use, in seconds.
-    pub cpu_limit_secs: Option<u64>,
-    /// Whether this operating system enforces those limits.
-    pub limits_enforced: bool,
-    /// Whether kernels started now are cut off from the network (D14):
-    /// the preference or offline mode.
-    pub network_blocked: bool,
-    /// The "block network access" preference on its own.
-    pub network_block_setting: bool,
-    /// Whether this operating system can enforce the block. Where it
-    /// cannot, kernels that must be cut off are not started.
-    pub network_block_available: bool,
-}
-
-pub struct PythonEnvDto {
-    pub name: String,
-    pub path: String,
-    pub version: Option<String>,
-    pub ipykernel: Option<String>,
-    pub problem: Option<String>,
-}
-
-pub struct PythonPackageDto {
-    pub name: String,
-    pub version: String,
-    /// Installed in the environment itself, not seen from the base Python.
-    pub local: bool,
-}
-
 pub struct NotebookSummaryDto {
     /// Relative to the project, e.g. `notebooks/clean.ipynb`.
     pub path: String,
     pub name: String,
     pub cells: u32,
     pub modified: String,
+    /// The environment its kernel uses, as in the file.
+    pub environment: Option<String>,
     pub error: Option<String>,
 }
 
@@ -101,6 +61,12 @@ pub struct NotebookCellDto {
     pub outputs_json: String,
     /// The cell's metadata, as a JSON object, kept as it was.
     pub metadata_json: String,
+    /// Whether the source differs from what last ran: compared with the
+    /// hash in the cell's metadata (`hds.run.source_sha256`, which the
+    /// editor writes from [`CellEventDto::source_hash`]) or in a SQL cell's
+    /// result. `None` when there is none, as after a run in Jupyter. Ignored
+    /// when saving.
+    pub edited_since_run: Option<bool>,
 }
 
 pub struct NotebookDocDto {
@@ -129,6 +95,10 @@ pub struct NotebookSavedDto {
     /// The saved notebook's code fingerprint: the editor's
     /// [`NotebookDocDto::fingerprint`] from now on.
     pub fingerprint: String,
+    /// Nothing was saved: the file is not the version the editor started
+    /// from (a Git pull, Jupyter). The other fields are the editor's own,
+    /// unchanged. Open it again, or save with `overwrite`.
+    pub conflict: bool,
 }
 
 pub struct KernelDto {
@@ -155,6 +125,9 @@ pub struct CellEventDto {
     pub run_outputs_json: Option<String>,
     /// For `done`: why the run stopped, when the kernel failed.
     pub message: Option<String>,
+    /// For `done`: the SHA-256 of the source that ran, for the cell's
+    /// metadata (see [`NotebookCellDto::edited_since_run`]).
+    pub source_hash: Option<String>,
 }
 
 pub struct SqlCellResultDto {
@@ -163,325 +136,9 @@ pub struct SqlCellResultDto {
     pub elapsed_ms: i64,
 }
 
-// ---- Python -------------------------------------------------------------------------------
-
-fn env_store() -> Result<EnvStore> {
-    Ok(EnvStore::new(
-        state::get()?.paths.data_dir.join("python-envs"),
-    ))
-}
-
-/// The interpreter notebooks use when no environment is chosen, and where
-/// it came from. The system is never searched.
-fn base_python() -> (String, Option<Result<PythonInfo, String>>) {
-    let configured = state::get()
-        .ok()
-        .and_then(|st| {
-            st.store
-                .lock()
-                .get_pref::<String>(PREF_PYTHON)
-                .ok()
-                .flatten()
-        })
-        .filter(|p| !p.is_empty());
-    if let Some(p) = configured {
-        return (
-            "configured".into(),
-            Some(python::probe(Path::new(&p)).map_err(|e| e.to_string())),
-        );
-    }
-    if let Some(p) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| python::bundled_candidate(&exe))
-    {
-        return (
-            "bundled".into(),
-            Some(python::probe(&p).map_err(|e| e.to_string())),
-        );
-    }
-    if let Some(p) = std::env::var_os("HDS_PYTHON").filter(|p| !p.is_empty()) {
-        return (
-            "development".into(),
-            Some(python::probe(Path::new(&p)).map_err(|e| e.to_string())),
-        );
-    }
-    ("none".into(), None)
-}
-
-fn require_base_python() -> Result<PythonInfo> {
-    match base_python().1 {
-        Some(Ok(info)) => Ok(info),
-        Some(Err(e)) => Err(anyhow!(e)),
-        None => Err(anyhow!(
-            "no Python is set up: choose a Python 3 interpreter with ipykernel in Notebooks > Python"
-        )),
-    }
-}
-
-pub fn python_status() -> Result<PythonStatusDto> {
-    let (source, probed) = base_python();
-    let limits = hds_service::notebook::kernel_limits(&state::get()?.store.lock());
-    let mut status = match probed {
-        None => PythonStatusDto {
-            source,
-            executable: None,
-            version: None,
-            ipykernel: None,
-            pyarrow: None,
-            pandas: None,
-            memory_limit_mb: None,
-            cpu_limit_secs: None,
-            limits_enforced: false,
-            network_blocked: false,
-            network_block_setting: false,
-            network_block_available: false,
-            problem: Some(
-                "Python is not bundled with this build yet. Choose a Python 3 interpreter that has ipykernel installed."
-                    .into(),
-            ),
-        },
-        Some(Err(e)) => PythonStatusDto {
-            source,
-            executable: None,
-            version: None,
-            ipykernel: None,
-            pyarrow: None,
-            pandas: None,
-            memory_limit_mb: None,
-            cpu_limit_secs: None,
-            limits_enforced: false,
-            network_blocked: false,
-            network_block_setting: false,
-            network_block_available: false,
-            problem: Some(e),
-        },
-        Some(Ok(i)) => PythonStatusDto {
-            source,
-            executable: Some(i.executable.display().to_string()),
-            version: Some(i.version.clone()),
-            problem: (!i.can_run_kernels()).then(|| {
-                "ipykernel is not installed in this Python, so notebooks cannot run".to_string()
-            }),
-            ipykernel: i.ipykernel,
-            pyarrow: i.pyarrow,
-            pandas: i.pandas,
-            memory_limit_mb: None,
-            cpu_limit_secs: None,
-            limits_enforced: false,
-            network_blocked: false,
-            network_block_setting: false,
-            network_block_available: false,
-        },
-    };
-    status.memory_limit_mb = limits.memory_mb;
-    status.cpu_limit_secs = limits.cpu_secs;
-    status.limits_enforced = hds_kernel::LIMITS_ENFORCED;
-    status.network_blocked = limits.block_network;
-    status.network_block_setting = network_block_setting(&state::get()?.store.lock());
-    status.network_block_available = hds_kernel::NETWORK_BLOCK_AVAILABLE;
-    Ok(status)
-}
-
-fn network_block_setting(store: &hds_metadata::AppStore) -> bool {
-    store
-        .get_pref::<bool>(hds_service::notebook::PREF_BLOCK_NETWORK)
-        .ok()
-        .flatten()
-        .unwrap_or(false)
-}
-
-/// Cut Python kernels and scripts off from the network even when the app
-/// is online (offline mode always does). Applies to kernels started
-/// afterwards, in the editor and in pipeline runs.
-pub fn python_set_block_network(blocked: bool) -> Result<PythonStatusDto> {
-    crate::audit_log::record(
-        "settings",
-        if blocked {
-            "blocked network access for Python"
-        } else {
-            "allowed network access for Python"
-        },
-        "python",
-        "",
-        python_set_block_network_unaudited(blocked),
-    )
-}
-
-fn python_set_block_network_unaudited(blocked: bool) -> Result<PythonStatusDto> {
-    state::get()?
-        .store
-        .lock()
-        .set_pref(hds_service::notebook::PREF_BLOCK_NETWORK, &blocked)?;
-    python_status()
-}
-
-/// The most memory (MiB) and processor time (seconds) a kernel may use;
-/// `None` for no limit. Applies to kernels started afterwards, in the
-/// editor and in pipeline runs.
-pub fn python_set_limits(memory_mb: Option<u64>, cpu_secs: Option<u64>) -> Result<PythonStatusDto> {
-    let detail = format!(
-        "memory {}, processor time {}",
-        memory_mb.map_or("none".into(), |m| format!("{m} MiB")),
-        cpu_secs.map_or("none".into(), |c| format!("{c} s"))
-    );
-    crate::audit_log::record(
-        "settings",
-        "changed the Python kernel limits",
-        "python",
-        &detail,
-        python_set_limits_unaudited(memory_mb, cpu_secs),
-    )
-}
-
-fn python_set_limits_unaudited(
-    memory_mb: Option<u64>,
-    cpu_secs: Option<u64>,
-) -> Result<PythonStatusDto> {
-    if let Some(m) = memory_mb {
-        ensure!(
-            (512..=4 * 1024 * 1024).contains(&m),
-            "a kernel memory limit must be between 512 MiB and 4 TiB"
-        );
-    }
-    if let Some(c) = cpu_secs {
-        ensure!(
-            (10..=30 * 24 * 3600).contains(&c),
-            "a processor time limit must be between 10 seconds and 30 days"
-        );
-    }
-    let st = state::get()?;
-    let store = st.store.lock();
-    store.set_pref(
-        hds_service::notebook::PREF_LIMIT_MEMORY,
-        &memory_mb.unwrap_or(0),
-    )?;
-    store.set_pref(
-        hds_service::notebook::PREF_LIMIT_CPU,
-        &cpu_secs.unwrap_or(0),
-    )?;
-    drop(store);
-    python_status()
-}
-
-/// Use `path` as the base interpreter (checked first), or clear the choice.
-pub fn python_set_interpreter(path: Option<String>) -> Result<PythonStatusDto> {
-    let st = state::get()?;
-    match path {
-        Some(p) => {
-            let info = python::probe(Path::new(&p)).map_err(|e| anyhow!(e.to_string()))?;
-            st.store
-                .lock()
-                .set_pref(PREF_PYTHON, &info.executable.display().to_string())?;
-        }
-        // An empty value means no choice.
-        None => st.store.lock().set_pref(PREF_PYTHON, &String::new())?,
-    }
-    python_status()
-}
-
-fn env_dto(e: hds_kernel::EnvInfo) -> PythonEnvDto {
-    PythonEnvDto {
-        name: e.name,
-        path: e.path.display().to_string(),
-        version: e.python.as_ref().map(|p| p.version.clone()),
-        ipykernel: e.python.as_ref().and_then(|p| p.ipykernel.clone()),
-        problem: e.problem,
-    }
-}
-
-pub fn python_envs() -> Result<Vec<PythonEnvDto>> {
-    Ok(env_store()?.list()?.into_iter().map(env_dto).collect())
-}
-
-/// A new environment from the base interpreter. With `inherit`, packages
-/// of the base (such as ipykernel) are available in it.
-pub fn python_env_create(name: String, inherit: bool) -> Result<PythonEnvDto> {
-    let base = require_base_python()?;
-    Ok(env_dto(env_store()?.create(
-        name.trim(),
-        &base.executable,
-        inherit,
-    )?))
-}
-
-pub fn python_env_packages(name: String) -> Result<Vec<PythonPackageDto>> {
-    Ok(env_store()?
-        .packages(&name)?
-        .into_iter()
-        .map(|p| PythonPackageDto {
-            name: p.name,
-            version: p.version,
-            local: p.local,
-        })
-        .collect())
-}
-
-/// Install wheel files, or a requirements file resolved from local
-/// folders. Nothing is downloaded.
-pub fn python_env_install(
-    name: String,
-    wheels: Vec<String>,
-    requirements: Option<String>,
-    find_links: Vec<String>,
-) -> Result<String> {
-    let target = name.clone();
-    let detail = format!("{} files", wheels.len());
-    crate::audit_log::record(
-        "notebooks",
-        "installed Python packages",
-        &target,
-        detail,
-        python_env_install_unaudited(name, wheels, requirements, find_links),
-    )
-}
-
-fn python_env_install_unaudited(
-    name: String,
-    wheels: Vec<String>,
-    requirements: Option<String>,
-    find_links: Vec<String>,
-) -> Result<String> {
-    let wheels: Vec<PathBuf> = wheels.into_iter().map(PathBuf::from).collect();
-    let links: Vec<PathBuf> = find_links.into_iter().map(PathBuf::from).collect();
-    Ok(env_store()?.install_offline(
-        &name,
-        &wheels,
-        requirements.as_deref().map(Path::new),
-        &links,
-    )?)
-}
-
-pub fn python_env_uninstall(name: String, package: String) -> Result<()> {
-    let target = name.clone();
-    let detail = package.clone();
-    crate::audit_log::record(
-        "notebooks",
-        "removed a Python package",
-        &target,
-        detail,
-        python_env_uninstall_unaudited(name, package),
-    )
-}
-
-fn python_env_uninstall_unaudited(name: String, package: String) -> Result<()> {
-    Ok(env_store()?.uninstall(&name, &package)?)
-}
-
-/// Write `name==version` lines for the environment's own packages to `path`.
-pub fn python_env_export(name: String, path: String) -> Result<()> {
-    let text = env_store()?.export_requirements(&name)?;
-    std::fs::write(&path, text).with_context(|| format!("could not write {path}"))?;
-    Ok(())
-}
-
-/// Move the environment aside (to `.deleted/`); nothing is erased.
-pub fn python_env_retire(name: String) -> Result<String> {
-    Ok(env_store()?.retire(&name)?.display().to_string())
-}
-
 // ---- notebook files -----------------------------------------------------------------------
 
-fn project_root() -> Result<PathBuf> {
+pub(crate) fn project_root() -> Result<PathBuf> {
     let st = state::get()?;
     let guard = st.project.lock();
     let p = guard
@@ -492,7 +149,7 @@ fn project_root() -> Result<PathBuf> {
 
 fn trust_store() -> Result<TrustStore> {
     Ok(TrustStore::new(
-        state::get()?.paths.data_dir.join("trusted-notebooks.json"),
+        state::get()?.paths.trusted_notebooks_file(),
     ))
 }
 
@@ -558,9 +215,13 @@ pub fn notebooks_list() -> Result<Vec<NotebookSummaryDto>> {
             .and_then(|m| m.modified())
             .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339())
             .unwrap_or_default();
-        let (cells, error) = match Notebook::read(&path) {
-            Ok(nb) => (u32::try_from(nb.cells.len()).unwrap_or(u32::MAX), None),
-            Err(e) => (0, Some(e.to_string())),
+        let (cells, environment, error) = match Notebook::read(&path) {
+            Ok(nb) => (
+                u32::try_from(nb.cells.len()).unwrap_or(u32::MAX),
+                hds_meta(&nb, "environment"),
+                None,
+            ),
+            Err(e) => (0, None, Some(e.to_string())),
         };
         out.push(NotebookSummaryDto {
             name: path
@@ -570,6 +231,7 @@ pub fn notebooks_list() -> Result<Vec<NotebookSummaryDto>> {
             path: relative(&root, &path),
             cells,
             modified,
+            environment,
             error,
         });
     }
@@ -585,6 +247,118 @@ fn hds_meta(nb: &Notebook, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+/// See [`NotebookCellDto::edited_since_run`].
+fn edited_since_run(c: &hds_kernel::Cell) -> Option<bool> {
+    // A SQL cell's result carries the hash itself (`notebook_run_sql`).
+    let of_result = || c.outputs.first()?.pointer("/metadata/hds/source_sha256");
+    let ran = c
+        .metadata
+        .get("hds")
+        .and_then(|h| h.pointer("/run/source_sha256"))
+        .or_else(of_result)?
+        .as_str()?;
+    c.cell_type
+        .runs()
+        .then(|| ran != sha256_hex(c.source.as_bytes()))
+}
+
+/// The SHA-256 of each notebook file as the app last read it for the editor
+/// or wrote it: how a save sees that something else wrote the file since,
+/// also when only outputs or text changed, which the code fingerprint does
+/// not cover.
+fn seen() -> &'static Mutex<HashMap<PathBuf, String>> {
+    static SEEN: OnceLock<Mutex<HashMap<PathBuf, String>>> = OnceLock::new();
+    SEEN.get_or_init(Default::default)
+}
+
+/// The file's bytes, `None` when there is no file.
+fn read_file(path: &Path) -> Result<Option<Vec<u8>>> {
+    use hds_kernel::notebook::MAX_FILE_BYTES;
+    match hds_core::fs_guard::read_regular_bounded(path, MAX_FILE_BYTES) {
+        Ok(Some(bytes)) => Ok(Some(bytes)),
+        Ok(None) => bail!(
+            "{} is larger than {} MB",
+            path.display(),
+            MAX_FILE_BYTES / 1024 / 1024
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("could not read {}", path.display())),
+    }
+}
+
+fn parse_notebook(bytes: &[u8]) -> Result<Notebook> {
+    let text = std::str::from_utf8(bytes).context("the file is not UTF-8 text")?;
+    Ok(Notebook::parse(text)?)
+}
+
+/// Read a notebook for the editor.
+fn read_for_editor(path: &Path) -> Result<Notebook> {
+    let bytes = read_file(path)?.with_context(|| format!("{} was not found", path.display()))?;
+    let nb = parse_notebook(&bytes)?;
+    seen().lock().insert(path.into(), sha256_hex(&bytes));
+    Ok(nb)
+}
+
+/// Write what the editor holds.
+fn write_for_editor(path: &Path, nb: &Notebook) -> Result<()> {
+    let text = nb.to_file_text()?;
+    nb.write(path)?;
+    seen()
+        .lock()
+        .insert(path.into(), sha256_hex(text.as_bytes()));
+    Ok(())
+}
+
+/// `notebooks/.history/`, made if needed. A linked one is refused, not
+/// followed (F47).
+fn history_dir(root: &Path) -> Result<PathBuf> {
+    let hist = root.join(NOTEBOOKS).join(HISTORY);
+    hds_core::fs_guard::create_dir_all_within(root, &hist).map_err(|e| anyhow!(e))?;
+    Ok(hist)
+}
+
+/// `<name>-<time>.ipynb`, with a number from the second try on.
+fn history_name(notebook: &Path, attempt: u32) -> String {
+    let stem = notebook
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    match attempt {
+        0 => format!("{stem}-{stamp}.ipynb"),
+        n => format!("{stem}-{stamp}-{}.ipynb", n + 1),
+    }
+}
+
+/// Keep `bytes`, the version of `notebook` that is about to be replaced, in
+/// the history. An earlier copy is never replaced.
+fn keep_version(notebook: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let hist = history_dir(&project_root()?)?;
+    let failed = || {
+        format!(
+            "the version on disk could not be copied to {}, so it was not replaced",
+            hist.display()
+        )
+    };
+    let mut tmp = tempfile::NamedTempFile::new_in(&hist).with_context(failed)?;
+    tmp.write_all(bytes)
+        .and_then(|()| tmp.as_file().sync_all())
+        .with_context(failed)?;
+    for attempt in 0..100 {
+        match tmp.persist_noclobber(hist.join(history_name(notebook, attempt))) {
+            Ok(_) => return Ok(()),
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => tmp = e.file,
+            Err(e) => return Err(e.error).with_context(failed),
+        }
+    }
+    Err(anyhow!(failed()))
+}
+
 fn doc(rel: &str, nb: &Notebook, trusted: bool) -> NotebookDocDto {
     NotebookDocDto {
         path: rel.to_string(),
@@ -598,6 +372,7 @@ fn doc(rel: &str, nb: &Notebook, trusted: bool) -> NotebookDocDto {
                 execution_count: c.execution_count,
                 outputs_json: Value::Array(c.outputs.clone()).to_string(),
                 metadata_json: Value::Object(c.metadata.clone()).to_string(),
+                edited_since_run: edited_since_run(c),
             })
             .collect(),
         metadata_json: Value::Object(nb.metadata.clone()).to_string(),
@@ -686,14 +461,14 @@ pub fn notebook_create(name: String) -> Result<NotebookDocDto> {
     let path = resolve(&rel)?;
     ensure!(!path.exists(), "a notebook named {name:?} already exists");
     let nb = Notebook::new();
-    nb.write(&path)?;
+    write_for_editor(&path, &nb)?;
     trust_store()?.trust(&path, &nb)?;
     Ok(doc(&rel, &nb, true))
 }
 
 pub fn notebook_open(path: String) -> Result<NotebookDocDto> {
     let p = resolve(&path)?;
-    let nb = Notebook::read(&p)?;
+    let nb = read_for_editor(&p)?;
     let trusted = trust_store()?.is_trusted(&p, &nb)?;
     Ok(doc(&path, &nb, trusted))
 }
@@ -705,21 +480,51 @@ pub fn notebook_open(path: String) -> Result<NotebookDocDto> {
 /// untrusted notebook, or content the editor still holds from a version
 /// that was not trusted (say, before a branch switch), does not make it
 /// trusted; the person reviews it and chooses Trust.
-pub fn notebook_save(notebook: NotebookDocDto) -> Result<NotebookSavedDto> {
+///
+/// A file that something else wrote since the app last read or wrote it is
+/// not replaced ([`NotebookSavedDto::conflict`]) unless `overwrite` is set;
+/// then that version is first copied to `notebooks/.history/` (HDS-153).
+pub fn notebook_save(notebook: NotebookDocDto, overwrite: bool) -> Result<NotebookSavedDto> {
     let path = resolve(&notebook.path)?;
-    let nb = from_doc(&notebook)?;
     let trust = trust_store()?;
-    let keeps_trust = match Notebook::read(&path) {
-        Ok(old) => keeps_trust(&notebook, &old, trust.is_trusted(&path, &old)?),
-        Err(_) => false,
-    };
-    nb.write(&path)?;
-    if keeps_trust {
-        trust.trust(&path, &nb)?;
+    let mut keeps = false;
+    if let Some(bytes) = read_file(&path)? {
+        // A file that is no notebook any more (merge markers) was changed.
+        let old = parse_notebook(&bytes).ok();
+        let same_code = old
+            .as_ref()
+            .is_some_and(|o| o.code_fingerprint() == notebook.fingerprint);
+        let same_file = seen()
+            .lock()
+            .get(&path)
+            .is_none_or(|h| *h == sha256_hex(&bytes));
+        if !(same_code && same_file) {
+            if !overwrite {
+                return Ok(NotebookSavedDto {
+                    trusted: notebook.trusted,
+                    fingerprint: notebook.fingerprint,
+                    conflict: true,
+                });
+            }
+            keep_version(&path, &bytes)?;
+        }
+        if let Some(old) = &old {
+            keeps = keeps_trust(&notebook, old, trust.is_trusted(&path, old)?);
+        }
+    }
+    let nb = from_doc(&notebook)?;
+    write_for_editor(&path, &nb)?;
+    if keeps {
+        if let Err(e) = trust.trust(&path, &nb) {
+            // The notebook is saved; it only has to be reviewed again.
+            tracing::warn!(error = %e, "a saved notebook's trust was not recorded");
+            keeps = false;
+        }
     }
     Ok(NotebookSavedDto {
-        trusted: keeps_trust,
+        trusted: keeps,
         fingerprint: nb.code_fingerprint(),
+        conflict: false,
     })
 }
 
@@ -800,7 +605,7 @@ fn notebook_import_unaudited(source: String) -> Result<NotebookDocDto> {
     }
     let rel = format!("{NOTEBOOKS}/{name}.ipynb");
     let dest = resolve(&rel)?;
-    nb.write(&dest)?;
+    write_for_editor(&dest, &nb)?;
     trust_store()?.forget(&dest)?;
     Ok(doc(&rel, &nb, false))
 }
@@ -821,20 +626,17 @@ fn notebook_delete_unaudited(path: String) -> Result<String> {
     let p = resolve(&path)?;
     ensure!(p.is_file(), "{path} was not found");
     let root = project_root()?;
-    let hist = root.join(NOTEBOOKS).join(HISTORY);
-    // A linked notebooks/.history is refused, not followed (F47).
-    hds_core::fs_guard::create_dir_all_within(&root, &hist).map_err(|e| anyhow!(e))?;
-    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
-    let stem = p
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let dest = hist.join(format!("{stem}-{stamp}.ipynb"));
+    let hist = history_dir(&root)?;
+    let dest = (0..100)
+        .map(|n| hist.join(history_name(&p, n)))
+        .find(|d| !d.exists())
+        .context("the notebook's history has no free name; try again")?;
     // Forgotten while the file is still there: the trust store keys files
     // by their canonical path, which a moved file no longer has (on macOS
     // and Windows it differs from the path as written).
     trust_store()?.forget(&p)?;
     hds_core::fs_guard::rename_within(&root, &p, &dest)?;
+    seen().lock().remove(&p);
     Ok(relative(&root, &dest))
 }
 
@@ -844,9 +646,23 @@ struct KernelEntry {
     notebook: String,
     environment: Option<String>,
     kernel: Mutex<Arc<Kernel>>,
+    /// How often the person restarted or shut down the kernel. Changed under
+    /// the lock of `kernel`, before its process is stopped, so a cell whose
+    /// run ends that way is not reported as a crash.
+    stops: AtomicU64,
     /// Where the running cell waits for the answer to `input()`.
     pending_input: Mutex<Option<mpsc::Sender<String>>>,
     stage: PathBuf,
+}
+
+impl KernelEntry {
+    /// Stop the process because the person asked for it.
+    fn stop(&self) {
+        let kernel = self.kernel.lock();
+        self.stops.fetch_add(1, Ordering::Relaxed);
+        self.pending_input.lock().take();
+        kernel.shutdown(Duration::from_secs(5));
+    }
 }
 
 fn kernels() -> &'static Mutex<HashMap<i64, Arc<KernelEntry>>> {
@@ -865,24 +681,25 @@ fn entry(id: i64) -> Result<Arc<KernelEntry>> {
 /// Where notebook runs (the editor's kernels and pipeline activities)
 /// find Python, the SDK and the trust records.
 pub(crate) fn notebook_setup() -> Result<hds_service::NotebookSetup> {
-    Ok(hds_service::NotebookSetup {
-        data_dir: state::get()?.paths.data_dir.clone(),
-        base_python: require_base_python()
-            .map(|p| p.executable)
-            .map_err(|e| e.to_string()),
-        limits: hds_service::notebook::kernel_limits(&state::get()?.store.lock()),
-        spark: hds_kernel::SparkRuntime::find(std::env::current_exe().ok().as_deref()),
-    })
+    let st = state::get()?;
+    let exe = std::env::current_exe().ok();
+    let store = st.store.lock();
+    Ok(hds_service::NotebookSetup::from_app_settings(
+        &st.paths,
+        &store,
+        exe.as_deref(),
+    ))
 }
 
 fn kernel_spec(notebook: &Path, environment: Option<&str>) -> Result<KernelSpec> {
     let setup = notebook_setup()?;
     if environment.is_none() {
         // The base interpreter's own message (none set up, or unusable).
-        setup.base_python.clone().map_err(|e| anyhow!(e))?;
+        let base = setup.base_python.as_ref().map_err(|e| anyhow!(e.clone()))?;
+        python::probe(base).map_err(|e| anyhow!(e.to_string()))?;
     }
     setup
-        .kernel_spec(notebook, environment)
+        .kernel_spec(Some(&project_root()?), notebook, environment)
         .map_err(|e| anyhow!(e))
 }
 
@@ -923,16 +740,13 @@ pub fn kernel_start(notebook: String, environment: Option<String>) -> Result<Ker
     let kernel = Kernel::start(spec).map_err(start_error)?;
     let st = state::get()?;
     let id = st.next_id();
-    let stage = st
-        .paths
-        .data_dir
-        .join("kernels")
-        .join(format!("stage-{id}"));
+    let stage = st.paths.kernels_dir().join(format!("stage-{id}"));
     hds_kernel::create_private_dir(&stage).map_err(|e| anyhow!(e.to_string()))?;
     let e = Arc::new(KernelEntry {
         notebook,
         environment,
         kernel: Mutex::new(Arc::new(kernel)),
+        stops: AtomicU64::new(0),
         pending_input: Mutex::new(None),
         stage,
     });
@@ -945,8 +759,7 @@ pub fn kernel_start(notebook: String, environment: Option<String>) -> Result<Ker
 pub fn kernel_restart(id: i64) -> Result<KernelDto> {
     let e = entry(id)?;
     let spec = e.kernel.lock().spec().clone();
-    e.pending_input.lock().take();
-    e.kernel.lock().shutdown(Duration::from_secs(5));
+    e.stop();
     let fresh = Kernel::start(spec).map_err(start_error)?;
     *e.kernel.lock() = Arc::new(fresh);
     Ok(kernel_dto(id, &e))
@@ -965,8 +778,7 @@ pub fn kernel_shutdown(id: i64) -> Result<()> {
     let Some(e) = kernels().lock().remove(&id) else {
         return Ok(());
     };
-    e.pending_input.lock().take();
-    e.kernel.lock().shutdown(Duration::from_secs(5));
+    e.stop();
     // The staging folder only holds files handed between the app and this kernel.
     let _ = std::fs::remove_dir_all(&e.stage);
     Ok(())
@@ -1024,6 +836,7 @@ impl CellRun<'_> {
             elapsed_ms: None,
             run_outputs_json: None,
             message: None,
+            source_hash: None,
         });
         self.last_emit = Instant::now();
         self.dirty = false;
@@ -1184,6 +997,7 @@ impl ExecuteHandler for CellRun<'_> {
             elapsed_ms: None,
             run_outputs_json: None,
             message: None,
+            source_hash: None,
         });
         // Interrupt and shutdown drop the sender: the answer is then empty,
         // and the interrupt stops the cell.
@@ -1200,10 +1014,16 @@ pub fn kernel_execute(
     params_json: String,
     sink: StreamSink<CellEventDto>,
 ) -> Result<()> {
-    kernel_execute_with(id, code, warehouse, params_json, &mut |ev| {
+    let result = kernel_execute_with(id, code, warehouse, params_json, &mut |ev| {
         // The UI may have gone away; the run still completes.
         let _ = sink.add(ev);
-    })
+    });
+    // The reason goes through the stream: an error returned beside a stream
+    // reaches no caller in Dart, only its handler for uncaught errors.
+    if let Err(e) = result {
+        let _ = sink.add_error(e);
+    }
+    Ok(())
 }
 
 /// `kernel_execute` with events passed to `emit` (used by tests).
@@ -1218,7 +1038,10 @@ pub fn kernel_execute_with(
     let e = entry(id)?;
     notebook_trusted(&e.notebook)?;
     let params: Value = serde_json::from_str(&params_json).unwrap_or_else(|_| json!({}));
-    let kernel = e.kernel.lock().clone();
+    let (kernel, stops) = {
+        let kernel = e.kernel.lock();
+        (kernel.clone(), e.stops.load(Ordering::Relaxed))
+    };
     let mut run = CellRun {
         emit,
         entry: &e,
@@ -1247,6 +1070,8 @@ pub fn kernel_execute_with(
             Some(i64::try_from(o.elapsed.as_millis()).unwrap_or(i64::MAX)),
             None,
         ),
+        // Restarted or shut down by the person: nothing went wrong.
+        Err(_) if e.stops.load(Ordering::Relaxed) != stops => ("aborted", None, None, None),
         Err(err) => ("error", None, None, Some(err.to_string())),
     };
     emit(CellEventDto {
@@ -1259,6 +1084,7 @@ pub fn kernel_execute_with(
         elapsed_ms: elapsed,
         run_outputs_json: Some(Value::Object(run_outputs).to_string()),
         message,
+        source_hash: Some(sha256_hex(code.as_bytes())),
     });
     Ok(())
 }
@@ -1377,7 +1203,10 @@ pub fn notebook_run_sql(
                 text.push_str(&format!("\n(first {SQL_CELL_ROWS} rows kept)"));
             }
             if columns.is_empty() {
-                text = format!("{} statement(s) run", q.statements_executed);
+                text = match q.statements_executed {
+                    1 => "1 statement run".to_string(),
+                    n => format!("{n} statements run"),
+                };
             }
             vec![json!({
                 "output_type": "execute_result",
@@ -1386,7 +1215,11 @@ pub fn notebook_run_sql(
                     "text/plain": text,
                     "application/vnd.dataresource+json": {"schema": {"fields": fields}, "data": data},
                 },
-                "metadata": {"hds": {"truncated": q.truncated, "rows": n}},
+                "metadata": {"hds": {
+                    "truncated": q.truncated,
+                    "rows": n,
+                    "source_sha256": sha256_hex(sql.as_bytes()),
+                }},
             })]
         }
         Err(e) => vec![json!({
@@ -1402,6 +1235,14 @@ pub fn notebook_run_sql(
         ok,
         elapsed_ms,
     })
+}
+
+/// Stop the SQL cell that runs in `warehouse`; it ends with an error that
+/// says so. Nothing happens when none runs. Like
+/// [`crate::api::warehouse::warehouse_cancel`], it stops whatever the
+/// warehouse is doing.
+pub fn notebook_cancel_sql(warehouse: String) -> Result<()> {
+    crate::api::warehouse::warehouse_cancel(warehouse)
 }
 
 /// A Python script of the project, for the Python script activity.
@@ -1494,4 +1335,23 @@ fn script_trust_unaudited(path: String, shown: String) -> Result<()> {
     }
     trust_store()?.trust(&file, &hds_service::notebook::script_notebook(&text))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sql_result_knows_the_text_it_came_from() {
+        let mut c = hds_kernel::Cell::new(CellType::Sql, "SELECT 1");
+        assert_eq!(edited_since_run(&c), None);
+        c.outputs = vec![
+            json!({"output_type": "execute_result", "metadata": {"hds": {
+                "source_sha256": sha256_hex(b"SELECT 1"),
+            }}}),
+        ];
+        assert_eq!(edited_since_run(&c), Some(false));
+        c.source = "SELECT 2".into();
+        assert_eq!(edited_since_run(&c), Some(true));
+    }
 }

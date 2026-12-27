@@ -57,7 +57,7 @@ class ExportCancelled implements Exception {
   const ExportCancelled();
 
   @override
-  String toString() => 'The export was cancelled.';
+  String toString() => 'The export was canceled.';
 }
 
 // ---- tabular dataset --------------------------------------------------------

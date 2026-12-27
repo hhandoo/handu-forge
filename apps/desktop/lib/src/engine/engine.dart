@@ -18,6 +18,8 @@ import '../rust/api/prep.dart';
 import '../rust/api/prep.dart' as rust;
 import '../rust/api/projects.dart';
 import '../rust/api/projects.dart' as rust;
+import '../rust/api/python.dart';
+import '../rust/api/python.dart' as rust;
 import '../rust/api/quality.dart';
 import '../rust/api/quality.dart' as rust;
 import '../rust/api/background.dart';
@@ -28,10 +30,13 @@ import '../rust/api/lineage.dart';
 import '../rust/api/lineage.dart' as rust;
 import '../rust/api/scheduler.dart';
 import '../rust/api/scheduler.dart' as rust;
+import '../rust/api/storage.dart';
+import '../rust/api/storage.dart' as rust;
 import '../rust/api/updates.dart';
 import '../rust/api/updates.dart' as rust;
 import '../rust/api/warehouse.dart';
 import '../rust/api/warehouse.dart' as rust;
+import '../rust/frb_generated.dart' show RustLib;
 
 export '../rust/api/app.dart';
 export '../rust/api/audit.dart';
@@ -43,16 +48,24 @@ export '../rust/api/notebooks.dart';
 export '../rust/api/pipelines.dart';
 export '../rust/api/prep.dart';
 export '../rust/api/projects.dart';
+export '../rust/api/python.dart';
 export '../rust/api/quality.dart';
 export '../rust/api/background.dart';
 export '../rust/api/catalog.dart';
 export '../rust/api/lineage.dart';
 export '../rust/api/scheduler.dart';
+export '../rust/api/storage.dart';
 export '../rust/api/updates.dart';
 export '../rust/api/warehouse.dart';
 
 /// History and saved-query target of the local DuckDB console.
 const String localDuckDbTarget = 'local-duckdb';
+
+int _lastOperation = 0;
+
+/// A number for an operation that can be cancelled by it (of the modeler or
+/// on Python environments), unlike any other of this run of the app.
+int nextOperation() => ++_lastOperation;
 
 /// The UI's only gateway to the native engine.
 ///
@@ -60,6 +73,19 @@ const String localDuckDbTarget = 'local-duckdb';
 /// functions, so UI logic can be tested with an in-memory fake and so the
 /// boundary between Flutter and Rust stays explicit.
 abstract interface class Engine {
+  /// Load the native library. Nothing else can be called before; a second
+  /// call does nothing.
+  Future<void> load();
+
+  /// How far [init] is; cheap enough to ask for each frame of the splash.
+  StartupProgressDto startupProgress();
+
+  /// The folders of the engine, also before [init] or after it failed.
+  Future<StartupPathsDto> startupPaths({String? dataDirOverride});
+
+  /// Write the app's start-up times to the local log. An unknown name is
+  /// refused.
+  Future<void> recordStartup(List<StartupStageDto> stages);
   AppInfo appInfo();
 
   /// The versions of the technologies the engine is built with and the
@@ -177,6 +203,10 @@ abstract interface class Engine {
   Future<void> moveConnectionFolder(String id, String? parentId);
   Future<void> deleteConnectionFolder(String id);
   Future<TestResultDto> testConnection(ConnectionSettingsDto settings, {String? password, String? profileId});
+
+  /// Whether both settings send a password to the same place, as safely:
+  /// the engine tests with a saved password only then.
+  bool sameCredentialEndpoint(ConnectionSettingsDto a, ConnectionSettingsDto b);
   Future<ConnectResultDto> connect(String id, {String? password, bool savePassword = false, String passwordStore = 'os'});
   Future<void> disconnect(String id);
   Future<SessionInfoDto> reconnect(String id);
@@ -192,7 +222,7 @@ abstract interface class Engine {
   /// empty or change data or structure, read with the lexical rules of every
   /// engine: a statement the editor takes for a comment or a string is found
   /// too.
-  Future<List<String>> destructiveStatementKinds(String sql);
+  Future<List<String>> destructiveStatementKinds(String sql, {String? driver});
   Future<void> cancelConnectionWork(String id);
   Future<ConnectionsExportResultDto> exportConnectionsFile(String dest, List<String> ids, {String? passphrase, required bool overwrite});
   Future<ConnectionsFileSummaryDto> inspectConnectionsFile(String path);
@@ -217,7 +247,10 @@ abstract interface class Engine {
   Future<List<ModelVersionDto>> listModelVersions(String id);
   Future<String> loadModelVersion(String path);
   Future<String> importModelFile(String path);
-  Future<void> exportModelFile(String modelJson, String path);
+
+  /// Refuses an existing file unless [overwrite] says that the person agreed
+  /// to replace it.
+  Future<void> exportModelFile(String modelJson, String path, {bool overwrite = false});
   Future<List<ModelIssueDto>> validateModel(String modelJson);
   Future<DdlResultDto> generateModelDdl(String modelJson);
 
@@ -231,9 +264,56 @@ abstract interface class Engine {
     bool dropMissingTables = false,
   });
   Future<List<RelationshipSuggestionDto>> suggestModelRelationships(String modelJson);
+
+  /// Looks up the first [sample] values of a suggested foreign key in the
+  /// parent table. Reads only, and only when the person asks for it.
+  Future<DataCheckDto> checkModelRelationship(
+    String connectionId,
+    String database,
+    String modelJson,
+    RelationshipSuggestionDto suggestion, {
+    int sample = 1000,
+  });
+
+  /// Ids of the tables that look like they only connect two others.
+  Future<List<String>> modelBridgeCandidates(String modelJson);
+  Future<List<ModelDialectDto>> listModelDialects();
+
+  /// How the DDL of [dialect] writes the type of a column. [native] is the
+  /// dialect the type is spelled in, null for a portable one. Null when the
+  /// text is not a type.
+  ColumnTypeDdlDto? columnTypeDdl(String dataType, {String? native, required String dialect});
+
+  /// The model for another dialect, with what that changes. Nothing is saved.
+  Future<ConvertResultDto> convertModelTypes(String modelJson, String dialect);
+
+  /// The model, or only the tables [entityIds], as `sql`, `dbml`, `mermaid`,
+  /// `markdown_dictionary` or `csv_dictionary`.
+  Future<ModelExportDto> exportModelText(String modelJson, String format, {List<String>? entityIds});
+
+  /// The same into the file [path]; an existing one is refused unless
+  /// [overwrite] says that the person agreed to replace it. Returns warnings.
+  Future<List<String>> exportModelTextFile(String modelJson, String format, String path, {List<String>? entityIds, bool overwrite = false});
   Future<String> autoLayoutModel(String modelJson);
   Future<String> resolveModelManyToMany(String modelJson, String relationshipId);
-  Future<ReverseResultDto> reverseEngineerModel(String connectionId, String database, String? schema, String name);
+
+  /// Imports every table of a schema into a new model of the project.
+  Future<ModelImportResultDto> reverseEngineerModel(String connectionId, String database, String? schema, String name);
+
+  /// Imports the chosen tables. The last event holds the result, or says that
+  /// it was cancelled. A new model is saved in the project; with
+  /// [intoModelJson] nothing is saved and the result is that model with the
+  /// tables as they are now. [job] is a number the caller chose, for
+  /// [cancelModelImport].
+  Stream<ModelImportEventDto> importModelFromConnection(
+    int job,
+    String connectionId,
+    String database,
+    List<TableRefDto> tables,
+    String name, {
+    String? intoModelJson,
+  });
+  Future<void> cancelModelImport(int job);
 
   // Pipelines: documents in the project as JSON; runs execute a published
   // version in the background and are followed through their history.
@@ -243,7 +323,10 @@ abstract interface class Engine {
   Future<void> savePipeline(String pipelineJson);
   Future<void> deletePipeline(String id);
   Future<String> importPipelineFile(String path);
-  Future<void> exportPipelineFile(String pipelineJson, String path);
+
+  /// Refuses an existing file unless [overwrite] says that the person agreed
+  /// to replace it.
+  Future<void> exportPipelineFile(String pipelineJson, String path, {bool overwrite = false});
   Future<List<PipelineIssueDto>> validatePipeline(String pipelineJson);
 
   /// What a run of the pipeline from the editor needs the person to approve
@@ -375,16 +458,86 @@ abstract interface class Engine {
   /// Cut Python kernels and scripts off from the network even when the app is online (offline mode always does).
   Future<PythonStatusDto> pythonSetBlockNetwork(bool blocked);
   Future<List<PythonEnvDto>> pythonEnvs();
-  Future<PythonEnvDto> pythonEnvCreate(String name, {required bool inherit});
   Future<List<PythonPackageDto>> pythonEnvPackages(String name);
+  Future<void> pythonEnvSetNote(String name, String note);
 
-  /// Install wheel files, or a requirements file from local folders. Nothing is downloaded.
-  Future<String> pythonEnvInstall(String name, {List<String> wheels, String? requirements, List<String> findLinks});
-  Future<void> pythonEnvUninstall(String name, String package);
-  Future<void> pythonEnvExport(String name, String path);
+  /// Goes on using an environment whose Python changed.
+  Future<void> pythonEnvAcceptBase(String name);
+
+  /// Refuses an existing file unless [overwrite] says that the person agreed
+  /// to replace it.
+  Future<void> pythonEnvExport(String name, String path, {bool overwrite = false});
 
   /// Moves the environment aside (never erased); returns where it went.
   Future<String> pythonEnvRetire(String name);
+
+  /// Environments that were moved aside. [pythonEnvErase] is final; its
+  /// [typedName] must be the environment's name. It returns the bytes freed.
+  Future<List<PythonDeletedEnvDto>> pythonEnvsDeleted();
+  Future<PythonEnvDto> pythonEnvRestore(String id);
+  Future<int> pythonEnvErase(String id, {required String typedName});
+
+  /// Copies of the app's own Python kept for environments; one that is not
+  /// used can be removed (returns the bytes freed).
+  Future<List<PythonRuntimeCopyDto>> pythonRuntimeCopies();
+  Future<int> pythonRuntimeCopyRemove(String id);
+
+  /// Pythons on this computer, found only when asked for.
+  Future<List<PythonCandidateDto>> pythonDiscover();
+
+  /// The environments the open project describes, or for whose names one of
+  /// this computer's was chosen ([pythonEnvBind]; null: the one of that name).
+  /// Names that only its notebooks use are not among them.
+  Future<List<PythonProjectEnvDto>> pythonProjectEnvs();
+  Future<void> pythonEnvBind(String declared, String? local);
+
+  /// Describes the environment in the project. Without [replace] a
+  /// description that is there stays, and `written` is false.
+  Future<PythonEnvSavedDto> pythonEnvSaveToProject(String name, {bool replace = false});
+
+  // Operations on environments. [op] is a number the caller chose, for
+  // [pythonOpCancel]. Each stream ends with one event of kind `done`, `plan`,
+  // `failed`, `cancelled` or `copy_needed`. Nothing is downloaded.
+  Stream<PythonOpEventDto> pythonEnvCreate(int op, PythonNewEnvDto spec);
+  Stream<PythonOpEventDto> pythonEnvRecreate(
+    int op,
+    String name, {
+    String? base,
+    required bool inherit,
+    required bool sameVersions,
+    bool copyRuntime = false,
+    List<String> findLinks = const <String>[],
+  });
+  Stream<PythonOpEventDto> pythonEnvDuplicate(int op, String from, String to, {List<String> findLinks = const <String>[]});
+
+  /// What a change of packages would do; [pythonApply] makes it.
+  Stream<PythonOpEventDto> pythonPlan(int op, PythonPlanRequestDto request);
+  Stream<PythonOpEventDto> pythonApply(int op, String planId);
+  Future<void> pythonOpCancel(int op);
+
+  /// Stops every operation; false when one still runs after [timeout].
+  Future<bool> pythonOpsStop(Duration timeout);
+
+  // Where the data is, and moving the data of an earlier version. Plan and
+  // move come before [init]; the engine refuses a move after it.
+  Future<StorageInfoDto> storageInfo();
+
+  /// The folder for new projects; null goes back to the default.
+  Future<StorageInfoDto> setProjectsDir(String? dir);
+
+  /// The move there is to offer, or null.
+  Future<RelocationPlanDto?> relocationPlan();
+  Stream<RelocationProgressDto> runRelocation();
+  Future<void> cancelRelocation();
+
+  /// Offers the move again when the app starts next.
+  Future<void> retryRelocationAtNextStart();
+
+  /// Deletes what attempts copied so far, so that the next one begins anew.
+  /// Returns the copies of projects that are in the new projects folder
+  /// already: they stay, because they may have been used since.
+  Future<List<String>> relocationStartOver();
+  Future<void> acknowledgeRelocation();
   Future<List<NotebookSummaryDto>> notebooksList();
   Future<NotebookDocDto> notebookCreate(String name);
   Future<NotebookDocDto> notebookOpen(String path);
@@ -392,7 +545,12 @@ abstract interface class Engine {
   /// Returns whether the notebook is (still) trusted, and its fingerprint for
   /// the next save: trust is kept only when the notebook's fingerprint (as
   /// last opened or saved) is the trusted file's.
-  Future<NotebookSavedDto> notebookSave(NotebookDocDto notebook);
+  ///
+  /// When something else changed the file since the app last read or wrote
+  /// it, nothing is saved and the result says `conflict`. With [overwrite]
+  /// it is saved after a copy of the other version went to the notebooks'
+  /// history folder.
+  Future<NotebookSavedDto> notebookSave(NotebookDocDto notebook, {bool overwrite = false});
 
   /// Trusts the notebook on disk if its code and parameters are those of
   /// [notebook], the document that was shown.
@@ -418,6 +576,14 @@ abstract interface class Engine {
   Future<void> kernelInputReply(int id, String value);
   Stream<CellEventDto> kernelExecute(int id, String code, {String? warehouse, String paramsJson = '{}'});
   Future<SqlCellResultDto> notebookRunSql(String notebook, String? warehouse, String sql);
+
+  /// Stops the SQL cell that runs in [warehouse]; it ends with an error that
+  /// says so.
+  Future<void> notebookCancelSql(String warehouse);
+
+  /// Compares the Python that came with the app with what was packaged.
+  /// [full] reads every file, which takes a while.
+  Future<PythonIntegrityDto> pythonIntegrity({required bool full});
 
   // Schedules: triggers that run a pinned version of a pipeline while the
   // app is open. Definitions cross as JSON (see `hds_scheduler::TriggerDefinition`).
@@ -594,7 +760,10 @@ abstract interface class Engine {
   Future<void> saveRecipe(String recipeJson);
   Future<void> deleteRecipe(String id);
   Future<String> importRecipeFile(String path);
-  Future<void> exportRecipeFile(String recipeJson, String path);
+
+  /// Refuses an existing file unless [overwrite] says that the person agreed
+  /// to replace it.
+  Future<void> exportRecipeFile(String recipeJson, String path, {bool overwrite = false});
   Future<List<PrepStepStateDto>> prepAnalyze(int session, String recipeJson);
   Future<SqlResultDto> prepPreview(int session, String recipeJson, int step, int limit);
   Future<int> prepCount(int session, String recipeJson, int step);
@@ -627,6 +796,23 @@ abstract interface class Engine {
 /// [Engine] backed by the Rust library through flutter_rust_bridge.
 class BridgeEngine implements Engine {
   const BridgeEngine();
+
+  @override
+  Future<void> load() async {
+    // The only way to ask: a second init throws, and the integration tests
+    // load the library themselves first.
+    // ignore: invalid_use_of_internal_member
+    if (!RustLib.instance.initialized) {
+      await RustLib.init();
+    }
+  }
+
+  @override
+  StartupProgressDto startupProgress() => rust.startupProgress();
+  @override
+  Future<StartupPathsDto> startupPaths({String? dataDirOverride}) => rust.startupPaths(dataDirOverride: dataDirOverride);
+  @override
+  Future<void> recordStartup(List<StartupStageDto> stages) => rust.recordStartup(stages: stages);
 
   @override
   AppInfo appInfo() => rust.appInfo();
@@ -817,6 +1003,8 @@ class BridgeEngine implements Engine {
   Future<TestResultDto> testConnection(ConnectionSettingsDto settings, {String? password, String? profileId}) =>
       rust.testConnection(settings: settings, password: password, profileId: profileId);
   @override
+  bool sameCredentialEndpoint(ConnectionSettingsDto a, ConnectionSettingsDto b) => rust.sameCredentialEndpoint(a: a, b: b);
+  @override
   Future<ConnectResultDto> connect(String id, {String? password, bool savePassword = false, String passwordStore = 'os'}) =>
       rust.connect(id: id, password: password, savePassword: savePassword, passwordStore: passwordStore);
   @override
@@ -842,7 +1030,7 @@ class BridgeEngine implements Engine {
   Future<QueryResultDto> executeOnConnection(String id, String? database, String sql, int maxRows) =>
       rust.executeOnConnection(id: id, database: database, sql: sql, maxRows: maxRows);
   @override
-  Future<List<String>> destructiveStatementKinds(String sql) => rust.destructiveStatementKinds(sql: sql);
+  Future<List<String>> destructiveStatementKinds(String sql, {String? driver}) => rust.destructiveStatementKinds(sql: sql, driver: driver);
   @override
   Future<void> cancelConnectionWork(String id) => rust.cancelConnectionWork(id: id);
   @override
@@ -882,7 +1070,8 @@ class BridgeEngine implements Engine {
   @override
   Future<String> importModelFile(String path) => rust.importModelFile(path: path);
   @override
-  Future<void> exportModelFile(String modelJson, String path) => rust.exportModelFile(modelJson: modelJson, path: path);
+  Future<void> exportModelFile(String modelJson, String path, {bool overwrite = false}) =>
+      rust.exportModelFile(modelJson: modelJson, path: path, overwrite: overwrite);
   @override
   Future<List<ModelIssueDto>> validateModel(String modelJson) => rust.validateModel(modelJson: modelJson);
   @override
@@ -905,13 +1094,66 @@ class BridgeEngine implements Engine {
   Future<List<RelationshipSuggestionDto>> suggestModelRelationships(String modelJson) =>
       rust.suggestModelRelationships(modelJson: modelJson);
   @override
+  Future<DataCheckDto> checkModelRelationship(
+    String connectionId,
+    String database,
+    String modelJson,
+    RelationshipSuggestionDto suggestion, {
+    int sample = 1000,
+  }) => rust.checkModelRelationship(
+    connectionId: connectionId,
+    database: database,
+    modelJson: modelJson,
+    suggestion: suggestion,
+    sample: sample,
+  );
+  @override
+  Future<List<String>> modelBridgeCandidates(String modelJson) => rust.modelBridgeCandidates(modelJson: modelJson);
+  @override
+  Future<List<ModelDialectDto>> listModelDialects() => rust.listModelDialects();
+  @override
+  ColumnTypeDdlDto? columnTypeDdl(String dataType, {String? native, required String dialect}) =>
+      rust.columnTypeDdl(dataType: dataType, native: native, dialect: dialect);
+  @override
+  Future<ConvertResultDto> convertModelTypes(String modelJson, String dialect) =>
+      rust.convertModelTypes(modelJson: modelJson, dialect: dialect);
+  @override
+  Future<ModelExportDto> exportModelText(String modelJson, String format, {List<String>? entityIds}) =>
+      rust.exportModelText(modelJson: modelJson, format: format, entityIds: entityIds);
+  @override
+  Future<List<String>> exportModelTextFile(
+    String modelJson,
+    String format,
+    String path, {
+    List<String>? entityIds,
+    bool overwrite = false,
+  }) => rust.exportModelTextFile(modelJson: modelJson, format: format, entityIds: entityIds, path: path, overwrite: overwrite);
+  @override
   Future<String> autoLayoutModel(String modelJson) => rust.autoLayoutModel(modelJson: modelJson);
   @override
   Future<String> resolveModelManyToMany(String modelJson, String relationshipId) =>
       rust.resolveModelManyToMany(modelJson: modelJson, relationshipId: relationshipId);
   @override
-  Future<ReverseResultDto> reverseEngineerModel(String connectionId, String database, String? schema, String name) =>
+  Future<ModelImportResultDto> reverseEngineerModel(String connectionId, String database, String? schema, String name) =>
       rust.reverseEngineerModel(connectionId: connectionId, database: database, schema: schema, name: name);
+  @override
+  Stream<ModelImportEventDto> importModelFromConnection(
+    int job,
+    String connectionId,
+    String database,
+    List<TableRefDto> tables,
+    String name, {
+    String? intoModelJson,
+  }) => rust.importModelFromConnection(
+    job: job,
+    connectionId: connectionId,
+    database: database,
+    tables: tables,
+    name: name,
+    intoModelJson: intoModelJson,
+  );
+  @override
+  Future<void> cancelModelImport(int job) => rust.cancelModelImport(job: job);
 
   @override
   Future<List<PipelineSummaryDto>> listPipelines() => rust.listPipelines();
@@ -932,7 +1174,8 @@ class BridgeEngine implements Engine {
   Future<String> importPipelineFile(String path) => rust.importPipelineFile(path: path);
 
   @override
-  Future<void> exportPipelineFile(String pipelineJson, String path) => rust.exportPipelineFile(pipelineJson: pipelineJson, path: path);
+  Future<void> exportPipelineFile(String pipelineJson, String path, {bool overwrite = false}) =>
+      rust.exportPipelineFile(pipelineJson: pipelineJson, path: path, overwrite: overwrite);
 
   @override
   Future<List<PipelineIssueDto>> validatePipeline(String pipelineJson) => rust.validatePipeline(pipelineJson: pipelineJson);
@@ -1131,7 +1374,8 @@ class BridgeEngine implements Engine {
   @override
   Future<String> importRecipeFile(String path) => rust.importRecipeFile(path: path);
   @override
-  Future<void> exportRecipeFile(String recipeJson, String path) => rust.exportRecipeFile(recipeJson: recipeJson, path: path);
+  Future<void> exportRecipeFile(String recipeJson, String path, {bool overwrite = false}) =>
+      rust.exportRecipeFile(recipeJson: recipeJson, path: path, overwrite: overwrite);
   @override
   Future<List<PrepStepStateDto>> prepAnalyze(int session, String recipeJson) =>
       rust.prepAnalyze(sessionId: session, recipeJson: recipeJson);
@@ -1173,22 +1417,83 @@ class BridgeEngine implements Engine {
   @override
   Future<List<PythonEnvDto>> pythonEnvs() => rust.pythonEnvs();
   @override
-  Future<PythonEnvDto> pythonEnvCreate(String name, {required bool inherit}) => rust.pythonEnvCreate(name: name, inherit: inherit);
-  @override
   Future<List<PythonPackageDto>> pythonEnvPackages(String name) => rust.pythonEnvPackages(name: name);
   @override
-  Future<String> pythonEnvInstall(
-    String name, {
-    List<String> wheels = const <String>[],
-    String? requirements,
-    List<String> findLinks = const <String>[],
-  }) => rust.pythonEnvInstall(name: name, wheels: wheels, requirements: requirements, findLinks: findLinks);
+  Future<void> pythonEnvSetNote(String name, String note) => rust.pythonEnvSetNote(name: name, note: note);
   @override
-  Future<void> pythonEnvUninstall(String name, String package) => rust.pythonEnvUninstall(name: name, package: package);
+  Future<void> pythonEnvAcceptBase(String name) => rust.pythonEnvAcceptBase(name: name);
   @override
-  Future<void> pythonEnvExport(String name, String path) => rust.pythonEnvExport(name: name, path: path);
+  Future<void> pythonEnvExport(String name, String path, {bool overwrite = false}) =>
+      rust.pythonEnvExport(name: name, path: path, overwrite: overwrite);
   @override
   Future<String> pythonEnvRetire(String name) => rust.pythonEnvRetire(name: name);
+  @override
+  Future<List<PythonDeletedEnvDto>> pythonEnvsDeleted() => rust.pythonEnvsDeleted();
+  @override
+  Future<PythonEnvDto> pythonEnvRestore(String id) => rust.pythonEnvRestore(id: id);
+  @override
+  Future<int> pythonEnvErase(String id, {required String typedName}) => rust.pythonEnvErase(id: id, typedName: typedName);
+  @override
+  Future<List<PythonRuntimeCopyDto>> pythonRuntimeCopies() => rust.pythonRuntimeCopies();
+  @override
+  Future<int> pythonRuntimeCopyRemove(String id) => rust.pythonRuntimeCopyRemove(id: id);
+  @override
+  Future<List<PythonCandidateDto>> pythonDiscover() => rust.pythonDiscover();
+  @override
+  Future<List<PythonProjectEnvDto>> pythonProjectEnvs() => rust.pythonProjectEnvs();
+  @override
+  Future<void> pythonEnvBind(String declared, String? local) => rust.pythonEnvBind(declared: declared, local: local);
+  @override
+  Future<PythonEnvSavedDto> pythonEnvSaveToProject(String name, {bool replace = false}) =>
+      rust.pythonEnvSaveToProject(name: name, replace: replace);
+  @override
+  Stream<PythonOpEventDto> pythonEnvCreate(int op, PythonNewEnvDto spec) => rust.pythonEnvCreate(op: op, spec: spec);
+  @override
+  Stream<PythonOpEventDto> pythonEnvRecreate(
+    int op,
+    String name, {
+    String? base,
+    required bool inherit,
+    required bool sameVersions,
+    bool copyRuntime = false,
+    List<String> findLinks = const <String>[],
+  }) => rust.pythonEnvRecreate(
+    op: op,
+    name: name,
+    base: base,
+    inherit: inherit,
+    sameVersions: sameVersions,
+    copyRuntime: copyRuntime,
+    findLinks: findLinks,
+  );
+  @override
+  Stream<PythonOpEventDto> pythonEnvDuplicate(int op, String from, String to, {List<String> findLinks = const <String>[]}) =>
+      rust.pythonEnvDuplicate(op: op, from: from, to: to, findLinks: findLinks);
+  @override
+  Stream<PythonOpEventDto> pythonPlan(int op, PythonPlanRequestDto request) => rust.pythonPlan(op: op, request: request);
+  @override
+  Stream<PythonOpEventDto> pythonApply(int op, String planId) => rust.pythonApply(op: op, planId: planId);
+  @override
+  Future<void> pythonOpCancel(int op) => rust.pythonOpCancel(op: op);
+  @override
+  Future<bool> pythonOpsStop(Duration timeout) => rust.pythonOpsStop(timeoutMs: timeout.inMilliseconds);
+
+  @override
+  Future<StorageInfoDto> storageInfo() => rust.storageInfo();
+  @override
+  Future<StorageInfoDto> setProjectsDir(String? dir) => rust.setProjectsDir(dir: dir);
+  @override
+  Future<RelocationPlanDto?> relocationPlan() => rust.relocationPlan();
+  @override
+  Stream<RelocationProgressDto> runRelocation() => rust.runRelocation();
+  @override
+  Future<void> cancelRelocation() => rust.cancelRelocation();
+  @override
+  Future<void> retryRelocationAtNextStart() => rust.retryRelocationAtNextStart();
+  @override
+  Future<List<String>> relocationStartOver() => rust.relocationStartOver();
+  @override
+  Future<void> acknowledgeRelocation() => rust.acknowledgeRelocation();
   @override
   Future<List<NotebookSummaryDto>> notebooksList() => rust.notebooksList();
   @override
@@ -1196,7 +1501,12 @@ class BridgeEngine implements Engine {
   @override
   Future<NotebookDocDto> notebookOpen(String path) => rust.notebookOpen(path: path);
   @override
-  Future<NotebookSavedDto> notebookSave(NotebookDocDto notebook) => rust.notebookSave(notebook: notebook);
+  Future<NotebookSavedDto> notebookSave(NotebookDocDto notebook, {bool overwrite = false}) =>
+      rust.notebookSave(notebook: notebook, overwrite: overwrite);
+  @override
+  Future<void> notebookCancelSql(String warehouse) => rust.notebookCancelSql(warehouse: warehouse);
+  @override
+  Future<PythonIntegrityDto> pythonIntegrity({required bool full}) => rust.pythonIntegrity(full: full);
   @override
   Future<void> notebookTrust(NotebookDocDto notebook) => rust.notebookTrust(notebook: notebook);
 

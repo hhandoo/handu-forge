@@ -65,4 +65,4 @@ Consequential actions are recorded in `app.sqlite` (ADR-0034): category, action,
 
 ## Logging
 
-Logs are local, JSON, rotated daily (14 files). Default level `info`, adjustable with `HDS_LOG`. Query text and cell values are not logged; secrets are never logged. Libraries that could log SQL, server notices, hosts or headers (`tokio-postgres`, `mysql`, `rustls`, `ureq`, `hyper`, `git2`, `duckdb`, `rusqlite`, ZeroMQ) write warnings and errors only, whatever `HDS_LOG` says (HDS-078). The data, log and cache folders are the user's alone (0700 on Unix). There is no upload mechanism.
+Logs are local, JSON, rotated daily (14 files). Default level `info`, adjustable with `HDS_LOG`. Query text and cell values are not logged; secrets are never logged. Libraries that could log SQL, server notices, hosts or headers (`tokio-postgres`, `mysql`, `rustls`, `ureq`, `hyper`, `git2`, `duckdb`, `rusqlite`, ZeroMQ) write warnings and errors only, whatever `HDS_LOG` says (HDS-078). The settings, data, state, log and cache folders are the user's alone (0700 on Unix). There is no upload mechanism.

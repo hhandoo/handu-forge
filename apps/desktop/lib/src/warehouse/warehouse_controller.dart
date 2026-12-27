@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app/app_controller.dart';
 import '../engine/engine.dart';
+import '../explorer/workspace_parts.dart' show countLabel;
 
 /// What the right side of the Warehouse workspace shows.
 enum WarehouseTab { data, sql, loads, backups, storage }
@@ -311,7 +312,7 @@ class WarehouseController extends ChangeNotifier {
       await _run(
         'Creating table…',
         () => engine.warehouseCreateTable(current!, schema, table.trim(), query),
-        done: (int n) => 'Created table $schema.${table.trim()} with $n row(s)',
+        done: (int n) => 'Created table $schema.${table.trim()} with ${countLabel(n, 'row')}',
       ) !=
       null;
 
@@ -408,7 +409,7 @@ class WarehouseController extends ChangeNotifier {
       }
       sqlResult = r;
       if (r.cancelled) {
-        app.notify('The query was cancelled');
+        app.notify('The query was canceled');
       }
     } catch (e) {
       if (_disposed || current != name) {

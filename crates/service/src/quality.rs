@@ -15,11 +15,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hds_file_engine::sql_refs::SqlDialect;
+use hds_file_engine::sql_traits::SqlTraits;
 use hds_governance::quality::pipeline::{PipelineChecks, started_by};
 use hds_governance::quality::{
     ConnectionSource, Location, PythonFound, QualitySource, Sources, Status, WarehouseSource,
-    dialect_of, run_for_pipeline,
+    run_for_pipeline,
 };
 use hds_runtime::{ActivityContext, FailOn};
 use hds_warehouse::{Interrupter, Warehouse, WarehouseStore};
@@ -159,8 +159,8 @@ impl InUse {
 struct RunWarehouse(Arc<dyn WarehouseHandle>);
 
 impl QualitySource for RunWarehouse {
-    fn dialect(&self) -> SqlDialect {
-        SqlDialect::Duckdb
+    fn sql(&self) -> SqlTraits {
+        SqlTraits::DUCKDB
     }
 
     fn read(
@@ -190,7 +190,7 @@ struct RunConnection {
     connections: Arc<dyn Connections>,
     id: String,
     database: String,
-    dialect: SqlDialect,
+    sql: SqlTraits,
 }
 
 impl RunConnection {
@@ -211,8 +211,8 @@ impl RunConnection {
 }
 
 impl QualitySource for RunConnection {
-    fn dialect(&self) -> SqlDialect {
-        self.dialect
+    fn sql(&self) -> SqlTraits {
+        self.sql
     }
 
     fn read(
@@ -278,7 +278,7 @@ impl RunSources {
                     connections: self.connections.clone(),
                     id,
                     database: database.clone(),
-                    dialect: dialect_of(driver),
+                    sql: driver.sql(),
                 }))
             }
         }
@@ -370,7 +370,7 @@ pub(crate) fn verdict(
         named.push(format!("and {} more", failing.len() - NAMED));
     }
     let mut message = format!(
-        "{} of {} data-quality rules did not pass: {} (quality run {}; see Catalogue, Quality)",
+        "{} of {} data-quality rules did not pass: {} (quality run {}; see Catalog, Quality)",
         failing.len(),
         c.total(),
         named.join(", "),
@@ -486,7 +486,7 @@ mod tests {
         assert_eq!(
             verdict(&warned, FailOn::Warning).expect_err("fails"),
             "1 of 2 data-quality rules did not pass: \"rule 1\" warned (quality run 9; see \
-             Catalogue, Quality)"
+             Catalog, Quality)"
         );
     }
 

@@ -9,6 +9,7 @@ import '../pipelines/pipelines_controller.dart';
 import '../source_control/source_control_controller.dart';
 import '../platform/file_dialogs.dart';
 import '../prep/prep_controller.dart';
+import '../python/python_controller.dart';
 import '../sql_studio/sql_studio_controller.dart';
 import '../updates/update_controller.dart';
 import '../notebooks/notebook_controller.dart';
@@ -34,6 +35,7 @@ class AppScope extends InheritedWidget {
     required this.sourceControl,
     required this.warehouse,
     required this.notebooks,
+    required this.python,
     required this.scheduler,
     required this.catalog,
     required this.openTabs,
@@ -54,6 +56,7 @@ class AppScope extends InheritedWidget {
   final SourceControlController sourceControl;
   final WarehouseController warehouse;
   final NotebookController notebooks;
+  final PythonController python;
   final SchedulerController scheduler;
   final CatalogController catalog;
   final OpenTabsKeeper openTabs;
@@ -82,6 +85,7 @@ class AppScope extends InheritedWidget {
       sourceControl != oldWidget.sourceControl ||
       warehouse != oldWidget.warehouse ||
       notebooks != oldWidget.notebooks ||
+      python != oldWidget.python ||
       scheduler != oldWidget.scheduler ||
       catalog != oldWidget.catalog ||
       openTabs != oldWidget.openTabs ||

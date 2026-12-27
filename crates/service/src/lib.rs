@@ -6,6 +6,7 @@
 //!   reads.
 //! - [`notebook`]: its notebook activity (a trusted notebook in a fresh
 //!   kernel).
+//! - [`python_setup`]: which Python and which environment those use.
 //! - [`unattended`]: connections a run opens without the app (only those
 //!   the user allowed; passwords from the OS vault only).
 //! - [`review`]: what a run from the editor carries out only once the
@@ -20,6 +21,7 @@ pub mod daemon;
 pub mod events;
 pub mod ipc;
 pub mod notebook;
+pub mod python_setup;
 pub mod quality;
 pub mod review;
 pub mod systemd;
@@ -32,9 +34,10 @@ pub use activities::{
 pub use conditions::SqlConditions;
 pub use ipc::{Client, IpcError, RuntimeDir};
 pub use notebook::NotebookSetup;
+pub use python_setup::{BasePython, Bindings, ProjectEnvironment, PythonSource, base_python};
 pub use quality::{RunWarehouses, WarehouseHandle, WarehouseWork, Warehouses};
 pub use review::{ApprovalStore, ReviewItem, RunApproval};
-pub use systemd::{ServiceStatus, StartMode, SystemdUser};
+pub use systemd::{ServiceStatus, StartMode, SystemdUser, UnitState};
 pub use unattended::{
     PREF_UNATTENDED, UnattendedConnections, allowed_connections, set_connection_allowed,
 };

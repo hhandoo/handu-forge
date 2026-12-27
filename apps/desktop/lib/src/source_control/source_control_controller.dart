@@ -5,6 +5,9 @@ import 'package:material_ui/material_ui.dart';
 import '../app/app_controller.dart';
 import '../engine/engine.dart';
 
+/// "1 file", "3 files".
+String countOf(int n, String noun) => '$n $noun${n == 1 ? '' : 's'}';
+
 /// Which list the Source Control workspace shows.
 enum ScmView { changes, history, branches, stashes, remotes }
 
@@ -27,6 +30,9 @@ class SourceControlController extends ChangeNotifier {
   GitStatusDto? status;
   bool loading = false;
   bool loaded = false;
+
+  /// Why the state could not be read, while there is no repository to show.
+  String? error;
 
   /// The running operation ("Pushing…"), if any.
   String? busy;
@@ -56,6 +62,7 @@ class SourceControlController extends ChangeNotifier {
 
   String? _projectPath;
   int _diffSeq = 0;
+  int _logSeq = 0;
   bool _disposed = false;
 
   bool get hasProject => app.project != null;
@@ -93,7 +100,9 @@ class SourceControlController extends ChangeNotifier {
 
   void _clear() {
     status = null;
+    loading = false;
     loaded = false;
+    error = null;
     selectedPath = null;
     diff = null;
     conflict = null;
@@ -107,7 +116,9 @@ class SourceControlController extends ChangeNotifier {
     commitDiff = null;
     branches = <GitBranchDto>[];
     stashes = <GitStashDto>[];
+    diffLoading = false;
     _diffSeq++;
+    _logSeq++;
   }
 
   void setView(ScmView v) {
@@ -135,16 +146,26 @@ class SourceControlController extends ChangeNotifier {
       _notify();
       return;
     }
+    // Another project may be opened meanwhile. Its own refresh answers then.
+    final project = _projectPath;
+    bool stale() => _disposed || _projectPath != project;
     loading = true;
     _notify();
     try {
-      status = await engine.gitStatus();
-      if (_disposed) {
+      final st = await engine.gitStatus();
+      if (stale()) {
         return;
       }
-      if (status!.isRepository) {
-        branches = await engine.gitBranches();
-        stashes = await engine.gitStashes();
+      status = st;
+      error = null;
+      if (st.isRepository) {
+        final b = await engine.gitBranches();
+        final s = await engine.gitStashes();
+        if (stale()) {
+          return;
+        }
+        branches = b;
+        stashes = s;
       }
       // Keep the selection only while the file still has changes.
       final sel = selectedPath;
@@ -155,32 +176,43 @@ class SourceControlController extends ChangeNotifier {
       } else if (sel != null) {
         unawaited(_loadDiff());
       }
-      if (logLoaded) {
+      if (logLoaded || (view == ScmView.history && isRepository)) {
         unawaited(loadLog());
       }
     } catch (e) {
-      app.notify('Could not read the source control state: ${describeError(e)}', isError: true);
+      if (!stale()) {
+        if (!isRepository) {
+          error = describeError(e);
+        }
+        app.notify('Could not read the source control state: ${describeError(e)}', isError: true);
+      }
     } finally {
-      loading = false;
-      loaded = true;
-      _notify();
+      if (!stale()) {
+        loading = false;
+        loaded = true;
+        _notify();
+      }
     }
   }
 
   /// Runs [op] as the one operation in progress, then refreshes. Returns its
   /// result, or null if it failed (the error is in the Messages panel).
-  Future<T?> _run<T>(String label, Future<T> Function() op, {String? done, bool refreshAfter = true}) async {
+  /// [changesFiles] says that [op] writes files of the project, so what is
+  /// open must be saved before it and read again after it.
+  Future<T?> _run<T>(String label, Future<T> Function() op, {String? done, bool refreshAfter = true, bool changesFiles = false}) async {
     if (busy != null) {
       return null;
     }
     busy = label;
     _notify();
     try {
-      final out = await op();
+      final out = changesFiles ? await app.changeFiles(op) : await op();
       if (done != null) {
         app.notify(done);
       }
       return out;
+    } on ProjectChangeCancelled {
+      return null; // The person was told why.
     } catch (e) {
       app.notify(describeError(e), isError: true);
       return null;
@@ -216,6 +248,7 @@ class SourceControlController extends ChangeNotifier {
   Future<void> discard(List<String> paths) => _run(
     'Discarding…',
     () => engine.gitDiscard(paths),
+    changesFiles: true,
     done: paths.length == 1 ? 'Changes to ${paths.single} discarded' : 'Changes discarded',
   );
 
@@ -269,7 +302,10 @@ class SourceControlController extends ChangeNotifier {
     final text = message.trim();
     final r = await _run('Committing…', () => engine.gitCommit(text, acceptWarnings: acceptWarnings));
     if (r?.commit != null) {
-      message = '';
+      // What was typed while the commit ran belongs to the next one.
+      if (message.trim() == text) {
+        message = '';
+      }
       app.notify('Committed ${r!.commit!.shortId}: ${r.commit!.summary}');
       _notify();
     }
@@ -278,10 +314,12 @@ class SourceControlController extends ChangeNotifier {
 
   // ---- history -------------------------------------------------------------------------
 
+  /// The latest call wins, so a page is never added twice.
   Future<void> loadLog({bool more = false}) async {
+    final seq = ++_logSeq;
     try {
       final page = await engine.gitLog(skip: more ? log.length : 0, limit: logPage);
-      if (_disposed) {
+      if (_disposed || seq != _logSeq) {
         return;
       }
       log = more ? <GitCommitDto>[...log, ...page] : page;
@@ -294,6 +332,9 @@ class SourceControlController extends ChangeNotifier {
         commitDiff = null;
       }
     } catch (e) {
+      if (_disposed || seq != _logSeq) {
+        return;
+      }
       logLoaded = true;
       app.notify('Could not read the history: ${describeError(e)}', isError: true);
     }
@@ -342,20 +383,26 @@ class SourceControlController extends ChangeNotifier {
   // ---- branches and merges -------------------------------------------------------------
 
   Future<bool> createBranch(String name, {String? from, bool checkout = true}) async =>
-      await _run('Creating the branch…', () async {
-        await engine.gitCreateBranch(name.trim(), from: from, checkout: checkout);
-        return true;
-      }, done: checkout ? 'Switched to the new branch ${name.trim()}' : 'Branch ${name.trim()} created') ??
+      await _run(
+        'Creating the branch…',
+        () async {
+          await engine.gitCreateBranch(name.trim(), from: from, checkout: checkout);
+          return true;
+        },
+        changesFiles: checkout,
+        done: checkout ? 'Switched to the new branch ${name.trim()}' : 'Branch ${name.trim()} created',
+      ) ??
       false;
 
-  Future<void> checkout(String name) => _run('Switching branch…', () => engine.gitCheckout(name), done: 'Switched to $name');
+  Future<void> checkout(String name) =>
+      _run('Switching branch…', () => engine.gitCheckout(name), changesFiles: true, done: 'Switched to $name');
 
   /// The page confirms first; [force] deletes a branch that is not merged.
   Future<void> deleteBranch(String name, {bool force = false}) =>
       _run('Deleting the branch…', () => engine.gitDeleteBranch(name, force: force), done: 'Branch $name deleted');
 
   Future<GitMergeDto?> merge(String branch) async {
-    final r = await _run('Merging…', () => engine.gitMerge(branch));
+    final r = await _run('Merging…', () => engine.gitMerge(branch), changesFiles: true);
     if (r != null) {
       _reportMerge(r, 'Merge of $branch');
     }
@@ -372,24 +419,29 @@ class SourceControlController extends ChangeNotifier {
         app.notify('$what: merged');
       case 'conflicts':
         view = ScmView.changes;
-        app.notify('$what stopped with ${r.conflicts.length} conflict(s); resolve them, then commit', isError: true);
+        app.notify('$what stopped with ${countOf(r.conflicts.length, 'conflict')}; resolve, then commit', isError: true);
     }
   }
 
   Future<void> resolve(String path, String how) =>
-      _run('Resolving…', () => engine.gitResolve(path, how), done: 'Conflict in $path resolved');
+      _run('Resolving…', () => engine.gitResolve(path, how), changesFiles: true, done: 'Conflict in $path resolved');
 
   /// The page confirms first: the merged changes are lost.
-  Future<void> abortMerge() => _run('Aborting the merge…', engine.gitAbortMerge, done: 'Merge aborted');
+  Future<void> abortMerge() => _run('Aborting the merge…', engine.gitAbortMerge, changesFiles: true, done: 'Merge aborted');
 
   // ---- stashes -------------------------------------------------------------------------
 
-  Future<void> stashSave(String message, {bool includeUntracked = true}) =>
-      _run('Stashing…', () => engine.gitStashSave(message, includeUntracked: includeUntracked), done: 'Changes stashed');
+  Future<void> stashSave(String message, {bool includeUntracked = true}) => _run(
+    'Stashing…',
+    () => engine.gitStashSave(message, includeUntracked: includeUntracked),
+    changesFiles: true,
+    done: 'Changes stashed',
+  );
 
   Future<void> stashApply(int index, {required bool pop}) => _run(
     pop ? 'Popping the stash…' : 'Applying the stash…',
     () => engine.gitStashApply(index, pop: pop),
+    changesFiles: true,
     done: pop ? 'Stash popped' : 'Stash applied',
   );
 
@@ -425,7 +477,7 @@ class SourceControlController extends ChangeNotifier {
   Future<void> fetch(String remote) => _run('Fetching from $remote…', () => engine.gitFetch(remote), done: 'Fetched from $remote');
 
   Future<GitMergeDto?> pull(String remote) async {
-    final r = await _run('Pulling from $remote…', () => engine.gitPull(remote));
+    final r = await _run('Pulling from $remote…', () => engine.gitPull(remote), changesFiles: true);
     if (r != null) {
       _reportMerge(r, 'Pull from $remote');
     }

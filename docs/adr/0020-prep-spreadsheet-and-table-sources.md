@@ -32,8 +32,8 @@ Constraints:
    - `cancel_connection_work` stops it.
 4. **Typed, without losing values.**
    - Rows are appended as text to a loading table.
-   - Each column is then cast to the DuckDB type its source type maps to (BOOLEAN, BIGINT, DOUBLE, DATE, TIMESTAMP; anything else stays text).
-   - A column with any value that does not cast stays text. The engine reports it in `StagedSourceDto.text_columns`.
+   - Each column is then cast to the DuckDB type its source type maps to (BOOLEAN, BIGINT, UBIGINT, DECIMAL, DOUBLE, DATE, TIMESTAMP, TIMESTAMP_NS; anything else stays text).
+   - A column with any value that does not cast, or that the cast would change, stays text. The engine reports it in `StagedSourceDto.text_columns`.
 5. **When copies are refreshed.** A copy is kept until its fingerprint changes:
    - for a sheet: path, sheet, size and modification time;
    - for a table: connection, database, schema and name.

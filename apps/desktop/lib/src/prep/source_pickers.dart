@@ -97,19 +97,23 @@ class _SheetDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SimpleDialog(
-      title: Text('Which sheet of $file?'),
-      children: <Widget>[
-        for (final s in sheets)
-          SimpleDialogOption(
-            key: ValueKey<String>('sheet-$s'),
-            onPressed: () => Navigator.pop(context, s),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: HdsSpace.xs),
-              child: Text(s),
+    return HdsDialog(
+      title: 'Which sheet of $file?',
+      width: HdsSize.dialogSm,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          for (final s in sheets)
+            HdsPressable(
+              key: ValueKey<String>('sheet-$s'),
+              onPressed: () => Navigator.pop(context, s),
+              padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md, vertical: HdsSpace.sm),
+              child: Text(s, maxLines: 1, overflow: TextOverflow.ellipsis),
             ),
-          ),
-      ],
+        ],
+      ),
+      actions: <Widget>[TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel'))],
     );
   }
 }

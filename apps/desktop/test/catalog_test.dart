@@ -4,12 +4,14 @@ import 'package:handu_forge/src/app/app.dart';
 import 'package:handu_forge/src/app/app_controller.dart';
 import 'package:handu_forge/src/app/scope.dart';
 import 'package:handu_forge/src/catalog/catalog_controller.dart';
+import 'package:handu_forge/src/catalog/quality_table.dart';
 import 'package:handu_forge/src/engine/engine.dart';
 import 'package:handu_forge/src/shell/shell.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'connections_test.dart' show request;
 import 'fake_engine.dart';
+import 'lineage_test.dart' show pumpLineage, withLineage;
 import 'prep_test.dart' show QueueDialogs, settle;
 
 ValueKey<String> key(String k) => ValueKey<String>(k);
@@ -29,7 +31,7 @@ FakeEngine withCatalog() {
     key: ordersKey,
     name: 'orders',
     source: 'warehouse:sales',
-    location: 'warehouse sales · main',
+    location: 'warehouse sales, main',
     columns: <CatalogAssetColumnDto>[
       col('id', 'BIGINT'),
       col(
@@ -44,7 +46,7 @@ FakeEngine withCatalog() {
     key: customersKey,
     name: 'customers',
     source: 'warehouse:sales',
-    location: 'warehouse sales · main',
+    location: 'warehouse sales, main',
     columns: <CatalogAssetColumnDto>[col('id', 'BIGINT'), col('name', 'VARCHAR')],
   );
   return e;
@@ -78,7 +80,7 @@ void main() {
         fakeCatalogAsset(key: 'pipeline:nightly', kind: 'pipeline', name: 'Nightly load'),
       ]);
     final scope = await pumpCatalog(tester, engine, project: false);
-    expect(find.text('The catalogue belongs to a project'), findsOneWidget);
+    expect(find.text('The catalog belongs to a project'), findsOneWidget);
     expect(engine.calls.where((String c) => c.startsWith('catalog')), isEmpty);
 
     // Opening a project while the workspace is shown loads its catalogue:
@@ -89,14 +91,31 @@ void main() {
     expect(find.byKey(key('cat-hit-file:data/trips.csv')), findsOneWidget);
     expect(find.byKey(key('cat-hit-pipeline:nightly')), findsOneWidget);
     expect(find.text('2 assets'), findsOneWidget);
-    expect(noticed(scope, 'Catalogue: 2 found, 2 new'), isTrue);
+    expect(noticed(scope, 'Catalog: 2 found, 2 new'), isTrue);
     expect(find.byKey(key('cat-overview')), findsOneWidget);
 
     // Another project starts from nothing.
     await scope.app.closeProject();
     await settle(tester);
     expect(scope.catalog.result, isNull);
-    expect(find.text('The catalogue belongs to a project'), findsOneWidget);
+    expect(find.text('The catalog belongs to a project'), findsOneWidget);
+  });
+
+  testWidgets('sources and files are named whatever signs they contain', (WidgetTester tester) async {
+    final engine = withCatalog()
+      ..catalogSourceList.add(
+        const CatalogSourceDto(source: 'connection:Bücher 100%25/shop%2Feu', scannedAt: '', assets: 1, truncated: false),
+      );
+    await pumpCatalog(tester, engine);
+    expect(tester.takeException(), isNull);
+    expect(find.text('connection Bücher 100%, database shop/eu'), findsOneWidget);
+    expect(find.text('1 asset'), findsOneWidget);
+
+    // A file's key is its path as it is: nothing in it is an escape.
+    expect(catalogKeyName('file:data/a%20b.csv'), 'a%20b.csv');
+    expect(catalogKeyName('notebook:notes/50%25.ipynb'), '50%25.ipynb');
+    expect(catalogKeyName('connection:Shop/app//Müller%2FSöhne'), 'Müller/Söhne');
+    expect(catalogKeyName('recipe:clean'), 'clean');
   });
 
   testWidgets('an asset is described, classified, tagged and saved only when Save is pressed', (WidgetTester tester) async {
@@ -201,7 +220,7 @@ void main() {
       kind: 'db_view',
       name: 'v_sales',
       source: 'connection:Shop/main',
-      location: 'Shop · main',
+      location: 'Shop, main',
     );
     final scope = await pumpCatalog(tester, engine);
     expect(find.text('3 assets'), findsOneWidget);
@@ -215,12 +234,12 @@ void main() {
 
     await tester.tap(find.byKey(key('cat-filter-kind')));
     await settle(tester);
-    await tester.tap(find.text('Database view'));
+    await tester.tap(find.widgetWithText(CheckedPopupMenuItem<String>, 'Database view'));
     await settle(tester);
     expect(scope.catalog.filter.kinds, <String>['db_view']);
     expect(find.text('1 asset'), findsOneWidget);
     expect(find.byKey(key('cat-hit-connection:Shop/main//v_sales')), findsOneWidget);
-    expect(find.text('Kind · 1'), findsOneWidget);
+    expect(find.text('Kind (1)'), findsOneWidget);
 
     await tester.tap(find.byKey(key('cat-filter-clear')));
     await settle(tester);
@@ -385,7 +404,7 @@ void main() {
         kind: 'db_table',
         name: 'invoices',
         source: 'connection:Shop/app',
-        location: 'Shop · app · public',
+        location: 'Shop, app, public',
       ),
     ];
     await scope.connections.load();
@@ -406,6 +425,26 @@ void main() {
     await settle(tester);
     expect(engine.calls, contains('catalogScan:${p.id}:app:200'));
     expect(find.byKey(key('cat-hit-connection:Shop/app/public/invoices')), findsOneWidget);
-    expect(noticed(scope, 'Catalogue: 1 found, 1 new'), isTrue);
+    expect(noticed(scope, 'Catalog: 1 found, 1 new'), isTrue);
+  });
+
+  testWidgets('the lineage view goes on zooming out and in', (WidgetTester tester) async {
+    await pumpLineage(tester, withLineage(), ordersKey);
+    double scale() {
+      final m = tester.widget<InteractiveViewer>(find.byType(InteractiveViewer)).transformationController!.value;
+      expect(m.getMaxScaleOnAxis(), closeTo(m.entry(0, 0), 1e-9), reason: 'every axis has the same scale');
+      return m.entry(0, 0);
+    }
+
+    final seen = <double>[scale()];
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(find.byTooltip('Zoom out'));
+      await tester.pumpAndSettle();
+      expect(scale(), lessThan(seen.last), reason: 'step ${i + 1}');
+      seen.add(scale());
+    }
+    await tester.tap(find.byTooltip('Zoom in'));
+    await tester.pumpAndSettle();
+    expect(scale(), closeTo(seen[1], 1e-9));
   });
 }

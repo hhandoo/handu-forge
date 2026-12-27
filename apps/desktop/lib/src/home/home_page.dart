@@ -1,14 +1,17 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:design_system/design_system.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app/app_controller.dart';
 import '../app/scope.dart';
+import '../connections/connections_controller.dart';
 import '../connections/connections_page.dart';
 import '../engine/engine.dart';
 import '../modeler/modeler_dialogs.dart';
 import '../prep/prep_page.dart';
+import '../settings/move_report.dart';
 import '../shell/actions.dart';
 
 /// Start page. Without a project: a welcome with the main actions and recent
@@ -31,11 +34,14 @@ class HomePage extends StatelessWidget {
     final scope = AppScope.of(context);
     final app = scope.app;
     final c = context.hds;
-    if (!scope.connections.loaded && !scope.connections.loading) {
+    // Not again after a failure: that notifies too, and would ask once a frame.
+    // The Connections page tries again.
+    bool needed(ConnectionsController conns) => !conns.loaded && !conns.loading && conns.loadError == null;
+    if (needed(scope.connections)) {
       // Loading notifies listeners, which must not happen during a build.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         final conns = scope.connections;
-        if (!conns.loaded && !conns.loading) {
+        if (needed(conns)) {
           unawaited(conns.load());
         }
       });
@@ -46,20 +52,24 @@ class HomePage extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          if (project != null) _ProjectHeader(project: project) else const _WelcomeHeader(),
+          if (project != null) _ProjectHeader(project: project),
           Expanded(
             child: LayoutBuilder(
               builder: (BuildContext context, BoxConstraints box) {
                 final wide = box.maxWidth >= 1100;
                 return ListView(
-                  padding: const EdgeInsets.all(HdsSpace.xxl),
                   children: <Widget>[
-                    Center(
+                    // It scrolls away: with large text it can fill a small window.
+                    if (project == null) const _WelcomeHeader(),
+                    Container(
+                      alignment: Alignment.topCenter,
+                      padding: const EdgeInsets.all(HdsSpace.xxl),
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 1320),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: <Widget>[
+                            const _MovedCard(),
                             if (project != null) ...<Widget>[const _ProjectStats(), const SizedBox(height: HdsSpace.xxl)],
                             const _SectionTitle(title: 'Start', subtitle: 'Common tasks. Everything stays on this computer.'),
                             const SizedBox(height: HdsSpace.md),
@@ -92,10 +102,84 @@ class HomePage extends StatelessWidget {
   Widget _mainColumn(ProjectSummary? project) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: <Widget>[
-      if (project != null) ...<Widget>[_ProjectContents(project: project), const SizedBox(height: HdsSpace.xl)],
+      if (project != null) ...<Widget>[
+        // Another project starts anew: it never shows the one before.
+        _ProjectContents(key: ValueKey<String>(project.path)), const SizedBox(height: HdsSpace.xl),
+      ],
       const _RecentProjects(),
     ],
   );
+}
+
+/// Says once where the data of an earlier version is now, until it is
+/// dismissed.
+class _MovedCard extends StatefulWidget {
+  const _MovedCard();
+
+  @override
+  State<_MovedCard> createState() => _MovedCardState();
+}
+
+class _MovedCardState extends State<_MovedCard> {
+  /// Being noted; the engine may first have to finish the move.
+  bool _dismissed = false;
+
+  Future<void> _dismiss(AppController app) async {
+    setState(() => _dismissed = true);
+    final ok = await app.acknowledgeRelocation();
+    if (!ok && mounted) {
+      setState(() => _dismissed = false);
+    }
+  }
+
+  // A const widget is not rebuilt with its parent, so it listens itself.
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context).app;
+    return ListenableBuilder(
+      listenable: app,
+      builder: (BuildContext context, _) {
+        final r = app.storage?.relocation;
+        if (r == null || r.seen || _dismissed) {
+          return const SizedBox.shrink();
+        }
+        return Padding(
+          key: const ValueKey<String>('home-moved'),
+          padding: const EdgeInsets.only(bottom: HdsSpace.xxl),
+          child: SectionCard(
+            framed: true,
+            title: 'Your data was moved',
+            icon: Icons.drive_file_move_outline,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                SelectableText('Your data is now in ${r.to}. The original is still in ${r.from}.'),
+                const SizedBox(height: HdsSpace.lg),
+                MoveReport(receipt: r, brief: true),
+                const SizedBox(height: HdsSpace.lg),
+                Wrap(
+                  spacing: HdsSpace.md,
+                  runSpacing: HdsSpace.md,
+                  children: <Widget>[
+                    OutlinedButton(
+                      key: const ValueKey<String>('home-moved-details'),
+                      onPressed: () => app.openSettings('storage'),
+                      child: const Text('Details'),
+                    ),
+                    OutlinedButton(
+                      key: const ValueKey<String>('home-moved-dismiss'),
+                      onPressed: () => unawaited(_dismiss(app)),
+                      child: const Text('Dismiss'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
 }
 
 class _SectionTitle extends StatelessWidget {
@@ -108,7 +192,7 @@ class _SectionTitle extends StatelessWidget {
   Widget build(BuildContext context) => Row(
     crossAxisAlignment: CrossAxisAlignment.end,
     children: <Widget>[
-      Text(title, style: context.text.titleMedium),
+      Semantics(header: true, child: Text(title, style: context.text.titleSmall)),
       if (subtitle != null) ...<Widget>[
         const SizedBox(width: HdsSpace.md),
         Flexible(
@@ -135,7 +219,7 @@ class _WelcomeHeader extends StatelessWidget {
     final a = AppActions(context);
     final c = context.hds;
     return Container(
-      padding: const EdgeInsets.fromLTRB(HdsSpace.xxl, HdsSpace.xxl, HdsSpace.xxl, HdsSpace.xl),
+      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.xxl, vertical: HdsSpace.xl),
       decoration: BoxDecoration(
         color: c.panel,
         border: Border(bottom: BorderSide(color: c.border)),
@@ -147,17 +231,12 @@ class _WelcomeHeader extends StatelessWidget {
           final text = Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Text('Welcome to ${info.name}', style: context.text.headlineSmall),
+              Text('Welcome to ${info.name}', style: context.text.titleLarge),
               const SizedBox(height: HdsSpace.xs),
-              Text(
-                info.tagline,
-                style: context.text.bodyLarge?.copyWith(color: c.accent, fontWeight: FontWeight.w600),
-              ),
-              const SizedBox(height: HdsSpace.sm),
               Text(
                 'A local-first workbench for files and databases: explore data, write SQL, prepare datasets and design models. '
                 'Projects keep your datasets, queries, models and recipes together in one folder.',
-                style: context.text.bodyMedium?.copyWith(color: c.textMuted, height: 1.5),
+                style: context.text.bodyMedium?.copyWith(color: c.textMuted),
               ),
             ],
           );
@@ -167,13 +246,13 @@ class _WelcomeHeader extends StatelessWidget {
             children: <Widget>[
               FilledButton.icon(
                 onPressed: a.newProject,
-                icon: const Icon(Icons.create_new_folder_outlined, size: 16),
-                label: const Text('New Project'),
+                icon: const Icon(Icons.create_new_folder_outlined),
+                label: const Text('New project'),
               ),
               OutlinedButton.icon(
                 onPressed: a.openProject,
-                icon: const Icon(Icons.folder_open_outlined, size: 16),
-                label: const Text('Open Project'),
+                icon: const Icon(Icons.folder_open_outlined),
+                label: const Text('Open project'),
               ),
             ],
           );
@@ -206,27 +285,10 @@ class _ProjectHeader extends StatelessWidget {
   final ProjectSummary project;
 
   Future<void> _rename(BuildContext context) async {
-    final controller = TextEditingController(text: project.name);
     final name = await showDialog<String>(
       context: context,
-      builder: (BuildContext ctx) => AlertDialog(
-        title: const Text('Rename project'),
-        content: SizedBox(
-          width: 380,
-          child: TextField(
-            controller: controller,
-            autofocus: true,
-            decoration: const InputDecoration(labelText: 'Name'),
-            onSubmitted: (String v) => Navigator.pop(ctx, v),
-          ),
-        ),
-        actions: <Widget>[
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, controller.text), child: const Text('Rename')),
-        ],
-      ),
+      builder: (BuildContext ctx) => _RenameDialog(name: project.name),
     );
-    controller.dispose();
     if (name != null && name.trim().isNotEmpty && context.mounted) {
       await AppScope.of(context).app.renameProject(name);
     }
@@ -249,6 +311,57 @@ class _ProjectHeader extends StatelessWidget {
       ],
     );
   }
+}
+
+/// Asks for the project's new name; returns null when nothing should change.
+class _RenameDialog extends StatefulWidget {
+  const _RenameDialog({required this.name});
+
+  final String name;
+
+  @override
+  State<_RenameDialog> createState() => _RenameDialogState();
+}
+
+class _RenameDialogState extends State<_RenameDialog> {
+  // Disposed with the dialog, not when it is closed: its field is still shown
+  // while it fades out.
+  late final TextEditingController _name = TextEditingController.fromValue(
+    TextEditingValue(
+      text: widget.name,
+      selection: TextSelection(baseOffset: 0, extentOffset: widget.name.length),
+    ),
+  );
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    if (_name.text.trim().isNotEmpty) {
+      Navigator.pop(context, _name.text);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => HdsDialog(
+    title: 'Rename project',
+    width: HdsSize.dialogSm,
+    content: HdsField(
+      label: 'Project name',
+      child: TextField(key: const ValueKey<String>('rename-project'), controller: _name, autofocus: true, onSubmitted: (_) => _submit()),
+    ),
+    actions: <Widget>[
+      OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+      ListenableBuilder(
+        listenable: _name,
+        builder: (BuildContext context, _) =>
+            FilledButton(onPressed: _name.text.trim().isEmpty ? null : _submit, child: const Text('Rename')),
+      ),
+    ],
+  );
 }
 
 /// Counts of what the project holds; each opens its workspace.
@@ -275,21 +388,25 @@ class _ProjectStats extends StatelessWidget {
         label: 'Data models',
         value: count(scope.modeler.models.length, scope.modeler.listLoaded),
         icon: Icons.schema_outlined,
-        caption: 'Data Modeler',
+        caption: 'Data modeler',
         onTap: () => app.setWorkspace(Workspace.modeler),
       ),
       StatTile(
         label: 'Preparation recipes',
         value: count(scope.prep.recipes.length, scope.prep.listLoaded),
         icon: Icons.auto_fix_high_outlined,
-        caption: 'Data Preparation',
+        caption: 'Data preparation',
         onTap: () => app.setWorkspace(Workspace.prep),
       ),
       StatTile(
         label: 'Saved connections',
-        value: count(conns.connections.length, conns.loaded),
+        value: conns.loadError != null && !conns.loaded ? '—' : count(conns.connections.length, conns.loaded),
         icon: Icons.storage_outlined,
-        caption: conns.sessions.isEmpty ? 'None open' : '${conns.sessions.length} open now',
+        caption: conns.loadError != null && !conns.loaded
+            ? 'Could not be read'
+            : conns.sessions.isEmpty
+            ? 'None open'
+            : '${conns.sessions.length} open now',
         onTap: () => app.setWorkspace(Workspace.connections),
       ),
       StatTile(
@@ -336,19 +453,19 @@ class _QuickActions extends StatelessWidget {
     final a = AppActions(context);
     const needsProject = 'Open or create a project first';
     final actions = <_QuickAction>[
-      _QuickAction(Icons.file_open_outlined, 'Open Data File', 'CSV, Parquet, JSON, Excel, SQLite or DuckDB files', a.openDataFile),
-      _QuickAction(Icons.code, 'New SQL Query', 'Query local files or a connected database in SQL Studio', () {
+      _QuickAction(Icons.file_open_outlined, 'Open data file', 'CSV, Parquet, JSON, Excel, SQLite or DuckDB files', a.openDataFile),
+      _QuickAction(Icons.code, 'New SQL query', 'Query local files or a connected database in SQL Studio', () {
         app.setWorkspace(Workspace.sqlStudio);
         scope.sqlStudio.newTab();
       }),
-      _QuickAction(Icons.terminal, 'New SQL Console', 'A DuckDB console next to your files in the Data Explorer', a.newSqlConsole),
-      _QuickAction(Icons.add_link, 'New Connection', 'PostgreSQL, MySQL, MariaDB, SQLite or DuckDB', () {
+      _QuickAction(Icons.terminal, 'New SQL console', 'A DuckDB console next to your files in the data explorer', a.newSqlConsole),
+      _QuickAction(Icons.add_link, 'New connection', 'Connect to a database server or a database file', () {
         app.setWorkspace(Workspace.connections);
         unawaited(newConnection(context, scope.connections));
       }),
       _QuickAction(
         Icons.auto_fix_high_outlined,
-        'New Recipe',
+        'New recipe',
         'Clean, reshape and combine a file step by step',
         hasProject
             ? () {
@@ -360,7 +477,7 @@ class _QuickActions extends StatelessWidget {
       ),
       _QuickAction(
         Icons.schema_outlined,
-        'New Data Model',
+        'New data model',
         'Design tables and relationships, then generate DDL',
         hasProject
             ? () async {
@@ -382,6 +499,9 @@ class _QuickActions extends StatelessWidget {
             ? 3
             : 2;
         final width = (box.maxWidth - HdsSpace.lg * (perRow - 1)) / perRow;
+        // A line of title and two of description; they grow with the text.
+        const lines = 52.0;
+        final height = 118 - lines + math.max(lines, MediaQuery.textScalerOf(context).scale(lines));
         return Wrap(
           spacing: HdsSpace.lg,
           runSpacing: HdsSpace.lg,
@@ -389,7 +509,7 @@ class _QuickActions extends StatelessWidget {
             for (final q in actions)
               SizedBox(
                 width: width,
-                height: 118,
+                height: height,
                 child: _ActionCard(action: q),
               ),
           ],
@@ -408,50 +528,49 @@ class _ActionCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.hds;
     final enabled = action.onTap != null;
-    final card = Material(
-      color: c.panel,
-      shape: RoundedRectangleBorder(
+    final quiet = context.text.bodySmall?.copyWith(color: c.textMuted);
+    return DecoratedBox(
+      position: DecorationPosition.foreground,
+      decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(HdsRadius.md),
-        side: BorderSide(color: c.border),
+        border: Border.all(color: c.border),
       ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: action.onTap,
+      child: HdsPressable(
+        onPressed: action.onTap,
+        fill: c.panel,
         hoverColor: c.hover,
-        child: Opacity(
-          opacity: enabled ? 1 : 0.55,
-          child: Padding(
-            padding: const EdgeInsets.all(HdsSpace.lg + 2),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                IconTile(icon: action.icon, size: 30),
-                const SizedBox(height: HdsSpace.md),
-                Text(action.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: context.text.titleSmall),
-                const SizedBox(height: HdsSpace.xxs),
-                Expanded(
-                  child: Text(
-                    enabled ? action.description : (action.disabledReason ?? action.description),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: context.text.bodySmall?.copyWith(color: c.textMuted, height: 1.35),
-                  ),
-                ),
-              ],
+        padding: const EdgeInsets.all(HdsSpace.lg),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            IconTile(icon: action.icon),
+            const SizedBox(height: HdsSpace.md),
+            // A disabled card is quiet, not faint: it says what is missing.
+            Text(
+              action.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: enabled ? context.text.titleSmall : context.text.titleSmall?.copyWith(color: c.textMuted),
             ),
-          ),
+            const SizedBox(height: HdsSpace.xxs),
+            Expanded(
+              child: Text(
+                enabled ? action.description : (action.disabledReason ?? action.description),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: quiet,
+              ),
+            ),
+          ],
         ),
       ),
     );
-    return Semantics(button: true, enabled: enabled, child: card);
   }
 }
 
 /// The open project's datasets and saved queries.
 class _ProjectContents extends StatefulWidget {
-  const _ProjectContents({required this.project});
-
-  final ProjectSummary project;
+  const _ProjectContents({super.key});
 
   @override
   State<_ProjectContents> createState() => _ProjectContentsState();
@@ -464,14 +583,6 @@ class _ProjectContentsState extends State<_ProjectContents> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _reload();
-  }
-
-  @override
-  void didUpdateWidget(_ProjectContents old) {
-    super.didUpdateWidget(old);
-    if (old.project.path != widget.project.path) {
-      _reload();
-    }
   }
 
   void _reload() {
@@ -487,34 +598,39 @@ class _ProjectContentsState extends State<_ProjectContents> {
     return FutureBuilder<(List<DatasetRefDto>, List<SavedQueryDto>)>(
       future: _contents,
       builder: (BuildContext context, AsyncSnapshot<(List<DatasetRefDto>, List<SavedQueryDto>)> snap) {
+        final refresh = ToolbarIconButton(icon: Icons.refresh, tooltip: 'Refresh', onPressed: () => setState(_reload));
         if (snap.hasError) {
           return SectionCard(
+            framed: true,
             title: 'Project contents',
+            trailing: <Widget>[refresh],
             child: Text(describeError(snap.error!), style: TextStyle(color: c.danger)),
           );
         }
         final data = snap.data;
         final datasets = data?.$1 ?? const <DatasetRefDto>[];
         final queries = data?.$2 ?? const <SavedQueryDto>[];
-        final refresh = ToolbarIconButton(icon: Icons.refresh, tooltip: 'Refresh', onPressed: () => setState(_reload));
+        // No number until it is known.
+        String counted(String title, int n) => data == null ? title : '$title ($n)';
         Widget body(List<Widget> rows, String empty) {
           if (data == null) {
-            return const Padding(padding: EdgeInsets.all(HdsSpace.lg), child: HdsActivityBar());
+            return const Padding(padding: EdgeInsets.all(HdsSpace.xl), child: HdsActivityBar());
           }
           if (rows.isEmpty) {
             return Padding(
-              padding: const EdgeInsets.all(HdsSpace.lg),
+              padding: const EdgeInsets.all(HdsSpace.xl),
               child: Text(empty, style: context.text.bodySmall?.copyWith(color: c.textMuted)),
             );
           }
-          return Column(children: rows);
+          return _rows(rows);
         }
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             SectionCard(
-              title: 'Datasets (${datasets.length})',
+              framed: true,
+              title: counted('Datasets', datasets.length),
               description: 'Files opened while this project is open',
               icon: Icons.table_chart_outlined,
               trailing: <Widget>[refresh],
@@ -535,7 +651,8 @@ class _ProjectContentsState extends State<_ProjectContents> {
             ),
             const SizedBox(height: HdsSpace.xl),
             SectionCard(
-              title: 'Saved queries (${queries.length})',
+              framed: true,
+              title: counted('Saved queries', queries.length),
               description: 'Queries kept with the project',
               icon: Icons.bookmark_border,
               padding: EdgeInsets.zero,
@@ -545,7 +662,7 @@ class _ProjectContentsState extends State<_ProjectContents> {
                     icon: Icons.description_outlined,
                     title: q.name,
                     subtitle: q.sql.replaceAll('\n', ' '),
-                    trailing: Text(describeTime(q.updatedAt), style: context.text.bodySmall?.copyWith(color: c.textSubtle)),
+                    trailing: Text(describeTime(q.updatedAt), style: context.text.bodySmall?.copyWith(color: c.textMuted)),
                     onTap: () {
                       scope.app.setWorkspace(Workspace.explorer);
                       scope.explorer.openSqlConsole(initialSql: q.sql);
@@ -573,47 +690,48 @@ class _ListRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.hds;
-    return InkWell(
-      onTap: enabled ? onTap : null,
+    return HdsPressable(
+      onPressed: enabled ? onTap : null,
       hoverColor: c.hover,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: HdsSpace.xl, vertical: HdsSpace.md),
-        decoration: BoxDecoration(
-          border: Border(bottom: BorderSide(color: c.border.withValues(alpha: 0.6))),
-        ),
-        child: Opacity(
-          opacity: enabled ? 1 : 0.55,
-          child: Row(
-            children: <Widget>[
-              Icon(icon, size: 16, color: c.textMuted),
-              const SizedBox(width: HdsSpace.lg),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.text.bodyMedium?.copyWith(fontWeight: FontWeight.w500),
-                    ),
-                    Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.text.bodySmall?.copyWith(color: c.textMuted),
-                    ),
-                  ],
+      radius: 0,
+      padding: const EdgeInsets.symmetric(horizontal: HdsSpace.xl, vertical: HdsSpace.md),
+      child: Row(
+        children: <Widget>[
+          Icon(icon, size: HdsSize.iconMd, color: c.textMuted),
+          const SizedBox(width: HdsSpace.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.text.bodyMedium?.copyWith(fontWeight: FontWeight.w500, color: enabled ? null : c.textMuted),
                 ),
-              ),
-              if (trailing != null) ...<Widget>[const SizedBox(width: HdsSpace.md), trailing!],
-            ],
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.text.bodySmall?.copyWith(color: c.textMuted),
+                ),
+              ],
+            ),
           ),
-        ),
+          if (trailing != null) ...<Widget>[const SizedBox(width: HdsSpace.md), trailing!],
+        ],
       ),
     );
   }
 }
+
+/// Rows with a hairline between them.
+Widget _rows(List<Widget> rows) => Column(
+  crossAxisAlignment: CrossAxisAlignment.stretch,
+  children: <Widget>[
+    for (final (int i, Widget row) in rows.indexed) ...<Widget>[if (i > 0) const Divider(height: 1), row],
+  ],
+);
 
 class _RecentProjects extends StatelessWidget {
   const _RecentProjects();
@@ -622,7 +740,7 @@ class _RecentProjects extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scope = AppScope.of(context);
-    return ListenableBuilder(listenable: Listenable.merge(<Listenable>[scope.app]), builder: (BuildContext context, _) => _build(context));
+    return ListenableBuilder(listenable: scope.app, builder: (BuildContext context, _) => _build(context));
   }
 
   Widget _build(BuildContext context) {
@@ -630,46 +748,45 @@ class _RecentProjects extends StatelessWidget {
     final c = context.hds;
     final recent = app.recentProjects;
     return SectionCard(
+      framed: true,
       title: 'Recent projects',
       description: 'Projects opened on this computer',
       icon: Icons.history,
       padding: EdgeInsets.zero,
       child: recent.isEmpty
           ? Padding(
-              padding: const EdgeInsets.all(HdsSpace.lg),
+              padding: const EdgeInsets.all(HdsSpace.xl),
               child: Text(
                 'No recent projects. Create one to keep datasets, queries, models and recipes together.',
                 style: context.text.bodySmall?.copyWith(color: c.textMuted),
               ),
             )
-          : Column(
-              children: <Widget>[
-                for (final r in recent)
-                  _ListRow(
-                    icon: r.exists ? Icons.folder_outlined : Icons.folder_off_outlined,
-                    title: r.name,
-                    subtitle: r.exists ? r.path : '${r.path} (not found)',
-                    enabled: r.exists,
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        if (app.project?.path == r.path) ...<Widget>[
-                          const StatusBadge(label: 'Open', tone: HdsTone.success, dot: true),
-                          const SizedBox(width: HdsSpace.md),
-                        ],
-                        Text(describeTime(r.lastOpenedAt), style: context.text.bodySmall?.copyWith(color: c.textSubtle)),
-                        const SizedBox(width: HdsSpace.xs),
-                        ToolbarIconButton(
-                          icon: Icons.close,
-                          tooltip: 'Remove from list (the project is not deleted)',
-                          onPressed: () => app.forgetRecent(r.path),
-                        ),
+          : _rows(<Widget>[
+              for (final r in recent)
+                _ListRow(
+                  icon: r.exists ? Icons.folder_outlined : Icons.folder_off_outlined,
+                  title: r.name,
+                  subtitle: r.exists ? r.path : '${r.path} (not found)',
+                  enabled: r.exists,
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      if (app.project?.path == r.path) ...<Widget>[
+                        const StatusBadge(label: 'Open', tone: HdsTone.success, dot: true),
+                        const SizedBox(width: HdsSpace.md),
                       ],
-                    ),
-                    onTap: () => app.openProject(r.path),
+                      Text(describeTime(r.lastOpenedAt), style: context.text.bodySmall?.copyWith(color: c.textMuted)),
+                      const SizedBox(width: HdsSpace.xs),
+                      ToolbarIconButton(
+                        icon: Icons.close,
+                        tooltip: 'Remove from list (the project is not deleted)',
+                        onPressed: () => app.forgetRecent(r.path),
+                      ),
+                    ],
                   ),
-              ],
-            ),
+                  onTap: () => app.openProject(r.path),
+                ),
+            ]),
     );
   }
 }
@@ -695,6 +812,7 @@ class _EnvironmentCard extends StatelessWidget {
     final creds = scope.connections.credentials;
     final offline = app.network.offlineMode;
     return SectionCard(
+      framed: true,
       title: 'Environment',
       description: 'This installation and its network policy',
       icon: Icons.verified_user_outlined,
@@ -723,7 +841,14 @@ class _EnvironmentCard extends StatelessWidget {
               ('Analytical engine', 'DuckDB ${info.duckdbVersion}'),
               ('Remote databases', app.network.blockDatabaseConnections ? 'Blocked' : 'Allowed'),
               ('Update checks', offline || !app.network.updateChecksEnabled ? 'Off' : 'GitHub Releases only'),
-              ('Credential store', creds == null ? 'Checking…' : _credentialText(creds)),
+              (
+                'Credential store',
+                creds != null
+                    ? _credentialText(creds)
+                    : scope.connections.loadError != null
+                    ? 'Could not be read'
+                    : 'Checking…',
+              ),
             ],
           ),
         ],

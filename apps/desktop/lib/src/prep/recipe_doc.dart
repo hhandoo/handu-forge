@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../explorer/workspace_parts.dart' show countLabel;
+
 /// A data preparation recipe as the app edits it: the JSON document of the
 /// engine's `hds_prep::Recipe`, kept as maps so fields the app does not know
 /// survive a round trip. Steps are `{"id", "enabled", "op", ...}` objects;
@@ -92,10 +94,10 @@ String sourceOrigin(Map<String, Object?> source, {String? Function(String id)? c
   if (source['table'] case final Map<String, Object?> t) {
     final id = t['connection_id'] as String? ?? '';
     final place = <Object?>[t['database'], t['schema'], t['name']].whereType<String>().where((String p) => p.isNotEmpty).join('.');
-    return '${connectionName?.call(id) ?? id}  ·  $place';
+    return '${connectionName?.call(id) ?? id}, $place';
   }
   final sheet = source['sheet'] as String? ?? '';
-  return sheet.isEmpty ? '${source['path']}' : '${source['path']}  ·  $sheet';
+  return sheet.isEmpty ? '${source['path']}' : '${source['path']}, sheet $sheet';
 }
 
 // ---- step catalogue ---------------------------------------------------------------------
@@ -575,7 +577,7 @@ final List<StepSpec> stepSpecs = <StepSpec>[
     label: 'Replace values',
     group: 'Clean',
     icon: Icons.find_replace,
-    help: 'Replace exact values in a column, e.g. to standardise spellings.',
+    help: 'Replace exact values in a column, e.g. to standardize spellings.',
     fields: <FieldSpec>[
       const FieldSpec('column', 'Column', FieldKind.column),
       FieldSpec(
@@ -820,7 +822,7 @@ String describeStep(Map<String, Object?> s, RecipeDoc recipe) {
     'rename' => _items(s['renames']).map((Map<String, Object?> r) => '${r['from']} → ${r['to']}').join(', '),
     'cast' => '${s['column']} to ${s['to']}',
     'calculated' => '${s['name']} = ${s['expression']}'.replaceAll('\n', ' '),
-    'conditional' => '${s['name']} from ${_items(s['rules']).length} rule(s)',
+    'conditional' => '${s['name']} from ${countLabel(_items(s['rules']).length, 'rule')}',
     'filter' => _items(s['conditions']).map(_condition).join(s['match'] == 'any' ? ' or ' : ' and '),
     'sort' => _items(s['keys']).map((Map<String, Object?> k) => '${k['column']}${k['descending'] == true ? ' ↓' : ' ↑'}').join(', '),
     'distinct' => _names(s['columns']).isEmpty ? 'whole rows' : 'by ${_names(s['columns'])}',
@@ -828,7 +830,7 @@ String describeStep(Map<String, Object?> s, RecipeDoc recipe) {
     'fill_null' => '${_names(s['columns'])} with ${s['with'] == 'value' ? "'${s['value']}'" : s['with']}',
     'text' => '${s['column']}: ${_opLabel(specFor('text')!.fields[1].options, s['text_op'])}',
     'date' => '${s['column']}: ${_opLabel(specFor('date')!.fields[1].options, s['part'])}',
-    'replace_values' => '${s['column']}: ${_items(s['mappings']).length} replacement(s)',
+    'replace_values' => '${s['column']}: ${countLabel(_items(s['mappings']).length, 'replacement')}',
     'group_by' =>
       '${_names(s['keys']).isEmpty ? 'all rows' : 'by ${_names(s['keys'])}'}: '
           '${_items(s['aggregations']).map((Map<String, Object?> a) => a['name']).join(', ')}',

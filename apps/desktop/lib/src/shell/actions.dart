@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:design_system/design_system.dart';
@@ -8,7 +9,8 @@ import '../app/app_controller.dart';
 import '../app/scope.dart';
 import '../platform/links.dart';
 import '../updates/update_dialog.dart';
-import 'brand.dart';
+import 'about_dialog.dart';
+import 'folders.dart';
 
 bool get _isDesktop => Platform.isLinux || Platform.isWindows || Platform.isMacOS;
 
@@ -85,7 +87,7 @@ class AppActions {
     final app = _scope.app;
     final result = await showDialog<(String, String)>(
       context: context,
-      builder: (BuildContext ctx) => _NewProjectDialog(defaultDir: app.status?.defaultProjectsDir ?? ''),
+      builder: (BuildContext ctx) => _NewProjectDialog(defaultDir: app.projectsDir),
     );
     if (result != null) {
       await app.createProject(result.$1, result.$2);
@@ -118,34 +120,32 @@ class AppActions {
     }
     await showDialog<void>(
       context: context,
-      builder: (BuildContext ctx) => AlertDialog(
-        title: const Text('Project integrity'),
-        content: SizedBox(
-          width: 480,
-          child: issues.isEmpty
-              ? const Text('No problems found. Folders, metadata database and dataset sources are all in order.')
-              : Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    const Text('The following problems were found. Nothing was changed automatically.'),
-                    const SizedBox(height: HdsSpace.md),
-                    for (final i in issues)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 2),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Icon(Icons.warning_amber, size: 16, color: ctx.hds.warning),
-                            const SizedBox(width: HdsSpace.sm),
-                            Expanded(child: Text(i)),
-                          ],
-                        ),
+      builder: (BuildContext ctx) => HdsDialog(
+        title: 'Project integrity',
+        width: HdsSize.dialogLg,
+        content: issues.isEmpty
+            ? const Text('No problems found. Folders, metadata database and dataset sources are all in order.')
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  const Text('The following problems were found. Nothing was changed automatically.'),
+                  const SizedBox(height: HdsSpace.md),
+                  for (final i in issues)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: HdsSpace.xxs),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Icon(Icons.warning_amber, size: HdsSize.iconMd, color: ctx.hds.warning),
+                          const SizedBox(width: HdsSpace.sm),
+                          Expanded(child: Text(i)),
+                        ],
                       ),
-                  ],
-                ),
-        ),
-        actions: <Widget>[TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
+                    ),
+                ],
+              ),
+        actions: <Widget>[OutlinedButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
       ),
     );
   }
@@ -175,18 +175,14 @@ class AppActions {
     }
   }
 
-  void showAbout() {
-    final info = _scope.engine.appInfo();
-    showAboutDialog(
-      context: context,
-      applicationName: info.name,
-      applicationIcon: const BrandLogo(size: 56),
-      applicationVersion: '${info.version}  ·  ${info.os}/${info.arch}  ·  DuckDB ${info.duckdbVersion}',
-      applicationLegalese:
-          '${info.tagline}\n© ${info.company}. Licensed under the Apache License 2.0.\n'
-          'Local-first: no accounts, no telemetry.',
-    );
-  }
+  void showAbout() => unawaited(
+    showAboutHanduForge(
+      context,
+      info: _scope.engine.appInfo(),
+      source: _scope.updates.source,
+      openUrl: (String url) => unawaited(openUrl(url)),
+    ),
+  );
 }
 
 class _NewProjectDialog extends StatefulWidget {
@@ -217,59 +213,37 @@ class _NewProjectDialogState extends State<_NewProjectDialog> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('New project'),
-      content: SizedBox(
-        width: 480,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            TextField(
-              controller: _name,
-              autofocus: true,
-              decoration: const InputDecoration(labelText: 'Project name'),
-              onChanged: (_) => setState(() {}),
-              onSubmitted: (_) => _submit(),
-            ),
-            const SizedBox(height: HdsSpace.lg),
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: TextField(
-                    controller: _dir,
-                    decoration: const InputDecoration(labelText: 'Location'),
-                    onChanged: (_) => setState(() {}),
-                  ),
-                ),
-                if (_isDesktop) ...<Widget>[
-                  const SizedBox(width: HdsSpace.sm),
-                  OutlinedButton(
-                    onPressed: () async {
-                      final d = await getDirectoryPath(initialDirectory: _dir.text);
-                      if (d != null && mounted) {
-                        setState(() => _dir.text = d);
-                      }
-                    },
-                    child: const Text('Browse…'),
-                  ),
-                ],
-              ],
-            ),
-            const SizedBox(height: HdsSpace.sm),
-            Text(
-              'A folder named after the project with the .hdw extension will be created here.',
-              style: context.text.bodySmall?.copyWith(color: context.hds.textMuted),
-            ),
-          ],
-        ),
-      ),
-      actions: <Widget>[
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-        FilledButton(onPressed: _valid ? _submit : null, child: const Text('Create')),
-      ],
-    );
+  Future<void> _browse() async {
+    final d = await getDirectoryPath(initialDirectory: await nearestFolder(_dir.text));
+    if (d != null && mounted) {
+      setState(() => _dir.text = d);
+    }
   }
+
+  @override
+  Widget build(BuildContext context) => HdsDialog(
+    title: 'New project',
+    width: HdsSize.dialogLg,
+    actions: <Widget>[
+      OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+      FilledButton(onPressed: _valid ? _submit : null, child: const Text('Create project')),
+    ],
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        HdsField(
+          label: 'Project name',
+          child: TextField(controller: _name, autofocus: true, onChanged: (_) => setState(() {}), onSubmitted: (_) => _submit()),
+        ),
+        const SizedBox(height: HdsSpace.xl),
+        HdsField(
+          label: 'Location',
+          helper: 'Creates a folder named after the project here.',
+          trailing: _isDesktop ? OutlinedButton(onPressed: _browse, child: const Text('Browse…')) : null,
+          child: TextField(controller: _dir, onChanged: (_) => setState(() {}), onSubmitted: (_) => _submit()),
+        ),
+      ],
+    ),
+  );
 }

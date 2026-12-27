@@ -164,11 +164,10 @@ fn writable_by_others(_bin: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Copy `src` to `<data_dir>/bin/hds-runtime` (folder and program owner
-/// only), through a file created exclusively there, and check that the copy
+/// Copy `src` to `hds-runtime` in `dir`, the app's own folder for it
+/// (`AppPaths::runtime_copy_dir`; folder and program owner only), through a file created exclusively there, and check that the copy
 /// has the digest the original had before copying. Returns the copy.
-fn private_runtime_copy(src: &Path, data_dir: &Path) -> Result<PathBuf> {
-    let dir = data_dir.join("bin");
+fn private_runtime_copy(src: &Path, dir: &Path) -> Result<PathBuf> {
     let mut b = std::fs::DirBuilder::new();
     b.recursive(true);
     #[cfg(unix)]
@@ -176,9 +175,9 @@ fn private_runtime_copy(src: &Path, data_dir: &Path) -> Result<PathBuf> {
         use std::os::unix::fs::DirBuilderExt;
         b.mode(0o700);
     }
-    b.create(&dir)
+    b.create(dir)
         .with_context(|| format!("creating {}", dir.display()))?;
-    let meta = std::fs::symlink_metadata(&dir).with_context(|| dir.display().to_string())?;
+    let meta = std::fs::symlink_metadata(dir).with_context(|| dir.display().to_string())?;
     if !meta.is_dir() {
         bail!(
             "{} is not a folder; the background runtime was not installed",
@@ -188,10 +187,10 @@ fn private_runtime_copy(src: &Path, data_dir: &Path) -> Result<PathBuf> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
             .with_context(|| dir.display().to_string())?;
     }
-    if let Some(open) = writable_by_others(&dir) {
+    if let Some(open) = writable_by_others(dir) {
         bail!(
             "the background runtime was not installed: its copy in the data folder ({}) would \
              still be in a folder other users can change ({}); move the data folder to a \
@@ -209,7 +208,7 @@ fn private_runtime_copy(src: &Path, data_dir: &Path) -> Result<PathBuf> {
         tb.permissions(std::fs::Permissions::from_mode(0o700));
     }
     let mut tmp = tb
-        .tempfile_in(&dir)
+        .tempfile_in(dir)
         .with_context(|| format!("writing in {}", dir.display()))?;
     let mut from = std::fs::File::open(src).with_context(|| src.display().to_string())?;
     std::io::copy(&mut from, &mut tmp).with_context(|| format!("copying {}", src.display()))?;
@@ -231,10 +230,10 @@ fn private_runtime_copy(src: &Path, data_dir: &Path) -> Result<PathBuf> {
 
 /// The program the start-up unit names: `bin` itself when it sits in a
 /// place only this user (or root) can change, otherwise a checked private
-/// copy in the data folder.
+/// copy in `copy_dir`.
 fn runtime_for_unit(
     bin: &Path,
-    data_dir: &Path,
+    copy_dir: &Path,
     appimage: Option<&std::ffi::OsStr>,
 ) -> Result<PathBuf> {
     let reason = temporary_location(bin, appimage).or_else(|| {
@@ -244,7 +243,7 @@ fn runtime_for_unit(
         None => Ok(bin.to_path_buf()),
         Some(why) => {
             tracing::info!("copying the background runtime into the data folder: {why}");
-            private_runtime_copy(bin, data_dir)
+            private_runtime_copy(bin, copy_dir)
         }
     }
 }
@@ -259,6 +258,21 @@ fn unit_names_unsafe_program(unit: &str) -> bool {
             let program = Path::new(exec.trim_start_matches('"').split('"').next().unwrap_or(""));
             temporary_location(program, None).is_some() || writable_by_others(program).is_some()
         })
+}
+
+/// What to say when the start-up entry runs another version than this app,
+/// as an AppImage's private copy does after the AppImage was replaced. The
+/// schedules then run without what changed since, such as the locks on
+/// Python environments. Nothing about an entry the app did not write.
+fn other_version(dto: &BackgroundRuntimeDto) -> Option<String> {
+    let running = dto.version.as_deref()?;
+    (dto.service_ours && running != hds_core::APP_VERSION).then(|| {
+        format!(
+            "Version {running} of the background runtime runs the schedules, and this app is \
+             version {}. Click Remove, then Start with the system, to use this version",
+            hds_core::APP_VERSION
+        )
+    })
 }
 
 /// The start-up adapter of this platform. `HDS_SYSTEMD_UNIT_DIR`,
@@ -284,13 +298,33 @@ fn adapter() -> Option<hds_service::SystemdUser> {
     None
 }
 
-pub fn background_runtime_status() -> Result<BackgroundRuntimeDto> {
-    // Only Linux has a start-up adapter; the packages for Windows and macOS
-    // do not carry the runtime (ADR-0060).
-    let supported = cfg!(target_os = "linux");
-    let mut dto = BackgroundRuntimeDto {
-        supported,
-        binary_path: binary().map(|p| p.display().to_string()),
+/// The background runtime for moving the data of an earlier version
+/// (`hds_relocate`): its start-up entry gets the program this app would
+/// install for the new folders.
+pub(crate) fn runtime_control(
+) -> hds_relocate::SystemRuntime<impl Fn(&hds_core::AppPaths) -> Result<PathBuf, String>> {
+    hds_relocate::SystemRuntime {
+        systemd: adapter(),
+        program: |paths: &hds_core::AppPaths| {
+            let bin = binary().ok_or_else(|| {
+                format!(
+                    "this build does not include the background runtime program ({BINARY_NAME})"
+                )
+            })?;
+            let appimage = std::env::var_os("APPIMAGE");
+            runtime_for_unit(&bin, &paths.runtime_copy_dir(), appimage.as_deref())
+                .map_err(|e| format!("{e:#}"))
+        },
+    }
+}
+
+/// The state before anything was asked.
+fn not_found(binary_path: Option<String>) -> BackgroundRuntimeDto {
+    BackgroundRuntimeDto {
+        // Only Linux has a start-up adapter; the packages for Windows and
+        // macOS do not carry the runtime (ADR-0060).
+        supported: cfg!(target_os = "linux"),
+        binary_path,
         start_mode: "unsupported".into(),
         service_manager: None,
         service_installed: false,
@@ -304,7 +338,11 @@ pub fn background_runtime_status() -> Result<BackgroundRuntimeDto> {
         leader: false,
         runs_in_progress: 0,
         problem: None,
-    };
+    }
+}
+
+pub fn background_runtime_status() -> Result<BackgroundRuntimeDto> {
+    let mut dto = not_found(binary().map(|p| p.display().to_string()));
     if let Some(a) = adapter() {
         let st = a.status();
         dto.start_mode = st.mode.token().into();
@@ -329,6 +367,9 @@ pub fn background_runtime_status() -> Result<BackgroundRuntimeDto> {
             dto.running = true;
             dto.pid = v["pid"].as_u64().and_then(|p| u32::try_from(p).ok());
             dto.version = v["version"].as_str().map(str::to_string);
+            if dto.service_problem.is_none() {
+                dto.service_problem = other_version(&dto);
+            }
             dto.started_at = v["started_at"].as_str().map(str::to_string);
             dto.leader = v["leader"].as_bool().unwrap_or(false);
             dto.runs_in_progress = v["running"]
@@ -365,7 +406,7 @@ fn install_background_runtime_unaudited() -> Result<BackgroundRuntimeDto> {
     })?;
     let st = state::get()?;
     let appimage = std::env::var_os("APPIMAGE");
-    let bin = runtime_for_unit(&bin, &st.paths.data_dir, appimage.as_deref())?;
+    let bin = runtime_for_unit(&bin, &st.paths.runtime_copy_dir(), appimage.as_deref())?;
     a.install(&bin, &st.paths)?;
     tracing::info!("background runtime start-up entry installed");
     wait_for(true);
@@ -475,6 +516,20 @@ mod tests {
         assert!(temporary_location(deb, Some(std::ffi::OsStr::new(""))).is_none());
     }
 
+    #[test]
+    fn a_runtime_of_another_version_is_named() {
+        let mut dto = not_found(None);
+        assert_eq!(other_version(&dto), None);
+        dto.service_ours = true;
+        dto.version = Some(hds_core::APP_VERSION.into());
+        assert_eq!(other_version(&dto), None);
+        dto.version = Some("0.2.1-old".into());
+        let said = other_version(&dto).expect("another version");
+        assert!(said.contains("0.2.1-old") && said.contains(hds_core::APP_VERSION));
+        dto.service_ours = false;
+        assert_eq!(other_version(&dto), None);
+    }
+
     /// A temporary folder in the source tree, whose folders only their
     /// owner can change (unlike `/tmp`).
     #[cfg(unix)]
@@ -527,7 +582,8 @@ mod tests {
 
         let data = dir.path().join("data");
         std::fs::create_dir(&data).expect("data");
-        let chosen = runtime_for_unit(&bin, &data, None).expect("copy");
+        let copies = data.join("bin");
+        let chosen = runtime_for_unit(&bin, &copies, None).expect("copy");
         assert_eq!(chosen, data.join("bin").join(BINARY_NAME));
         assert_eq!(
             std::fs::read(&chosen).expect("read"),
@@ -544,11 +600,11 @@ mod tests {
         std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let bin2 = own.join(BINARY_NAME);
         std::fs::write(&bin2, b"x").expect("write");
-        assert_eq!(runtime_for_unit(&bin2, &data, None).expect("as is"), bin2);
+        assert_eq!(runtime_for_unit(&bin2, &copies, None).expect("as is"), bin2);
         // From an AppImage it is always copied.
         let set = std::ffi::OsString::from("/x.AppImage");
         assert_eq!(
-            runtime_for_unit(&bin2, &data, Some(&set)).expect("copy"),
+            runtime_for_unit(&bin2, &copies, Some(&set)).expect("copy"),
             data.join("bin").join(BINARY_NAME)
         );
         assert_eq!(
@@ -559,11 +615,11 @@ mod tests {
         let data2 = dir.path().join("data2");
         std::fs::create_dir(&data2).expect("data");
         std::os::unix::fs::symlink(&shared, data2.join("bin")).expect("link");
-        assert!(runtime_for_unit(&bin2, &data2, Some(&set)).is_err());
+        assert!(runtime_for_unit(&bin2, &data2.join("bin"), Some(&set)).is_err());
         // A data folder other users can change is refused, not used.
         let open = shared.join("data");
         std::fs::create_dir(&open).expect("data");
-        let e = runtime_for_unit(&bin2, &open, Some(&set)).expect_err("refused");
+        let e = runtime_for_unit(&bin2, &open.join("bin"), Some(&set)).expect_err("refused");
         assert!(e.to_string().contains("other users can change"), "{e}");
     }
 }

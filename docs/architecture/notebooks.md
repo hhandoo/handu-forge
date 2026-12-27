@@ -4,7 +4,7 @@ The Notebooks workspace (Ctrl+9, under Work) edits and runs Jupyter notebooks ke
 
 - Kernel, environment, notebook-file, trust and SDK logic: the `hds-kernel` crate (`crates/kernel`).
 - Bridge API: `crates/bridge/src/api/notebooks.rs`.
-- UI: `apps/desktop/lib/src/notebooks/`.
+- UI: `apps/desktop/lib/src/notebooks/`. Cells use the editor of `packages/code_editor`, as SQL Studio does ([ADR-0072](../adr/0072-one-code-editor.md)).
 - Decision record: [ADR-0025](../adr/0025-notebooks-and-python-kernels.md).
 
 ## Layout
@@ -12,38 +12,27 @@ The Notebooks workspace (Ctrl+9, under Work) edits and runs Jupyter notebooks ke
 ```
 <project>/notebooks/
   report.ipynb                # nbformat 4, sorted keys, sources as line lists
-  .history/                   # removed notebooks, moved here, never erased
+  .history/                   # removed and overwritten notebooks, never erased
 
-<data_dir>/
+<data>/
   trusted-notebooks.json      # canonical path → SHA-256 of the code cells, parameters, warehouse and environment
-  python-envs/
-    etl/                      # a virtual environment (python -m venv)
-    .deleted/                 # removed environments, moved here
-  python-sdk/hds/__init__.py  # the hds SDK, rewritten on each kernel start
-  kernels/                    # mode 0700 on Unix; the kernel process starts here
-    kernel-<id>.json          # connection file (mode 0600), removed at shutdown
-    stage-<id>/               # Parquet staging for hds.table / hds.write (0700)
-    ipython/                  # IPYTHONDIR, so user profiles are not loaded
-      profile_default/startup/00-hds-workdir.py   # moves the kernel to the notebook folder
+<state>/kernels/              # mode 0700 on Unix; the kernel process starts here
+  kernel-<id>.json            # connection file (mode 0600), removed at shutdown
+  stage-<id>/                 # Parquet staging for hds.table / hds.write (0700)
+  ipython/                    # IPYTHONDIR, so user profiles are not loaded
+    profile_default/startup/00-hds-workdir.py   # moves the kernel to the notebook folder
+<cache>/python-sdk/hds/__init__.py   # the hds SDK, rewritten on each kernel start
 ```
 
 ## Python
 
-Python is never searched for on the system. The first of these is used:
+Which Python runs a notebook, environments and their packages: [python-environments.md](python-environments.md). The panels for them are on the Python page. A Python is asked for its version (3.11 or newer is required; see below for why) and its ipykernel, pyarrow and pandas with `python -I`; the page shows what is missing.
 
-1. the interpreter chosen in the workspace (preference `python.interpreter`);
-2. the bundled `<exe dir>/python/`: Linux packages carry CPython 3.12 with ipykernel, pandas and pyarrow ([ADR-0051](../adr/0051-bundled-python-linux.md)); Windows and macOS builds do not yet;
-3. `HDS_PYTHON`, for development.
+pip always runs like this:
 
-Each candidate is probed with `python -I`. The probe reports the version (3.11 or newer is required; see below for why) and the ipykernel, pyarrow and pandas versions. The Python panel shows exactly what is missing.
-
-Environments:
-
-- are created with `venv`, optionally seeing the base Python's packages;
-- get packages from wheel files, or from a requirements file plus folders of wheels;
-- run pip with `--isolated --no-index --only-binary :all:`, no user pip configuration or `PIP_*` variables, and proxy variables pointing at a loopback port where nothing listens;
-- accept a requirements file only if every line is a package name with extras, version specifiers, markers and `--hash` options: every other option (`-r`, `-c`, `-e`, `-f`, `--find-links`, `--index-url`, `--pre`…), wherever it is on the line, addresses, `name @ url`, `${VAR}` and paths are refused, and so is any name pip would read as a local archive file (one ending in `.whl`, `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz`, `.tar.xz`, `.txz`, `.tlz`, `.tar.lz` or `.tar.lzma`, after extras, markers and trailing dots). pip runs in an empty private temporary folder, never in the app's working folder, and is given absolute paths only. Lines are read the way pip reads them, and a file where pip and the check could disagree is refused: line breaks other than a newline (pip also breaks lines at `\r`, form feeds and other Unicode separators), other control characters, and comments continued with a trailing `\`. pip never reads the person's file: it gets a fresh file with only the checked lines (F17);
-- export `pip list --local --format=freeze`.
+- with `--isolated --no-index --only-binary :all:`, no user pip configuration or `PIP_*` variables, and proxy variables pointing at a loopback port where nothing listens;
+- with a requirements file only if every line is a package name with extras, version specifiers, markers and `--hash` options. Every other option (`-r`, `-c`, `-e`, `-f`, `--find-links`, `--index-url`, `--pre`…), wherever it is on the line, addresses, `name @ url`, `${VAR}` and paths are refused, and so is any name pip would read as a local archive file (one ending in `.whl`, `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz`, `.tar.xz`, `.txz`, `.tlz`, `.tar.lz` or `.tar.lzma`, after extras, markers and trailing dots);
+- in an empty private temporary folder, never in the app's working folder, with absolute paths only. Lines are read the way pip reads them, and a file where pip and the check could disagree is refused: line breaks other than a newline (pip also breaks lines at `\r`, form feeds and other Unicode separators), other control characters, and comments continued with a trailing `\`. pip never reads the person's file: it gets a fresh file with only the checked lines (F17).
 
 ## Cells and files
 
@@ -55,7 +44,12 @@ Environments:
 | Raw | raw cell | not run |
 
 - `metadata.hds` holds `warehouse`, `environment` and `parameters`.
+- Each run is recorded in the cell's metadata as `hds.run`: the SHA-256 of the source that ran, the status, the time taken and the execution count, where they are known. It holds no source text and no time stamp, and it is not part of the fingerprint used for trust. If the count in the file differs from the recorded one, or the record has none and the cell does, another program ran the cell and the record is ignored.
+- A save is refused when the file is no longer the one the editor read (HDS-153). The person then saves a copy, overwrites it (the version on disk goes to `.history/` first) or opens it again.
+- The engine's reason for refusing a cell comes through the event stream of `kernel_execute`. An error returned beside a stream reaches no caller in Dart (HDS-181).
 - Saving is atomic (temporary file plus rename). The editor autosaves 800 ms after a change and before every run.
+- A collapsed cell or output is stored as Jupyter does (`metadata.jupyter.source_hidden` and `outputs_hidden`; an older `metadata.collapsed` is read and replaced). It is not part of the trust fingerprint.
+- Find and replace look at the source of all cells. A regular expression runs in an isolate that is stopped after one second, because Dart cannot interrupt one.
 - Run All stops at the first failing cell.
 - Shift+Enter runs a cell and selects the next; Ctrl+Enter runs it.
 
@@ -114,7 +108,9 @@ A pipeline's **Notebook** activity runs a trusted notebook cell by cell in a fre
 ## Outputs
 
 - Shown: streams, errors (without terminal colours), Table Schema tables (first 200 rows), PNG, Markdown and plain text.
-- Never rendered: HTML, JavaScript and SVG. A note says so instead.
+- Never rendered: HTML, JavaScript and SVG. A note says so instead. Links are not followed, and images attached to a note are named, not shown.
+- An error shows its kind and message first, with a link to the line. Long outputs show their last 2,000 lines, and all of them on request.
+- What is typed for `input()` is kept in memory only until its question ends.
 - Streams keep their last 1,000,000 characters, and a cell keeps at most 8 MB of outputs.
 
 ## Tests
@@ -123,14 +119,14 @@ A pipeline's **Notebook** activity runs a trusted notebook cell by cell in a fre
 - `crates/kernel/tests/kernel.rs`: real kernels covering state, errors, interrupt, a crash, the SDK round trip, a missing interpreter, and offline installs.
 - `crates/bridge/tests/notebooks.rs`: trust, the SDK through the bridge, and SQL cells.
 - `crates/service/tests/notebook.rs`: the Notebook activity with a real kernel: parameters, warehouse reads and writes, read-only warehouses, trust, pinning, project paths, a failing cell, `input()`, and cancelling.
-- `apps/desktop/test/notebook_test.dart`: the workspace against the fake engine.
+- `apps/desktop/test/notebook_test.dart` and `notebook_find_test.dart`: the workspace against the fake engine. The editor: `packages/code_editor/test`.
 - `integration_test/engine_e2e_test.dart`: one notebook run end to end with a real kernel.
 
 The kernel, bridge and end-to-end tests need `HDS_TEST_PYTHON`: a Python with ipykernel, pyarrow and pandas. Without it they print a note and check nothing, so a green run without it proves nothing about kernels.
 
 ## Kernel limits
 
-Decision record: [ADR-0040](../adr/0040-kernel-resource-limits.md). Notebooks > Python > Kernel limits sets the most memory (MiB) and processor time (seconds) a kernel may use; empty fields mean no limit. On Unix the kernel starts through a small bootstrap that sets both as hard `setrlimit` limits and then runs `ipykernel_launcher`; a limit that cannot be set stops the start. Past the memory limit allocations raise `MemoryError`; past the processor time the system stops the kernel. The limits apply to kernels started afterwards, including Notebook and Python script activities in the background runtime. Windows does not apply them yet, and the status line says so.
+Decision record: [ADR-0040](../adr/0040-kernel-resource-limits.md). Python > Kernel limits sets the most memory (MiB) and processor time (seconds) a kernel may use; empty fields mean no limit. On Unix the kernel starts through a small bootstrap that sets both as hard `setrlimit` limits and then runs `ipykernel_launcher`; a limit that cannot be set stops the start. Past the memory limit allocations raise `MemoryError`; past the processor time the system stops the kernel. The limits apply to kernels started afterwards, including Notebook and Python script activities in the background runtime. Windows does not apply them yet, and the status line says so.
 
 ## Spark
 
@@ -140,7 +136,7 @@ Decision record: [ADR-0053](../adr/0053-bundled-spark-local-mode.md). Linux pack
 - no web UI;
 - the driver bound to 127.0.0.1;
 - no package or jar downloads;
-- scratch files in `<data folder>/spark`.
+- scratch files in `<cache folder>/spark`.
 
 Warehouse tables reach Spark, and Spark results reach the warehouse, through the kernel's staged Parquet files.
 
@@ -153,7 +149,7 @@ Under a memory limit, Spark's Java process is sized to fit the limit.
 
 ## Network access
 
-Decision record: [ADR-0047](../adr/0047-python-network-block.md). In offline mode, or with **Block network access for Python** (the globe button in Notebooks > Python), kernels are cut off from the network:
+Decision record: [ADR-0047](../adr/0047-python-network-block.md). In offline mode, or with **Block network access for Python** (on the Python page), kernels are cut off from the network:
 - no internet socket of any kind (TCP, UDP, raw or other), so no connection, not even to this machine, and no port to bind, listen on or accept connections from (F28: `listen()` on a socket that was never bound picks a port itself, which a bind rule alone never sees);
 - the same for every program a kernel starts.
 

@@ -61,9 +61,11 @@ python3 "$root/scripts/release/third_party.py" sbom "$out/handu-forge-$version-s
 # Plasma and GNOME match the window to its entry and show its icon (ADR-0057).
 app_id=com.handu.handuforge
 assets="$root/scripts/package/assets"
+# The app opens no files named on its command line, so the entry has no %F.
+entry="$assets/$app_id.desktop"
 install_desktop_files() {
   local usr="$1" size
-  install -D -m 0644 "$assets/$app_id.desktop" "$usr/share/applications/$app_id.desktop"
+  install -D -m 0644 "$entry" "$usr/share/applications/$app_id.desktop"
   for size in 16 32 48 64 128 256 512; do
     install -D -m 0644 "$assets/icons/${size}x${size}/$app_id.png" "$usr/share/icons/hicolor/${size}x${size}/apps/$app_id.png"
   done
@@ -75,7 +77,7 @@ mkdir -p "$app/usr/lib/handu-forge"
 cp -a "$bundle/." "$app/usr/lib/handu-forge/"
 install_desktop_files "$app/usr"
 # An AppImage carries its entry and icon at the top as well.
-install -m 0644 "$assets/$app_id.desktop" "$app/"
+install -m 0644 "$entry" "$app/"
 install -m 0644 "$assets/icons/256x256/$app_id.png" "$app/"
 cat > "$app/AppRun" <<'RUN'
 #!/bin/sh
@@ -108,7 +110,7 @@ Version: $deb_version
 Section: devel
 Priority: optional
 Architecture: amd64
-Maintainer: Handu Corporation
+Maintainer: handuFORGE contributors
 Replaces: handu-data-studio
 Conflicts: handu-data-studio
 Provides: handu-data-studio
@@ -130,5 +132,8 @@ fi
 exit 0
 PRERM
 chmod 0755 "$deb/DEBIAN/prerm"
+# After an upgrade: end a runtime that systemd started again on the old program
+# while dpkg was still unpacking (scripts/ci/test-deb-upgrade.sh).
+install -m 0755 "$assets/postinst" "$deb/DEBIAN/postinst"
 dpkg-deb --build --root-owner-group "$deb" "$out/$name.deb"
 ls -l "$out"

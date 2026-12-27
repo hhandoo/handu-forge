@@ -4,7 +4,7 @@ publish_to: 'none'
 
 # Keep in sync with the Cargo workspace version; the release workflow
 # verifies that the tag, Cargo.toml and this file agree.
-version: 0.2.1+9
+version: 0.3.0+10
 
 environment:
   sdk: ^3.14.3
@@ -19,6 +19,8 @@ dependencies:
     path: rust_builder
   design_system:
     path: ../../packages/design_system
+  code_editor:
+    path: ../../packages/code_editor
   data_grid:
     path: ../../packages/data_grid
   sql_editor:
@@ -27,6 +29,8 @@ dependencies:
   url_launcher: ^6.3.3
   path_provider: ^2.1.6
   window_manager: ^0.7.2
+  # Used by window_manager; named here for the desktop's window menu.
+  nativeapi: ^0.6.3
 
 dev_dependencies:
   flutter_test:

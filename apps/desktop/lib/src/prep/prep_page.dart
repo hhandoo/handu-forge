@@ -7,10 +7,12 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app/app_controller.dart';
+import '../app/save_problem.dart';
 import '../app/scope.dart';
 import '../connections/connection_dialogs.dart' show confirmAction;
 import '../engine/engine.dart';
 import '../explorer/export_flow.dart';
+import '../explorer/workspace_parts.dart';
 import '../shell/actions.dart';
 import 'prep_controller.dart';
 import 'recipe_doc.dart';
@@ -57,8 +59,8 @@ class _PrepPageState extends State<PrepPage> {
               title: 'Recipes are kept in a project',
               message: 'Create or open a project to clean, reshape and combine data files with step-by-step recipes.',
               actions: <Widget>[
-                FilledButton(onPressed: a.newProject, child: const Text('New Project')),
-                OutlinedButton(onPressed: a.openProject, child: const Text('Open Project')),
+                FilledButton(onPressed: a.newProject, child: const Text('New project')),
+                OutlinedButton(onPressed: a.openProject, child: const Text('Open project')),
               ],
             ),
           );
@@ -66,23 +68,32 @@ class _PrepPageState extends State<PrepPage> {
         if (ctl.recipe == null) {
           return _RecipeList(controller: ctl);
         }
-        return _RecipeEditor(key: ValueKey<String>('recipe-${ctl.recipe!.id}'), controller: ctl);
+        // Edits made while the engine changes the project have nowhere to go.
+        return AbsorbPointer(
+          absorbing: ctl.locked,
+          child: ExcludeFocus(
+            excluding: ctl.locked,
+            child: _RecipeEditor(key: ValueKey<String>('recipe-${ctl.recipe!.id}'), controller: ctl),
+          ),
+        );
       },
     );
   }
 }
 
 Future<void> newRecipeFlow(BuildContext context, PrepController ctl) async {
+  final project = ctl.app.project?.path;
   final r = await showDialog<(String, String)>(context: context, builder: (BuildContext ctx) => const _NewRecipeDialog());
   if (r != null) {
-    await ctl.create(r.$1, r.$2);
+    await ctl.create(r.$1, r.$2, project: project);
   }
 }
 
 Future<void> _importRecipe(BuildContext context, PrepController ctl) async {
+  final project = ctl.app.project?.path;
   final path = await AppScope.of(context).dialogs.openLocation(label: 'Recipe', extensions: const <String>['json']);
   if (path != null) {
-    await ctl.importFile(path);
+    await ctl.importFile(path, project: project);
   }
 }
 
@@ -119,76 +130,88 @@ class _NewRecipeDialogState extends State<_NewRecipeDialog> {
     });
   }
 
+  bool get _ready => _source != null && _name.text.trim().isNotEmpty;
+
   void _create() => Navigator.pop(context, (_name.text.trim(), _sourceJson!));
 
   @override
   Widget build(BuildContext context) {
     final c = context.hds;
     final source = _source;
-    final ok = source != null && _name.text.trim().isNotEmpty;
-    return AlertDialog(
-      title: const Text('New recipe'),
-      content: SizedBox(
-        width: 500,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Text(
-              'A recipe reads a data file (CSV, TSV, Parquet, JSON, JSON Lines, or a sheet of an Excel or OpenDocument workbook) '
-              'or a table of a connected database, and never changes it.',
-              style: context.text.bodySmall?.copyWith(color: c.textMuted),
-            ),
-            const SizedBox(height: HdsSpace.md),
-            Row(
-              children: <Widget>[
-                if (source != null) ...<Widget>[Icon(sourceIcon(source), size: 16, color: c.textMuted), const SizedBox(width: HdsSpace.xs)],
-                Expanded(
-                  child: Text(
-                    source == null ? 'No source chosen' : describeSource(context, source),
-                    key: const ValueKey<String>('new-recipe-path'),
-                    overflow: TextOverflow.ellipsis,
-                    style: source == null ? TextStyle(color: c.textMuted) : context.mono,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: HdsSpace.sm),
-            Row(
-              children: <Widget>[
-                OutlinedButton.icon(
-                  key: const ValueKey<String>('new-recipe-choose'),
-                  onPressed: () => _choose(chooseFileSource(context)),
-                  icon: const Icon(Icons.attach_file, size: 16),
-                  label: const Text('Choose file…'),
-                ),
+    return HdsDialog(
+      title: 'New recipe',
+      width: HdsSize.dialogLg,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Text(
+            'A recipe reads a data file (CSV, TSV, Parquet, JSON, JSON Lines, or a sheet of an Excel or OpenDocument workbook) '
+            'or a table of a connected database, and never changes it.',
+            style: TextStyle(color: c.textMuted),
+          ),
+          const SizedBox(height: HdsSpace.xl),
+          Text('Source', style: context.text.labelMedium),
+          const SizedBox(height: HdsSpace.xs),
+          Row(
+            children: <Widget>[
+              if (source != null) ...<Widget>[
+                Icon(sourceIcon(source), size: HdsSize.iconSm, color: c.textMuted),
                 const SizedBox(width: HdsSpace.sm),
-                OutlinedButton.icon(
-                  key: const ValueKey<String>('new-recipe-table'),
-                  onPressed: () => _choose(chooseTableSource(context)),
-                  icon: const Icon(Icons.table_chart_outlined, size: 16),
-                  label: const Text('Database table…'),
-                ),
               ],
-            ),
-            const SizedBox(height: HdsSpace.md),
-            TextField(
+              Expanded(
+                child: Text(
+                  source == null ? 'No source chosen' : describeSource(context, source),
+                  key: const ValueKey<String>('new-recipe-path'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: source == null ? TextStyle(color: c.textMuted) : context.mono,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: HdsSpace.md),
+          Wrap(
+            spacing: HdsSpace.md,
+            runSpacing: HdsSpace.md,
+            children: <Widget>[
+              OutlinedButton.icon(
+                key: const ValueKey<String>('new-recipe-choose'),
+                onPressed: () => _choose(chooseFileSource(context)),
+                icon: const Icon(Icons.attach_file),
+                label: const Text('Choose file…'),
+              ),
+              OutlinedButton.icon(
+                key: const ValueKey<String>('new-recipe-table'),
+                onPressed: () => _choose(chooseTableSource(context)),
+                icon: const Icon(Icons.table_chart_outlined),
+                label: const Text('Database table…'),
+              ),
+            ],
+          ),
+          const SizedBox(height: HdsSpace.xl),
+          HdsField(
+            label: 'Name',
+            child: TextField(
               key: const ValueKey<String>('new-recipe-name'),
               controller: _name,
-              decoration: const InputDecoration(labelText: 'Name'),
               onChanged: (_) => setState(() {}),
               onSubmitted: (_) {
-                if (ok) {
+                if (_ready) {
                   _create();
                 }
               },
             ),
-          ],
-        ),
+          ),
+        ],
       ),
       actions: <Widget>[
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-        FilledButton(key: const ValueKey<String>('new-recipe-create'), onPressed: ok ? _create : null, child: const Text('Create')),
+        FilledButton(
+          key: const ValueKey<String>('new-recipe-create'),
+          onPressed: _ready ? _create : null,
+          child: const Text('Create recipe'),
+        ),
       ],
     );
   }
@@ -203,13 +226,14 @@ class _RecipeList extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.hds;
     final ctl = controller;
+    final quiet = context.text.bodySmall?.copyWith(color: c.textMuted);
     return Material(
       color: c.canvas,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           PanelHeader(
-            title: 'Data Preparation',
+            title: 'Recipes',
             actions: <Widget>[
               ToolbarIconButton(icon: Icons.add, tooltip: 'New recipe', onPressed: ctl.busy ? null : () => newRecipeFlow(context, ctl)),
               ToolbarIconButton(
@@ -233,44 +257,67 @@ class _RecipeList extends StatelessWidget {
                       FilledButton(
                         key: const ValueKey<String>('new-recipe'),
                         onPressed: ctl.busy ? null : () => newRecipeFlow(context, ctl),
-                        child: const Text('New Recipe'),
+                        child: const Text('New recipe'),
                       ),
-                      OutlinedButton(onPressed: ctl.busy ? null : () => _importRecipe(context, ctl), child: const Text('Import File')),
+                      OutlinedButton(onPressed: ctl.busy ? null : () => _importRecipe(context, ctl), child: const Text('Import file')),
                     ],
                   )
                 : ListView(
                     children: <Widget>[
                       for (final r in ctl.recipes)
-                        ListTile(
+                        HdsPressable(
                           key: ValueKey<String>('recipe-${r.id}'),
-                          leading: Icon(
-                            r.error == null ? Icons.auto_fix_high_outlined : Icons.error_outline,
-                            color: r.error == null ? null : c.danger,
-                          ),
-                          title: Text(r.name),
-                          subtitle: Text(
-                            r.error ?? '${r.input} · ${r.steps} step${r.steps == 1 ? '' : 's'} · ${describeTime(r.modified)}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          onTap: r.error == null && !ctl.busy ? () => ctl.open(r.id) : null,
-                          trailing: IconButton(
-                            tooltip: 'Delete recipe',
-                            icon: const Icon(Icons.delete_outline, size: 18),
-                            onPressed: ctl.busy
-                                ? null
-                                : () async {
-                                    final ok = await confirmAction(
-                                      context,
-                                      title: 'Delete "${r.name}"?',
-                                      message:
-                                          'The recipe is removed from the project. A copy is kept in the project history folder. '
-                                          'Data files are not touched.',
-                                    );
-                                    if (ok) {
-                                      await ctl.delete(r.id);
-                                    }
-                                  },
+                          onPressed: r.error == null && !ctl.busy ? () => ctl.open(r.id) : null,
+                          radius: 0,
+                          padding: const EdgeInsets.only(left: HdsSpace.lg, right: HdsSpace.xs, top: HdsSpace.sm, bottom: HdsSpace.sm),
+                          child: Row(
+                            children: <Widget>[
+                              Icon(
+                                r.error == null ? Icons.auto_fix_high_outlined : Icons.error_outline,
+                                size: HdsSize.iconMd,
+                                color: r.error == null ? c.textMuted : c.danger,
+                              ),
+                              const SizedBox(width: HdsSpace.lg),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    Text(r.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                                    Text(r.error ?? r.input, maxLines: 1, overflow: TextOverflow.ellipsis, style: quiet),
+                                  ],
+                                ),
+                              ),
+                              if (r.error == null) ...<Widget>[
+                                const SizedBox(width: HdsSpace.lg),
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.end,
+                                  children: <Widget>[
+                                    Text(countLabel(r.steps, 'step'), style: quiet),
+                                    Text(describeTime(r.modified), style: quiet),
+                                  ],
+                                ),
+                              ],
+                              const SizedBox(width: HdsSpace.sm),
+                              ToolbarIconButton(
+                                icon: Icons.delete_outline,
+                                tooltip: 'Delete recipe',
+                                onPressed: ctl.busy
+                                    ? null
+                                    : () async {
+                                        final project = ctl.app.project?.path;
+                                        final ok = await confirmAction(
+                                          context,
+                                          title: 'Delete "${r.name}"?',
+                                          message:
+                                              'The recipe is removed from the project. A copy is kept in the project history folder. '
+                                              'Data files are not touched.',
+                                        );
+                                        if (ok) {
+                                          await ctl.delete(r.id, project: project);
+                                        }
+                                      },
+                              ),
+                            ],
                           ),
                         ),
                     ],
@@ -308,28 +355,8 @@ class _RecipeEditorState extends State<_RecipeEditor> {
     if (r == null) {
       return;
     }
-    final text = TextEditingController(text: r.name);
-    final name = await showDialog<String>(
-      context: context,
-      builder: (BuildContext ctx) => AlertDialog(
-        title: const Text('Rename recipe'),
-        content: SizedBox(
-          width: 380,
-          child: TextField(
-            controller: text,
-            autofocus: true,
-            decoration: const InputDecoration(labelText: 'Name'),
-            onSubmitted: (String v) => Navigator.pop(ctx, v),
-          ),
-        ),
-        actions: <Widget>[
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, text.text), child: const Text('Rename')),
-        ],
-      ),
-    );
-    text.dispose();
-    if (name != null) {
+    final name = await askName(context, title: 'Rename recipe', confirm: 'Rename recipe', initial: r.name);
+    if (name != null && mounted) {
       _ctl.rename(name);
     }
   }
@@ -344,27 +371,30 @@ class _RecipeEditorState extends State<_RecipeEditor> {
     final upto = _ctl.selected < 0 ? 'the source' : 'step ${_ctl.selected + 1}';
     await showDialog<void>(
       context: context,
-      builder: (BuildContext ctx) => AlertDialog(
-        title: Text('Query up to $upto'),
+      builder: (BuildContext ctx) => HdsDialog(
+        title: 'Query up to $upto',
+        width: 680,
+        scrollable: false,
         content: SizedBox(
-          width: 680,
           height: 420,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               Text(
                 'Previews add a row limit to this query; a full run writes all of its rows.',
-                style: ctx.text.bodySmall?.copyWith(color: ctx.hds.textMuted),
+                style: TextStyle(color: ctx.hds.textMuted),
               ),
-              const SizedBox(height: HdsSpace.sm),
+              const SizedBox(height: HdsSpace.lg),
               Expanded(
                 child: Container(
                   decoration: BoxDecoration(
+                    color: ctx.hds.canvas,
                     border: Border.all(color: ctx.hds.border),
                     borderRadius: BorderRadius.circular(HdsRadius.md),
                   ),
                   child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(HdsSpace.md),
+                    primary: false,
+                    padding: const EdgeInsets.all(HdsSpace.lg),
                     child: SelectableText(sql, key: const ValueKey<String>('prep-sql-text'), style: ctx.mono),
                   ),
                 ),
@@ -372,15 +402,19 @@ class _RecipeEditorState extends State<_RecipeEditor> {
             ],
           ),
         ),
-        actions: <Widget>[
-          TextButton(
+        leadingActions: <Widget>[
+          OutlinedButton.icon(
             onPressed: () async {
               await Clipboard.setData(ClipboardData(text: sql));
               scope.app.notify('Query copied');
             },
-            child: const Text('Copy'),
+            icon: const Icon(Icons.copy),
+            label: const Text('Copy query'),
           ),
-          TextButton(
+        ],
+        actions: <Widget>[
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+          FilledButton(
             onPressed: () {
               Navigator.pop(ctx);
               scope.sqlStudio.newTab(sql: sql, title: r.name);
@@ -388,7 +422,6 @@ class _RecipeEditorState extends State<_RecipeEditor> {
             },
             child: const Text('Open in SQL Studio'),
           ),
-          FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
         ],
       ),
     );
@@ -425,13 +458,14 @@ class _RecipeEditorState extends State<_RecipeEditor> {
     if (r == null) {
       return;
     }
+    final project = _ctl.app.project?.path;
     final ok = await confirmAction(
       context,
       title: 'Delete "${r.name}"?',
       message: 'The recipe is removed from the project. A copy is kept in the project history folder. Data files are not touched.',
     );
     if (ok) {
-      await _ctl.delete(r.id);
+      await _ctl.delete(r.id, project: project);
     }
   }
 
@@ -439,6 +473,20 @@ class _RecipeEditorState extends State<_RecipeEditor> {
     if (_ctl.selected >= 0) {
       _ctl.removeStep(_ctl.selected);
     }
+  }
+
+  /// Delete on step [index], which has the keyboard focus. The list takes the
+  /// focus, or its keys would stop working with the step gone.
+  void _removeFocused(int index) {
+    _listFocus.requestFocus();
+    _ctl.removeStep(index);
+  }
+
+  /// Selects [step] with an arrow key. The focus leaves the step it was on, so
+  /// that Delete means the selected one.
+  void _selectByKey(int step) {
+    _listFocus.requestFocus();
+    _ctl.select(step);
   }
 
   Map<ShortcutActivator, VoidCallback> get _shortcuts => <ShortcutActivator, VoidCallback>{
@@ -450,8 +498,8 @@ class _RecipeEditorState extends State<_RecipeEditor> {
     const SingleActivator(LogicalKeyboardKey.keyS, control: true): () => unawaited(_ctl.flush()),
     const SingleActivator(LogicalKeyboardKey.keyS, meta: true): () => unawaited(_ctl.flush()),
     const SingleActivator(LogicalKeyboardKey.delete): _removeSelected,
-    const SingleActivator(LogicalKeyboardKey.arrowUp): () => _ctl.select(_ctl.selected - 1),
-    const SingleActivator(LogicalKeyboardKey.arrowDown): () => _ctl.select(_ctl.selected + 1),
+    const SingleActivator(LogicalKeyboardKey.arrowUp): () => _selectByKey(_ctl.selected - 1),
+    const SingleActivator(LogicalKeyboardKey.arrowDown): () => _selectByKey(_ctl.selected + 1),
   };
 
   @override
@@ -467,6 +515,15 @@ class _RecipeEditorState extends State<_RecipeEditor> {
         children: <Widget>[
           _toolbar(context, r),
           if (_ctl.busy || _ctl.running || _ctl.readingSources) const HdsActivityBar(),
+          if (_ctl.saveError case final String why)
+            SaveProblem(
+              kind: 'recipe',
+              name: r.name,
+              error: why,
+              onRetry: _ctl.saving ? null : () => unawaited(_ctl.flush()),
+              onExport: _ctl.busy ? null : _export,
+              onDiscard: _ctl.busy || _ctl.running ? null : () => unawaited(_ctl.discardAndClose()),
+            ),
           Expanded(
             child: ResizableSplit(
               axis: Axis.horizontal,
@@ -480,12 +537,8 @@ class _RecipeEditorState extends State<_RecipeEditor> {
                   focusNode: _listFocus,
                   child: Listener(
                     onPointerDown: (_) => _listFocus.requestFocus(),
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: c.panel,
-                        border: Border(right: BorderSide(color: c.border)),
-                      ),
-                      child: _StepList(controller: _ctl),
+                    child: HdsPanel(
+                      child: _StepList(controller: _ctl, onDelete: _removeFocused),
                     ),
                   ),
                 ),
@@ -498,12 +551,7 @@ class _RecipeEditorState extends State<_RecipeEditor> {
                 first: sel < 0
                     ? SourcePanel(controller: _ctl)
                     : StepEditor(key: ValueKey<Object?>('editor-${r.steps[sel]['id']}'), controller: _ctl, index: sel),
-                second: DecoratedBox(
-                  decoration: BoxDecoration(
-                    border: Border(top: BorderSide(color: c.border)),
-                  ),
-                  child: _previewPane(context, r),
-                ),
+                second: _previewPane(context, r),
               ),
             ),
           ),
@@ -524,93 +572,95 @@ class _RecipeEditorState extends State<_RecipeEditor> {
         : ctl.dirty
         ? 'Edited'
         : 'Saved';
-    return HdsToolbar(
-      children: <Widget>[
-        ToolbarIconButton(icon: Icons.arrow_back, tooltip: 'All recipes', onPressed: busy ? null : ctl.close),
-        const SizedBox(width: HdsSpace.sm),
-        ConstrainedBox(
-          // A fixed cap, not Flexible: a Flexible next to the Spacer below
-          // would take half of the free space.
-          constraints: const BoxConstraints(maxWidth: 360),
-          child: InkWell(
-            onTap: busy ? null : _rename,
-            child: Tooltip(
-              message: 'Rename',
-              child: Text(r.name, overflow: TextOverflow.ellipsis, style: context.text.titleSmall),
-            ),
-          ),
-        ),
-        const SizedBox(width: HdsSpace.sm),
-        Text(
-          status,
-          key: const ValueKey<String>('recipe-status'),
-          style: context.text.bodySmall?.copyWith(color: ctl.saveError != null ? c.danger : c.textMuted),
-        ),
-        const ToolbarSeparator(),
-        ToolbarIconButton(icon: Icons.undo, tooltip: 'Undo', onPressed: ctl.canUndo && !busy ? ctl.undo : null),
-        ToolbarIconButton(icon: Icons.redo, tooltip: 'Redo', onPressed: ctl.canRedo && !busy ? ctl.redo : null),
-        const ToolbarSeparator(),
-        AddStepButton(controller: ctl, enabled: !busy),
-        const Spacer(),
-        if (ctl.previewLoading || ctl.counting || ctl.running || ctl.readingSources || (ctl.analyzing && ctl.readsTables))
-          TextButton.icon(
-            key: const ValueKey<String>('prep-stop'),
-            onPressed: ctl.stop,
-            icon: Icon(Icons.stop_circle_outlined, size: 16, color: c.danger),
-            label: Text(ctl.running ? 'Stop run' : 'Stop'),
-          ),
-        ToolbarIconButton(icon: Icons.refresh, tooltip: 'Read the data again', onPressed: busy ? null : ctl.reload),
-        if (ctl.readsTables)
-          ToolbarIconButton(
-            key: const ValueKey<String>('prep-reload-sources'),
-            icon: Icons.sync,
-            tooltip: 'Read database tables again',
-            onPressed: busy || ctl.readingSources ? null : ctl.reloadSources,
-          ),
-        ToolbarIconButton(icon: Icons.code, tooltip: 'Show the query', onPressed: busy ? null : _showSql),
-        PopupMenuButton<ExportFormatDto>(
-          key: const ValueKey<String>('prep-run'),
-          tooltip: 'Run the recipe and write every row to a file',
-          enabled: !busy && ctl.firstError == null,
-          onSelected: _run,
-          itemBuilder: (_) => <PopupMenuEntry<ExportFormatDto>>[
-            for (final f in ExportFormatDto.values) PopupMenuItem<ExportFormatDto>(value: f, child: Text('Run to ${f.label} file…')),
-            const PopupMenuDivider(),
-            CheckedPopupMenuItem<ExportFormatDto>(
-              key: const Key('export.neutraliseFormulas'),
-              checked: scope.app.layout.neutraliseCsvFormulas,
-              onTap: () => setNeutraliseCsvFormulas(scope.app, !scope.app.layout.neutraliseCsvFormulas),
-              child: const Tooltip(message: neutraliseFormulasHint, child: Text(neutraliseFormulasLabel)),
-            ),
-          ],
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm),
+    final runnable = !busy && ctl.firstError == null;
+    return FittedToolbar(
+      minWidth: 520,
+      builder: (BuildContext context, double width) {
+        final labels = width >= 760;
+        return <Widget>[
+          ToolbarIconButton(icon: Icons.arrow_back, tooltip: 'All recipes', onPressed: busy ? null : ctl.close),
+          const SizedBox(width: HdsSpace.xs),
+          Expanded(
             child: Row(
-              mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                Icon(Icons.play_arrow, size: 18, color: !busy && ctl.firstError == null ? c.accent : c.textMuted),
-                const SizedBox(width: HdsSpace.xs),
-                Text('Run', style: TextStyle(color: !busy && ctl.firstError == null ? c.accent : c.textMuted)),
+                Flexible(
+                  child: HdsPressable(
+                    onPressed: busy ? null : _rename,
+                    tooltip: 'Rename',
+                    padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm, vertical: HdsSpace.xs),
+                    child: Text(r.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: context.text.titleSmall),
+                  ),
+                ),
+                const SizedBox(width: HdsSpace.sm),
+                Text(
+                  status,
+                  key: const ValueKey<String>('recipe-status'),
+                  style: context.text.bodySmall?.copyWith(color: ctl.saveError != null ? c.danger : c.textMuted),
+                ),
+                const ToolbarSeparator(),
+                ToolbarIconButton(icon: Icons.undo, tooltip: 'Undo', onPressed: ctl.canUndo && !busy ? ctl.undo : null),
+                ToolbarIconButton(icon: Icons.redo, tooltip: 'Redo', onPressed: ctl.canRedo && !busy ? ctl.redo : null),
+                const ToolbarSeparator(),
+                AddStepButton(controller: ctl, enabled: !busy, showLabel: labels),
               ],
             ),
           ),
-        ),
-        PopupMenuButton<String>(
-          tooltip: 'More',
-          icon: const Icon(Icons.more_horiz, size: HdsSize.iconMd),
-          onSelected: (String v) => switch (v) {
-            'rename' => _rename(),
-            'export' => _export(),
-            'delete' => _delete(),
-            _ => null,
-          },
-          itemBuilder: (_) => const <PopupMenuEntry<String>>[
-            PopupMenuItem<String>(value: 'rename', child: Text('Rename…')),
-            PopupMenuItem<String>(value: 'export', child: Text('Export recipe file…')),
-            PopupMenuItem<String>(value: 'delete', child: Text('Delete recipe…')),
-          ],
-        ),
-      ],
+          if (ctl.previewLoading || ctl.counting || ctl.running || ctl.readingSources || (ctl.analyzing && ctl.readsTables))
+            ToolbarButton(
+              key: const ValueKey<String>('prep-stop'),
+              onPressed: ctl.stop,
+              icon: Icons.stop_circle_outlined,
+              label: ctl.running ? 'Stop run' : 'Stop',
+              showLabel: labels,
+            ),
+          ToolbarIconButton(icon: Icons.refresh, tooltip: 'Read the data again', onPressed: busy ? null : ctl.reload),
+          if (ctl.readsTables)
+            ToolbarIconButton(
+              key: const ValueKey<String>('prep-reload-sources'),
+              icon: Icons.sync,
+              tooltip: 'Read database tables again',
+              onPressed: busy || ctl.readingSources ? null : ctl.reloadSources,
+            ),
+          ToolbarIconButton(icon: Icons.code, tooltip: 'Show the query', onPressed: busy ? null : _showSql),
+          const SizedBox(width: HdsSpace.xs),
+          MenuButtonRing(
+            filled: runnable,
+            child: PopupMenuButton<ExportFormatDto>(
+              key: const ValueKey<String>('prep-run'),
+              tooltip: 'Run the recipe and write every row to a file',
+              enabled: runnable,
+              borderRadius: BorderRadius.circular(HdsRadius.md),
+              onSelected: _run,
+              itemBuilder: (_) => <PopupMenuEntry<ExportFormatDto>>[
+                for (final f in ExportFormatDto.values) PopupMenuItem<ExportFormatDto>(value: f, child: Text('Run to ${f.label} file…')),
+                const PopupMenuDivider(),
+                CheckedPopupMenuItem<ExportFormatDto>(
+                  key: const Key('export.neutraliseFormulas'),
+                  checked: scope.app.layout.neutraliseCsvFormulas,
+                  onTap: () => setNeutraliseCsvFormulas(scope.app, !scope.app.layout.neutraliseCsvFormulas),
+                  child: const Tooltip(message: neutraliseFormulasHint, child: Text(neutraliseFormulasLabel)),
+                ),
+              ],
+              child: MenuButtonFace(icon: Icons.play_arrow, label: 'Run', enabled: runnable, primary: true),
+            ),
+          ),
+          PopupMenuButton<String>(
+            tooltip: 'More',
+            icon: const Icon(Icons.more_horiz, size: HdsSize.iconMd),
+            onSelected: (String v) => switch (v) {
+              'rename' => _rename(),
+              'export' => _export(),
+              'delete' => _delete(),
+              _ => null,
+            },
+            itemBuilder: (_) => const <PopupMenuEntry<String>>[
+              PopupMenuItem<String>(value: 'rename', child: Text('Rename…')),
+              PopupMenuItem<String>(value: 'export', child: Text('Export recipe file…')),
+              PopupMenuItem<String>(value: 'delete', child: Text('Delete recipe…')),
+            ],
+          ),
+        ];
+      },
     );
   }
 
@@ -626,9 +676,9 @@ class _RecipeEditorState extends State<_RecipeEditor> {
     if (shown == null) {
       rows = '';
     } else if (out != null && out.truncated) {
-      rows = 'first ${_thousands(shown)} rows';
+      rows = 'first ${countLabel(shown, 'row')}';
     } else {
-      rows = '${_thousands(shown)} row${shown == 1 ? '' : 's'}';
+      rows = countLabel(shown, 'row');
     }
     final Widget body;
     if (ctl.previewError != null) {
@@ -655,84 +705,74 @@ class _RecipeEditorState extends State<_RecipeEditor> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Container(
-          height: 34,
-          padding: const EdgeInsets.symmetric(horizontal: HdsSpace.md),
-          color: c.panel,
-          child: Row(
-            children: <Widget>[
-              Expanded(
-                child: Row(
-                  children: <Widget>[
-                    Flexible(
-                      child: Text(title, overflow: TextOverflow.ellipsis, style: context.text.labelLarge),
-                    ),
-                    const SizedBox(width: HdsSpace.md),
-                    Flexible(
-                      child: Text(
-                        ctl.previewError != null
-                            ? ''
-                            : <String>[if (rows.isNotEmpty) rows, '${columns.length} column${columns.length == 1 ? '' : 's'}'].join(' · '),
-                        key: const ValueKey<String>('preview-summary'),
-                        overflow: TextOverflow.ellipsis,
-                        style: context.text.bodySmall?.copyWith(color: c.textMuted),
-                      ),
-                    ),
-                    if (ctl.previewLoading || ctl.analyzing) ...<Widget>[
-                      const SizedBox(width: HdsSpace.md),
-                      const HdsSpinner(size: 12, strokeWidth: 2, semanticsLabel: null),
-                    ],
-                  ],
-                ),
-              ),
-              if (ctl.rowCount != null)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm),
-                  child: Text(
-                    '${_thousands(ctl.rowCount!)} rows in all',
-                    key: const ValueKey<String>('row-count'),
-                    style: context.text.bodySmall,
+        FittedToolbar(
+          minWidth: 440,
+          builder: (_, _) => <Widget>[
+            const SizedBox(width: HdsSpace.xs),
+            Expanded(
+              child: Row(
+                children: <Widget>[
+                  Flexible(
+                    child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: context.text.labelLarge),
                   ),
-                )
-              else
-                TextButton(
-                  key: const ValueKey<String>('count-rows'),
-                  onPressed: ctl.counting || ctl.previewError != null ? null : ctl.countRows,
-                  child: Text(ctl.counting ? 'Counting…' : 'Count rows'),
+                  const SizedBox(width: HdsSpace.md),
+                  Flexible(
+                    child: Text(
+                      ctl.previewError != null ? '' : <String>[if (rows.isNotEmpty) rows, countLabel(columns.length, 'column')].join(', '),
+                      key: const ValueKey<String>('preview-summary'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.text.bodySmall?.copyWith(color: c.textMuted),
+                    ),
+                  ),
+                  if (ctl.previewLoading || ctl.analyzing) ...<Widget>[
+                    const SizedBox(width: HdsSpace.md),
+                    const HdsSpinner(size: HdsSize.iconSm, strokeWidth: 2, semanticsLabel: null),
+                  ],
+                ],
+              ),
+            ),
+            if (ctl.rowCount != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm),
+                child: Text(
+                  '${countLabel(ctl.rowCount!, 'row')} in all',
+                  key: const ValueKey<String>('row-count'),
+                  style: context.text.bodySmall,
                 ),
-              PopupMenuButton<int>(
+              )
+            else
+              TextButton(
+                key: const ValueKey<String>('count-rows'),
+                onPressed: ctl.counting || ctl.previewError != null ? null : ctl.countRows,
+                child: Text(ctl.counting ? 'Counting…' : 'Count rows'),
+              ),
+            MenuButtonRing(
+              child: PopupMenuButton<int>(
                 key: const ValueKey<String>('preview-limit'),
                 tooltip: 'Rows to preview',
                 initialValue: ctl.previewLimit,
+                borderRadius: BorderRadius.circular(HdsRadius.md),
                 onSelected: (int n) => unawaited(ctl.setPreviewLimit(n)),
                 itemBuilder: (_) => <PopupMenuEntry<int>>[
-                  for (final n in prepPreviewLimits) PopupMenuItem<int>(value: n, child: Text('Preview ${_thousands(n)} rows')),
+                  for (final n in prepPreviewLimits) PopupMenuItem<int>(value: n, child: Text('Preview ${groupDigits(n)} rows')),
                 ],
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Text('Limit ${_thousands(ctl.previewLimit)}', style: context.text.bodySmall),
-                      const Icon(Icons.arrow_drop_down, size: 16),
-                    ],
-                  ),
-                ),
+                child: MenuButtonFace(label: 'Limit ${groupDigits(ctl.previewLimit)}'),
               ),
-              ToolbarIconButton(
-                icon: Icons.table_rows_outlined,
-                tooltip: 'Rows',
-                active: !_showSchema,
-                onPressed: () => setState(() => _showSchema = false),
-              ),
-              ToolbarIconButton(
-                icon: Icons.view_column_outlined,
-                tooltip: 'Columns and types',
-                active: _showSchema,
-                onPressed: () => setState(() => _showSchema = true),
-              ),
-            ],
-          ),
+            ),
+            ToolbarIconButton(
+              icon: Icons.table_rows_outlined,
+              tooltip: 'Rows',
+              active: !_showSchema,
+              onPressed: () => setState(() => _showSchema = false),
+            ),
+            ToolbarIconButton(
+              icon: Icons.view_column_outlined,
+              tooltip: 'Columns and types',
+              active: _showSchema,
+              onPressed: () => setState(() => _showSchema = true),
+            ),
+          ],
         ),
         Expanded(child: body),
       ],
@@ -740,47 +780,32 @@ class _RecipeEditorState extends State<_RecipeEditor> {
   }
 }
 
-String _thousands(int n) {
-  final s = n.toString();
-  final out = StringBuffer();
-  for (var i = 0; i < s.length; i++) {
-    if (i > 0 && (s.length - i) % 3 == 0) {
-      out.write(',');
-    }
-    out.write(s[i]);
-  }
-  return out.toString();
-}
-
 /// "Add step": every step kind, grouped; planned kinds are shown disabled.
 class AddStepButton extends StatelessWidget {
-  const AddStepButton({super.key, required this.controller, this.enabled = true});
+  const AddStepButton({super.key, required this.controller, this.enabled = true, this.showLabel = true});
 
   final PrepController controller;
   final bool enabled;
+  final bool showLabel;
 
   @override
   Widget build(BuildContext context) {
-    final c = context.hds;
     final groups = <String>[];
     for (final s in stepSpecs) {
       if (!groups.contains(s.group)) {
         groups.add(s.group);
       }
     }
-    return PopupMenuButton<String>(
+    final menu = PopupMenuButton<String>(
       key: const ValueKey<String>('add-step'),
       tooltip: 'Add a step after the selected one',
       enabled: enabled,
+      borderRadius: BorderRadius.circular(HdsRadius.md),
       constraints: const BoxConstraints(minWidth: 260, maxWidth: 340),
       onSelected: controller.addStep,
       itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
         for (final g in groups) ...<PopupMenuEntry<String>>[
-          PopupMenuItem<String>(
-            enabled: false,
-            height: 26,
-            child: Text(g.toUpperCase(), style: context.text.labelSmall?.copyWith(color: c.textMuted, letterSpacing: 0.6)),
-          ),
+          PopupMenuItem<String>(enabled: false, height: 26, child: HdsSectionLabel(g)),
           for (final s in stepSpecs.where((StepSpec s) => s.group == g))
             PopupMenuItem<String>(
               key: ValueKey<String>('add-step-${s.op}'),
@@ -809,25 +834,19 @@ class AddStepButton extends StatelessWidget {
             ),
           ),
       ],
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(Icons.add, size: 18, color: enabled ? c.accent : c.textMuted),
-            const SizedBox(width: HdsSpace.xs),
-            Text('Add step', style: TextStyle(color: enabled ? c.accent : c.textMuted)),
-          ],
-        ),
-      ),
+      child: MenuButtonFace(icon: Icons.add, label: 'Add step', enabled: enabled, showLabel: showLabel),
     );
+    return MenuButtonRing(child: menu);
   }
 }
 
 class _StepList extends StatelessWidget {
-  const _StepList({required this.controller});
+  const _StepList({required this.controller, required this.onDelete});
 
   final PrepController controller;
+
+  /// The Delete key on a step with the keyboard focus.
+  final ValueChanged<int> onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -844,6 +863,7 @@ class _StepList extends StatelessWidget {
           selected: ctl.selected == -1,
           state: ctl.stateOf(-1),
           onTap: () => ctl.select(-1),
+          onDelete: () {},
         ),
         for (final (i, s) in r.steps.indexed)
           _StepTile(
@@ -856,6 +876,7 @@ class _StepList extends StatelessWidget {
             enabled: s['enabled'] != false,
             state: ctl.stateOf(i),
             onTap: () => ctl.select(i),
+            onDelete: () => onDelete(i),
             onToggle: () => ctl.toggleStep(i),
             menu: (String v) => switch (v) {
               'up' => ctl.moveStep(i, -1),
@@ -887,6 +908,7 @@ class _StepTile extends StatelessWidget {
     required this.subtitle,
     required this.selected,
     required this.onTap,
+    required this.onDelete,
     this.state,
     this.number,
     this.enabled = true,
@@ -901,6 +923,9 @@ class _StepTile extends StatelessWidget {
   final String subtitle;
   final bool selected;
   final VoidCallback onTap;
+
+  /// The Delete key while this, not only the selected step, has the focus.
+  final VoidCallback onDelete;
   final PrepStepStateDto? state;
   final int? number;
   final bool enabled;
@@ -918,75 +943,71 @@ class _StepTile extends StatelessWidget {
     final style = context.text.bodyMedium?.copyWith(
       color: muted ? c.textMuted : null,
       decoration: enabled ? null : TextDecoration.lineThrough,
-      fontWeight: selected ? FontWeight.w600 : null,
     );
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: HdsSpace.sm, vertical: 1),
-      child: Material(
-        color: selected ? c.selection : Colors.transparent,
-        borderRadius: BorderRadius.circular(HdsRadius.md),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(HdsRadius.md),
-          hoverColor: c.hover,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(HdsSpace.sm, HdsSpace.xs, 0, HdsSpace.xs),
-            child: Row(
-              children: <Widget>[
-                SizedBox(
-                  width: 22,
-                  child: Text(number == null ? '' : '$number', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
+      child: CallbackShortcuts(
+        bindings: <ShortcutActivator, VoidCallback>{const SingleActivator(LogicalKeyboardKey.delete): onDelete},
+        child: HdsPressable(
+          onPressed: onTap,
+          selected: selected,
+          marker: true,
+          padding: const EdgeInsets.fromLTRB(HdsSpace.md, HdsSpace.xs, HdsSpace.xs, HdsSpace.xs),
+          child: Row(
+            children: <Widget>[
+              SizedBox(
+                width: 22,
+                child: Text(number == null ? '' : '$number', style: context.text.bodySmall?.copyWith(color: c.textMuted)),
+              ),
+              Icon(icon, size: HdsSize.iconSm, color: c.textMuted),
+              const SizedBox(width: HdsSpace.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: style),
+                    if (subtitle.isNotEmpty)
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.text.bodySmall?.copyWith(color: c.textMuted),
+                      ),
+                  ],
                 ),
-                Icon(icon, size: HdsSize.iconSm, color: muted ? c.textMuted : c.accent),
+              ),
+              if (failed)
+                Tooltip(
+                  message: state!.error!,
+                  child: Icon(Icons.error_outline, size: HdsSize.iconSm, color: c.danger),
+                ),
+              if (blocked)
+                Tooltip(
+                  message: 'Not checked: an earlier step has a problem',
+                  child: Icon(Icons.block, size: HdsSize.iconSm, color: c.textMuted),
+                ),
+              if (onToggle != null)
+                ToolbarIconButton(
+                  icon: enabled ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                  tooltip: enabled ? 'Disable step' : 'Enable step',
+                  onPressed: onToggle,
+                ),
+              if (menu != null)
+                PopupMenuButton<String>(
+                  tooltip: 'Step actions',
+                  padding: EdgeInsets.zero,
+                  icon: const Icon(Icons.more_vert, size: HdsSize.iconMd),
+                  onSelected: menu,
+                  itemBuilder: (_) => <PopupMenuEntry<String>>[
+                    PopupMenuItem<String>(value: 'up', enabled: canUp, child: const Text('Move up')),
+                    PopupMenuItem<String>(value: 'down', enabled: canDown, child: const Text('Move down')),
+                    const PopupMenuItem<String>(value: 'duplicate', child: Text('Duplicate')),
+                    const PopupMenuItem<String>(value: 'delete', child: Text('Delete step')),
+                  ],
+                )
+              else
                 const SizedBox(width: HdsSpace.sm),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: style),
-                      if (subtitle.isNotEmpty)
-                        Text(
-                          subtitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: context.text.bodySmall?.copyWith(color: c.textMuted),
-                        ),
-                    ],
-                  ),
-                ),
-                if (failed)
-                  Tooltip(
-                    message: state!.error!,
-                    child: Icon(Icons.error_outline, size: HdsSize.iconSm, color: c.danger),
-                  ),
-                if (blocked)
-                  Tooltip(
-                    message: 'Not checked: an earlier step has a problem',
-                    child: Icon(Icons.block, size: HdsSize.iconSm, color: c.textMuted),
-                  ),
-                if (onToggle != null)
-                  IconButton(
-                    tooltip: enabled ? 'Disable step' : 'Enable step',
-                    visualDensity: VisualDensity.compact,
-                    icon: Icon(enabled ? Icons.visibility_outlined : Icons.visibility_off_outlined, size: 16),
-                    onPressed: onToggle,
-                  ),
-                if (menu != null)
-                  PopupMenuButton<String>(
-                    tooltip: 'Step actions',
-                    icon: const Icon(Icons.more_vert, size: 16),
-                    onSelected: menu,
-                    itemBuilder: (_) => <PopupMenuEntry<String>>[
-                      PopupMenuItem<String>(value: 'up', enabled: canUp, child: const Text('Move up')),
-                      PopupMenuItem<String>(value: 'down', enabled: canDown, child: const Text('Move down')),
-                      const PopupMenuItem<String>(value: 'duplicate', child: Text('Duplicate')),
-                      const PopupMenuItem<String>(value: 'delete', child: Text('Delete step')),
-                    ],
-                  )
-                else
-                  const SizedBox(width: HdsSpace.sm),
-              ],
-            ),
+            ],
           ),
         ),
       ),

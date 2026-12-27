@@ -1,16 +1,35 @@
-import 'package:design_system/design_system.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:code_editor/code_editor.dart';
 
 import 'tokenizer.dart';
 
-/// A [TextEditingController] that paints SQL syntax highlighting using the
-/// active [HdsColors]. Works with a plain multi-line [TextField], so selection,
-/// IME, undo and accessibility come from the framework.
-class SqlEditingController extends TextEditingController {
+/// The tokens of [text] for a [CodeController], read with [dialect]'s rules.
+/// Pass it as the tokenizer of an editor whose language is SQL.
+List<CodeToken> sqlCodeTokens(String text, {SqlDialect dialect = SqlDialect.generic}) => <CodeToken>[
+  for (final t in tokenizeSql(text, dialect: dialect)) CodeToken(_kind(t.kind), t.start, t.end, closed: t.closed),
+];
+
+CodeTokenKind _kind(SqlTokenKind kind) => switch (kind) {
+  SqlTokenKind.keyword => CodeTokenKind.keyword,
+  SqlTokenKind.string => CodeTokenKind.string,
+  SqlTokenKind.number => CodeTokenKind.number,
+  SqlTokenKind.comment => CodeTokenKind.comment,
+  SqlTokenKind.function => CodeTokenKind.function,
+  SqlTokenKind.identifier || SqlTokenKind.quotedIdentifier => CodeTokenKind.identifier,
+  SqlTokenKind.operator => CodeTokenKind.operator,
+  SqlTokenKind.whitespace => CodeTokenKind.whitespace,
+  SqlTokenKind.other => CodeTokenKind.other,
+};
+
+/// The text of a SQL editor, painted with the colors of its dialect.
+class SqlEditingController extends CodeController {
   SqlEditingController({super.text, SqlDialect dialect = SqlDialect.generic})
     // A private field cannot be a named initializing formal.
     // ignore: prefer_initializing_formals
-    : _dialect = dialect;
+    : _dialect = dialect,
+      super(language: CodeLanguage.sql, tokenizer: _tokenizer(dialect));
+
+  static CodeTokenizer _tokenizer(SqlDialect dialect) =>
+      (String text) => sqlCodeTokens(text, dialect: dialect);
 
   SqlDialect _dialect;
 
@@ -20,7 +39,7 @@ class SqlEditingController extends TextEditingController {
   set dialect(SqlDialect d) {
     if (d != _dialect) {
       _dialect = d;
-      notifyListeners();
+      setLanguage(CodeLanguage.sql, tokenizer: _tokenizer(d));
     }
   }
 
@@ -31,32 +50,5 @@ class SqlEditingController extends TextEditingController {
       return sel.textInside(text);
     }
     return text;
-  }
-
-  @override
-  TextSpan buildTextSpan({required BuildContext context, TextStyle? style, required bool withComposing}) {
-    final c = context.hds;
-    final base = style ?? const TextStyle();
-    if (withComposing && value.isComposingRangeValid) {
-      // Keep IME composition rendering intact.
-      return super.buildTextSpan(context: context, style: style, withComposing: withComposing);
-    }
-    final t = text;
-    if (t.length > 200000) {
-      return TextSpan(style: base, text: t); // avoid highlighting cost on huge scripts
-    }
-    final spans = <TextSpan>[];
-    for (final tok in tokenizeSql(t, dialect: _dialect)) {
-      final TextStyle? s = switch (tok.kind) {
-        SqlTokenKind.keyword => base.copyWith(color: c.sqlKeyword, fontWeight: FontWeight.w600),
-        SqlTokenKind.string => base.copyWith(color: c.sqlString),
-        SqlTokenKind.number => base.copyWith(color: c.sqlNumber),
-        SqlTokenKind.comment => base.copyWith(color: c.sqlComment, fontStyle: FontStyle.italic),
-        SqlTokenKind.function => base.copyWith(color: c.sqlFunction),
-        _ => null,
-      };
-      spans.add(TextSpan(text: t.substring(tok.start, tok.end), style: s));
-    }
-    return TextSpan(style: base, children: spans);
   }
 }

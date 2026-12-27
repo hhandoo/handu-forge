@@ -118,7 +118,7 @@ fn notebook_and_script_links_are_refused() {
         "C79: import into a linked notebooks/ is refused",
     );
     check(
-        nb::notebook_save(trusted).is_err(),
+        nb::notebook_save(trusted, true).is_err(),
         "C79: save into a linked notebooks/ is refused",
     );
     check(

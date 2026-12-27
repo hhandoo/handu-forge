@@ -2,35 +2,40 @@ import 'dart:io';
 
 import 'package:design_system/design_system.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:path_provider/path_provider.dart';
 
 import 'src/app/app.dart';
+import 'src/app/startup_trace.dart';
 import 'src/engine/engine.dart';
 import 'src/settings/components.dart' show componentsReport, printComponentsFlag;
-import 'src/rust/frb_generated.dart';
+import 'src/shell/splash.dart';
 import 'src/shell/window_frame.dart';
+import 'src/shell/window_launch.dart';
 
+/// Nothing here may wait for the engine: until [runApp] the window is empty,
+/// and a failure before it would leave a process nobody sees. The engine is
+/// loaded under the splash, which can also say what went wrong.
 Future<void> main(List<String> args) async {
+  final launch = WindowLaunch.parse(args);
+  final trace = StartupTrace(processStart: launch.startMicros);
   WidgetsFlutterBinding.ensureInitialized();
-  HdsFonts.registerLicenses();
-  await RustLib.init();
+  const engine = BridgeEngine();
 
   // `handu_forge --print-components`: print the versions About > Components
   // shows and exit, opening no window and no data folder (release smoke test).
   if (args.contains(printComponentsFlag)) {
-    stdout.write(await componentsReport(const BridgeEngine()));
+    await engine.load();
+    stdout.write(await componentsReport(engine));
     await stdout.flush();
     exit(0);
   }
 
-  // Desktop: the engine resolves platform data directories itself.
-  // Mobile: use the app's private support directory (sandboxed, preserved
-  // across updates). HDS_DATA_DIR still overrides for portable installs.
-  String? dataDir;
-  if (Platform.isAndroid || Platform.isIOS) {
-    dataDir = (await getApplicationSupportDirectory()).path;
-  }
-  // The app draws its own title bar and window buttons (ADR-0033).
-  final window = await NativeWindowFrame.start();
-  runApp(HanduForgeApp(engine: const BridgeEngine(), dataDirOverride: dataDir, window: window));
+  HdsFonts.registerLicenses();
+  // The app draws its own title bar and window buttons (ADR-0033, ADR-0061).
+  // The logo is decoded meanwhile, so that the first frame is the whole splash.
+  final logo = SplashView.precacheLogo();
+  final window = await NativeWindowFrame.start(launch);
+  trace.mark('window_ready');
+  await logo;
+  trace.mark('run_app');
+  runApp(HanduForgeApp(engine: engine, window: window, trace: trace));
 }

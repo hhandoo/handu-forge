@@ -76,6 +76,13 @@ fn two_people_share_a_project_through_a_bare_repository() {
         "notebooks/explore.ipynb",
         &notebook(&[("c1", "df = load()\n"), ("c2", "df.head()\n")]),
     );
+    // As `hds_service::ProjectEnvironment` writes it.
+    let environment = format!(
+        "{{\"schema\": 1, \"name\": \"etl\", \"requirements\": [\"polars>=1.0\"],\n \
+         \"locked\": [\"polars==1.35.2 --hash=sha256:{}\"]}}\n",
+        "0a1b2c3d".repeat(8)
+    );
+    write(&ada_root, "python/environments/etl.json", &environment);
     let ada = Repository::init(&ada_root, "main").expect("init");
     assert!(ada_root.join(".gitignore").exists());
     let head = ada.head().expect("head");
@@ -119,9 +126,11 @@ fn two_people_share_a_project_through_a_bare_repository() {
             ".gitignore",
             "models/sales.json",
             "notebooks/explore.ipynb",
-            "project.json"
+            "project.json",
+            "python/environments/etl.json"
         ]
     );
+    // The checksums of its packages are not taken for secrets.
     assert!(preview.findings.is_empty());
     // Offline mode does not stop a push to a folder on this computer.
     ada.push(
@@ -143,6 +152,10 @@ fn two_people_share_a_project_through_a_bare_repository() {
     grace
         .set_identity("Grace", "grace@example.com")
         .expect("identity");
+    assert_eq!(
+        read_text(grace_root.join("python/environments/etl.json")),
+        environment
+    );
     write(
         &grace_root,
         "notebooks/explore.ipynb",

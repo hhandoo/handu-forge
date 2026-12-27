@@ -1,22 +1,51 @@
 //! Python environments for notebooks: virtual environments under the
-//! app's data folder, created from a base interpreter with `venv` and
-//! changed with `pip`, always offline. Packages are installed only from
-//! wheel files or folders the user picks (`--no-index`, binary wheels
-//! only), and pip's own configuration files are ignored so that no index
-//! is ever contacted.
+//! app's data folder, created from a base interpreter with `venv`. Their
+//! packages are changed in [`ops`](crate::ops), always offline: packages
+//! are installed only from wheel files or folders the user picks
+//! (`--no-index`, binary wheels only), and pip's own configuration files
+//! are ignored so that no index is ever contacted. Every change takes an
+//! [`EnvTarget`], so none can run in the Python that came with the app
+//! (ADR-0065), nor in an environment a kernel uses.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
 
+use parking_lot::Mutex;
 use serde::Deserialize;
 
 use crate::error::{KernelError, KernelResult};
-use crate::process;
+use crate::integrity;
+use crate::lock::{self, EnvLock, LockState, StageLock};
+use crate::ops::{self, OpCtx, Phase, Request, Source};
 use crate::python::{self, PythonInfo};
+use crate::record::{self, Base, EnvRecord};
+use crate::runtime_copy;
+use crate::target::{self, Checked, EnvTarget, PROTECTED_MESSAGE, Protected};
 
 const DELETED: &str = ".deleted";
+
+/// What an environment can be used for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvState {
+    Ready,
+    /// It works, but has no ipykernel.
+    NoKernel,
+    /// The Python it was made from is gone, or is another one now.
+    BaseMissing,
+    /// It works, but the Python it was made from was updated.
+    BaseChanged,
+    /// A change did not finish.
+    Interrupted,
+    /// Someone is changing it now.
+    Changing,
+    /// Python 3.10 or older.
+    TooOld,
+    Unusable,
+}
 
 #[derive(Debug, Clone)]
 pub struct EnvInfo {
@@ -26,6 +55,13 @@ pub struct EnvInfo {
     pub python: Option<PythonInfo>,
     /// Why it could not be used, when it could not.
     pub problem: Option<String>,
+    pub state: EnvState,
+    /// A sentence about a state that does not keep it from being used.
+    pub hint: Option<String>,
+    /// A kernel, here or in the background runtime, runs in it.
+    pub in_use: bool,
+    /// Its base Python, its note and what was asked for.
+    pub record: EnvRecord,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -34,10 +70,63 @@ pub struct Package {
     pub version: String,
     /// Installed in the environment itself (false: seen from the base Python).
     pub local: bool,
+    /// One line about it, in its makers' words.
+    #[serde(default)]
+    pub summary: String,
+    /// The installed packages that need it.
+    #[serde(default)]
+    pub required_by: Vec<String>,
+}
+
+/// A new environment.
+#[derive(Debug, Clone, Default)]
+pub struct NewEnv {
+    pub name: String,
+    /// The Python it is made from.
+    pub base: PathBuf,
+    /// Packages of the base (such as ipykernel) are visible in it.
+    pub inherit: bool,
+    pub note: String,
+    /// The person agreed to a private copy of the bundled Python, where one
+    /// is needed ([`KernelError::RuntimeCopyNeeded`]).
+    pub copy_runtime: bool,
+}
+
+/// How to make an environment anew.
+#[derive(Debug, Clone, Default)]
+pub struct Rebuild {
+    pub base: PathBuf,
+    pub inherit: bool,
+    /// Every package in the version it has, instead of what was asked for
+    /// and whatever that needs now.
+    pub same_versions: bool,
+    pub copy_runtime: bool,
+}
+
+/// An environment made anew, or from another one.
+#[derive(Debug, Clone)]
+pub struct Recreated {
+    pub env: EnvInfo,
+    /// The old one, in the list of deleted environments.
+    pub replaced: Option<String>,
+    /// Packages the old one had of its own that the new one does not have.
+    pub left_out: Vec<String>,
+}
+
+/// An environment that was moved to `.deleted`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletedEnv {
+    /// Names the entry: [`EnvStore::restore`], [`EnvStore::erase`].
+    pub id: String,
+    pub name: String,
+    pub removed_at: chrono::DateTime<chrono::Utc>,
+    pub bytes: u64,
 }
 
 pub struct EnvStore {
     root: PathBuf,
+    protected: Protected,
+    stage: Option<PathBuf>,
 }
 
 /// Names become folder names.
@@ -57,33 +146,26 @@ pub fn validate_name(name: &str) -> KernelResult<()> {
     }
 }
 
-/// pip with no index, no configuration files and no version check.
-fn pip(python: &Path) -> Command {
-    let mut c = Command::new(python);
-    // `--isolated`: pip ignores PIP_* variables and user configuration
-    // (an inherited PIP_INDEX_URL or PIP_FIND_LINKS). Any connection it
-    // tries anyway goes to a proxy address where nothing listens.
-    c.args(["-I", "-m", "pip", "--isolated"])
-        .env("PIP_NO_INDEX", "1")
-        .env("HTTP_PROXY", DEAD_PROXY)
-        .env("HTTPS_PROXY", DEAD_PROXY)
-        .env("ALL_PROXY", DEAD_PROXY)
-        .env("http_proxy", DEAD_PROXY)
-        .env("https_proxy", DEAD_PROXY)
-        .env("all_proxy", DEAD_PROXY)
-        .env_remove("NO_PROXY")
-        .env_remove("no_proxy")
-        .env(
-            "PIP_CONFIG_FILE",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
-        )
-        .env("PIP_DISABLE_PIP_VERSION_CHECK", "1")
-        .env("PIP_NO_INPUT", "1");
-    c
+/// [`validate_name`] for a new environment. Names that Windows reserves
+/// for devices, or changes by itself, are refused everywhere, so that a
+/// notebook's environment can have the same name on every system.
+pub fn validate_new_name(name: &str) -> KernelResult<()> {
+    validate_name(name)?;
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_lowercase();
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|n| n.len() == 1 && n.chars().all(|c| c.is_ascii_digit()))
+    };
+    let device = matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+        || numbered("com")
+        || numbered("lpt");
+    if device || name.ends_with('.') {
+        return Err(KernelError::Invalid(format!(
+            "{name:?} is not a valid environment name: Windows cannot use it for a folder"
+        )));
+    }
+    Ok(())
 }
-
-/// Port 9 (discard) on loopback: nothing answers.
-const DEAD_PROXY: &str = "http://127.0.0.1:9";
 
 /// Check a requirements file for an offline install: each line is a
 /// package name with optional extras, version specifiers, environment
@@ -281,27 +363,191 @@ fn word_starts(line: &str) -> impl Iterator<Item = usize> + '_ {
     })
 }
 
-const LIST: &str = r#"
-import json, sys, os
-from importlib import metadata
-out = {}
-for d in metadata.distributions():
-    name = d.metadata["Name"]
-    if not name or name.lower() in out:
-        continue
-    path = str(getattr(d, "_path", ""))
-    out[name.lower()] = {"name": name, "version": d.version,
-                         "local": os.path.abspath(path).startswith(os.path.abspath(sys.prefix))}
-print(json.dumps(sorted(out.values(), key=lambda p: p["name"].lower())))
-"#;
+/// What the interpreter of an environment said, for as long as its files
+/// have the same times. Only good answers are kept: a Python that lacked
+/// something may have got it since.
+struct Seen {
+    stamp: Stamp,
+    interpreter: Option<PathBuf>,
+    python: PythonInfo,
+}
+
+type Stamp = [Option<SystemTime>; 4];
+
+static SEEN: Mutex<BTreeMap<PathBuf, Seen>> = Mutex::new(BTreeMap::new());
+
+/// How many interpreters are asked at a time.
+const PROBES: usize = 4;
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+fn stamp(env: &Path, interpreter: &Path, site_packages: &Path) -> Stamp {
+    [
+        // Of the program its link leads to: an update replaces it.
+        modified(interpreter),
+        modified(&env.join("pyvenv.cfg")),
+        modified(&env.join(record::RECORD)),
+        modified(site_packages),
+    ]
+}
+
+fn probe_env(env: &Path, interpreter: &Path) -> KernelResult<PythonInfo> {
+    let real = fs::canonicalize(interpreter).ok();
+    if let Some(seen) = SEEN.lock().get(env)
+        && seen.interpreter == real
+        && seen.stamp == stamp(env, interpreter, &seen.python.site_packages)
+    {
+        return Ok(seen.python.clone());
+    }
+    let python = python::probe(interpreter)?;
+    if python.can_run_kernels() {
+        let seen = Seen {
+            stamp: stamp(env, interpreter, &python.site_packages),
+            interpreter: real,
+            python: python.clone(),
+        };
+        SEEN.lock().insert(env.to_path_buf(), seen);
+    }
+    Ok(python)
+}
+
+/// `3.12` of `3.12.16`.
+fn minor(version: &str) -> Option<(u32, u32)> {
+    let mut parts = version.split('.');
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+/// What a new environment is made of.
+struct Making {
+    base: PathBuf,
+    info: PythonInfo,
+    inherit: bool,
+    note: String,
+}
+
+/// Makes `dir`, an empty folder, a virtual environment.
+fn run_venv(new: &Making, dir: &Path, ctx: &mut OpCtx) -> KernelResult<()> {
+    let mut cmd = Command::new(&new.base);
+    cmd.args(["-I", "-B", "-m", "venv"]);
+    if new.inherit {
+        cmd.arg("--system-site-packages");
+    }
+    cmd.arg(dir);
+    let out = ctx.run(cmd, Duration::from_secs(180), "venv")?;
+    if out.success() {
+        Ok(())
+    } else {
+        Err(KernelError::Python(format!(
+            "the environment could not be created: {}",
+            out.tail()
+        )))
+    }
+}
+
+/// Bytes of the files below `path`. Links count as nothing and are not
+/// followed.
+pub(crate) fn bytes_below(path: &Path) -> u64 {
+    let mut total = 0;
+    let mut open = vec![path.to_path_buf()];
+    while let Some(p) = open.pop() {
+        match fs::symlink_metadata(&p) {
+            Ok(m) if m.is_dir() => {
+                if let Ok(entries) = fs::read_dir(&p) {
+                    open.extend(entries.flatten().map(|e| e.path()));
+                }
+            }
+            Ok(m) if m.is_file() => total += m.len(),
+            _ => {}
+        }
+    }
+    total
+}
+
+/// The environment's name and the time in the name of a folder in
+/// `.deleted`: `<name>-<YYYYmmdd-HHMMSS>`, or that and `-<n>`.
+fn deleted_name(id: &str) -> Option<(String, chrono::DateTime<chrono::Utc>)> {
+    let parse = |s: &str| {
+        let at = s.len().checked_sub(16)?;
+        let (name, stamp) = (s.get(..at)?, s.get(at..)?.strip_prefix('-')?);
+        let time = chrono::NaiveDateTime::parse_from_str(stamp, "%Y%m%d-%H%M%S").ok()?;
+        validate_name(name).ok()?;
+        Some((name.to_string(), time.and_utc()))
+    };
+    parse(id).or_else(|| {
+        let (rest, n) = id.rsplit_once('-')?;
+        n.parse::<u32>().ok()?;
+        parse(rest)
+    })
+}
+
+/// Name and version of the environment's own packages, read from its
+/// files: also when its Python is gone.
+fn packages_on_disk(env: &Path) -> Vec<String> {
+    let entries = record::site_packages(env).and_then(|d| fs::read_dir(d).ok());
+    let mut out: Vec<String> = entries
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.ends_with(".dist-info") && !name.starts_with('~')
+        })
+        .filter_map(|e| {
+            const MAX: u64 = 16 * 1024 * 1024;
+            let file = e.path().join("METADATA");
+            let bytes = hds_core::fs_guard::read_regular_bounded(&file, MAX).ok()??;
+            let text = String::from_utf8_lossy(&bytes);
+            let field = |key: &str| {
+                text.lines()
+                    .take_while(|l| !l.trim().is_empty())
+                    .find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))
+                    .map(|v| v.trim().to_string())
+            };
+            Some(format!("{}=={}", field("Name")?, field("Version")?))
+        })
+        .collect();
+    out.sort_by_key(|p| p.to_ascii_lowercase());
+    out
+}
 
 impl EnvStore {
-    pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+    /// The environments below `root`. No operation touches the folders in
+    /// `protected`.
+    pub fn new(root: impl Into<PathBuf>, protected: Protected) -> Self {
+        Self {
+            root: root.into(),
+            protected,
+            stage: None,
+        }
+    }
+
+    /// Where the files of an operation are kept while it runs, in a folder
+    /// of its own that is removed afterwards. Without it: the system's
+    /// folder for temporary files.
+    pub fn with_stage(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.stage = Some(dir.into());
+        self
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub(crate) fn protected(&self) -> &Protected {
+        &self.protected
+    }
+
+    pub(crate) fn stage(&self) -> Option<&Path> {
+        self.stage.as_deref()
+    }
+
+    /// For the length of an operation with files in the stage folder. First
+    /// the folders of operations that were killed are removed, if nobody
+    /// works there.
+    pub(crate) fn use_stage(&self) -> Option<StageLock> {
+        StageLock::hold(self.stage()?, &self.root)
     }
 
     pub fn path(&self, name: &str) -> KernelResult<PathBuf> {
@@ -309,235 +555,662 @@ impl EnvStore {
         Ok(self.root.join(name))
     }
 
+    /// The interpreter that runs the environment's kernels. A folder that is
+    /// not a virtual environment of the app has none: its interpreter would
+    /// be another Python.
     pub fn interpreter(&self, name: &str) -> KernelResult<PathBuf> {
-        let dir = self.path(name)?;
-        if !dir.is_dir() {
-            return Err(KernelError::NotFound(format!("environment {name:?}")));
-        }
+        let dir = target::check_files(&self.root, name, &self.protected)?;
+        // A kernel started with it locks the environment, because this
+        // folder is there. Without the folder (it cannot be made) it runs
+        // all the same.
+        let _ = lock::prepare(&self.root);
         Ok(python::interpreter_in(&dir))
+    }
+
+    /// The environment, checked and locked for a change.
+    pub fn target(&self, name: &str) -> KernelResult<EnvTarget> {
+        EnvTarget::check(&self.root, name, &self.protected)
+    }
+
+    /// The environment, checked, to look at.
+    pub(crate) fn readable(&self, name: &str) -> KernelResult<Checked> {
+        let env = Checked::check(&self.root, name, &self.protected)?;
+        lock::check_not_changing(&self.root, name)?;
+        Ok(env)
     }
 
     /// Every environment, with what its interpreter reports.
     pub fn list(&self) -> KernelResult<Vec<EnvInfo>> {
-        let mut out = Vec::new();
+        let mut names = Vec::new();
         let entries = match fs::read_dir(&self.root) {
             Ok(e) => e,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(KernelError::io(&self.root, e)),
         };
         for entry in entries {
             let entry = entry.map_err(|e| KernelError::io(&self.root, e))?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if validate_name(&name).is_err() || !entry.path().is_dir() {
-                continue;
+            // A link is listed wherever it leads: it takes the name.
+            let is_link = entry.file_type().is_ok_and(|t| t.is_symlink());
+            if validate_name(&name).is_ok() && (is_link || entry.path().is_dir()) {
+                names.push(name);
             }
-            let (python, problem) = match python::probe(&python::interpreter_in(&entry.path())) {
-                Ok(p) => (Some(p), None),
-                Err(e) => (None, Some(e.to_string())),
-            };
-            out.push(EnvInfo {
-                name,
-                path: entry.path(),
-                python,
-                problem,
-            });
         }
-        out.sort_by(|a, b| a.name.cmp(&b.name));
+        names.sort();
+        let next = AtomicUsize::new(0);
+        let found = Mutex::new(Vec::with_capacity(names.len()));
+        std::thread::scope(|s| {
+            for _ in 0..PROBES.min(names.len()) {
+                s.spawn(|| {
+                    while let Some(name) = names.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let info = self.describe(name);
+                        found.lock().push(info);
+                    }
+                });
+            }
+        });
+        let mut out = found.into_inner();
+        out.sort_by(|a: &EnvInfo, b: &EnvInfo| a.name.cmp(&b.name));
         Ok(out)
+    }
+
+    fn describe(&self, name: &str) -> EnvInfo {
+        let dir = self.root.join(name);
+        let mut info = EnvInfo {
+            name: name.to_string(),
+            path: dir.clone(),
+            python: None,
+            problem: None,
+            state: EnvState::Unusable,
+            hint: None,
+            in_use: false,
+            record: EnvRecord::default(),
+        };
+        if let Err(e) = target::check_files(&self.root, name, &self.protected) {
+            info.problem = Some(e.to_string());
+            return info;
+        }
+        let interpreter = python::interpreter_in(&dir);
+        info.record = EnvRecord::read_or_derive(&dir, name, &self.protected);
+        let made_with = target::config_value(&dir.join("pyvenv.cfg"), "version")
+            .or_else(|| target::config_value(&dir.join("pyvenv.cfg"), "version_info"))
+            .unwrap_or_else(|| info.record.base.version.clone());
+        let too_old = minor(&made_with).is_some_and(|v| v < (3, 11));
+        let probed = if interpreter.is_file() {
+            probe_env(&dir, &interpreter)
+        } else {
+            info.state = EnvState::BaseMissing;
+            Err(KernelError::NoPython(format!(
+                "its Python at {} is no longer there; recreate the environment",
+                info.record.base.path.display()
+            )))
+        };
+        match probed {
+            Err(e) => {
+                info.problem = Some(e.to_string());
+                if too_old {
+                    info.state = EnvState::TooOld;
+                }
+            }
+            Ok(p) if minor(&p.version) != minor(&made_with) && minor(&made_with).is_some() => {
+                info.state = EnvState::BaseMissing;
+                info.problem = Some(format!(
+                    "it was made with Python {made_with}, and {} is Python {} now: its packages \
+                     are not found; recreate the environment",
+                    info.record.base.path.display(),
+                    p.version
+                ));
+                info.python = Some(p);
+            }
+            Ok(p) => {
+                let base = &info.record.base;
+                let runtime = self.protected.runtime_of(&interpreter);
+                let updated = p.version != base.version
+                    || base.runtime.is_some()
+                        && runtime.and_then(|r| integrity::id(&r)) != base.runtime;
+                if !p.can_run_kernels() {
+                    info.state = EnvState::NoKernel;
+                    info.hint = Some("install ipykernel to use it for notebooks".into());
+                } else if updated && !base.version.is_empty() {
+                    info.state = EnvState::BaseChanged;
+                    info.hint = Some(format!(
+                        "the Python it was made from was updated (from {} to {}); packages it \
+                         takes from there may have other versions",
+                        base.version, p.version
+                    ));
+                } else {
+                    info.state = EnvState::Ready;
+                }
+                info.python = Some(p);
+            }
+        }
+        // Looked at after the record was read: a change that has just ended
+        // is not taken for one that was interrupted.
+        match lock::state(&self.root, name) {
+            LockState::Exclusive => {
+                info.state = EnvState::Changing;
+                info.hint = Some("it is being changed".into());
+            }
+            held => {
+                info.in_use = held == LockState::Shared;
+                let interrupted = EnvRecord::read(&dir).is_some_and(|r| r.change.is_some());
+                if interrupted && lock::state(&self.root, name) != LockState::Exclusive {
+                    info.state = EnvState::Interrupted;
+                    info.problem = Some(
+                        "its last change did not finish; repair or recreate the environment".into(),
+                    );
+                }
+            }
+        }
+        info
+    }
+
+    /// The Python to make environments from when the person chose `base`,
+    /// and what it says.
+    fn usable_base(
+        &self,
+        base: &Path,
+        copy_runtime: bool,
+        ctx: &mut OpCtx,
+    ) -> KernelResult<(PathBuf, PythonInfo)> {
+        // A base too old for kernels makes no environment at all.
+        let info = python::probe(base)?;
+        let mut base = base.to_path_buf();
+        // Made from another environment, it would break when that one goes.
+        if info.is_venv && info.base_executable.is_file() {
+            base = info.base_executable.clone();
+        }
+        if !info.has_ensurepip {
+            let version = minor(&info.version).map_or("3".into(), |(a, b)| format!("{a}.{b}"));
+            return Err(KernelError::NoPython(format!(
+                "{} cannot make environments: its module ensurepip is missing. On Debian and \
+                 Ubuntu it is in the package python{version}-venv",
+                base.display()
+            )));
+        }
+        if let Some(runtime) = self.protected.runtime_of(&base)
+            && runtime_copy::is_temporary(&runtime)
+        {
+            let copies = self
+                .protected
+                .copies()
+                .ok_or_else(|| KernelError::Unsupported("there is no place for a copy".into()))?;
+            let copy = match runtime_copy::existing(&runtime, copies) {
+                Some(copy) => copy,
+                None if copy_runtime => runtime_copy::ensure(&runtime, copies, ctx)?,
+                None => {
+                    return Err(KernelError::RuntimeCopyNeeded {
+                        bytes: runtime_copy::bytes(&runtime)?,
+                    });
+                }
+            };
+            base = python::interpreter_in(&copy);
+        }
+        Ok((base, info))
+    }
+
+    /// Make the environment's folder and what is in it. `lock` is held.
+    fn make(&self, name: &str, new: &Making, ctx: &mut OpCtx) -> KernelResult<()> {
+        let dir = self.path(name)?;
+        // A private copy of Python is not removed before the environment
+        // that needs it is there.
+        let _base = lock::for_kernel(&new.base)?;
+        ctx.phase(Phase::Creating);
+        // Made here, so that whatever is in it is this call's.
+        fs::create_dir(&dir).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                KernelError::Exists(format!("environment {name:?}"))
+            }
+            _ => KernelError::io(&dir, e),
+        })?;
+        let made = run_venv(new, &dir, ctx).and_then(|()| {
+            Checked::check(&self.root, name, &self.protected)?;
+            let runtime = self.protected.runtime_of(&new.base);
+            let base = Base::of(&new.base, &new.info.version, runtime.as_deref());
+            EnvRecord::new(name, &new.note, base, new.inherit).write(&dir)
+        });
+        if made.is_err() {
+            // Leave no half-made folder behind.
+            let _ = fs::remove_dir_all(&dir);
+        }
+        made
     }
 
     /// A new virtual environment from `base`. With `inherit`, packages of
     /// the base interpreter (such as ipykernel) are visible in it.
     pub fn create(&self, name: &str, base: &Path, inherit: bool) -> KernelResult<EnvInfo> {
+        let new = NewEnv {
+            name: name.to_string(),
+            base: base.to_path_buf(),
+            inherit,
+            ..Default::default()
+        };
+        self.create_with(&new, &mut OpCtx::default())
+    }
+
+    /// A new, empty virtual environment.
+    pub fn create_with(&self, new: &NewEnv, ctx: &mut OpCtx) -> KernelResult<EnvInfo> {
+        self.check_free(&new.name)?;
+        let (base, info) = self.usable_base(&new.base, new.copy_runtime, ctx)?;
+        let making = Making {
+            base,
+            info,
+            inherit: new.inherit,
+            note: new.note.clone(),
+        };
+        let lock = EnvLock::exclusive(&self.root, &new.name)?;
+        self.make(&new.name, &making, ctx)?;
+        drop(lock);
+        Ok(self.describe(&new.name))
+    }
+
+    /// Whether a new environment may have this name.
+    fn check_free(&self, name: &str) -> KernelResult<()> {
+        validate_new_name(name)?;
         let dir = self.path(name)?;
-        if dir.exists() {
+        // Also a link that leads nowhere: `venv` would follow it.
+        if fs::symlink_metadata(&dir).is_ok() {
             return Err(KernelError::Exists(format!("environment {name:?}")));
         }
-        // A base too old for kernels makes no environment at all.
-        python::probe(base)?;
-        fs::create_dir_all(&self.root).map_err(|e| KernelError::io(&self.root, e))?;
-        let mut cmd = Command::new(base);
-        cmd.args(["-I", "-m", "venv"]);
-        if inherit {
-            cmd.arg("--system-site-packages");
+        self.check_root()
+    }
+
+    fn check_root(&self) -> KernelResult<()> {
+        if self.protected.contains(&self.root) {
+            return Err(KernelError::Protected(PROTECTED_MESSAGE.into()));
         }
-        cmd.arg(&dir);
-        let out = process::run(cmd, Duration::from_secs(180), "venv")?;
-        if !out.success() {
-            // Leave no half-made folder behind; it was made by this call.
+        Ok(())
+    }
+
+    /// Find and check the files for a new environment before anything is
+    /// made or moved: in a trial environment below `stage`.
+    fn prepare(
+        &self,
+        new: &Making,
+        requirements: Vec<String>,
+        source: &Source,
+        stage: &Path,
+        ctx: &mut OpCtx,
+    ) -> KernelResult<Option<ops::Plan>> {
+        if requirements.is_empty() {
+            return Ok(None);
+        }
+        let dir = stage.join("trial");
+        ctx.phase(Phase::Creating);
+        fs::create_dir(&dir).map_err(|e| KernelError::io(&dir, e))?;
+        run_venv(new, &dir, ctx)?;
+        let trial = Checked {
+            name: "trial".into(),
+            python: python::interpreter_in(&dir),
+            dir,
+        };
+        let request = Request::Install {
+            requirements,
+            wheels: vec![],
+            upgrade: false,
+        };
+        let record = EnvRecord::default();
+        let mut plan = ops::plan_in(&trial, &record, &request, source, Some(stage), ctx)?;
+        ops::fetch_ahead(&mut plan, &stage.join("wheels"), ctx)?;
+        Ok(Some(plan))
+    }
+
+    /// Make the environment with the packages of `plan`; `lock` is held.
+    /// When anything fails, nothing of it is left.
+    fn make_with(
+        &self,
+        name: &str,
+        new: &Making,
+        requested: &[String],
+        plan: Option<ops::Plan>,
+        lock: &EnvLock,
+        ctx: &mut OpCtx,
+    ) -> KernelResult<()> {
+        self.make(name, new, ctx)?;
+        let dir = self.path(name)?;
+        let fill = || -> KernelResult<()> {
+            if let Some(mut plan) = plan {
+                let env = Checked::check(&self.root, name, &self.protected)?;
+                plan.env = name.to_string();
+                let record = EnvRecord::read_or_derive(&dir, name, &self.protected);
+                ops::apply_in(&env, lock, record, &plan, self.stage(), ctx)?;
+            }
+            let mut record = EnvRecord::read_or_derive(&dir, name, &self.protected);
+            record.requested = requested.to_vec();
+            record.write(&dir)
+        };
+        fill().inspect_err(|_| {
             let _ = fs::remove_dir_all(&dir);
-            return Err(KernelError::Python(format!(
-                "the environment could not be created: {}",
-                out.tail()
-            )));
-        }
-        let python = python::probe(&python::interpreter_in(&dir))?;
-        Ok(EnvInfo {
-            name: name.to_string(),
-            path: dir,
-            python: Some(python),
-            problem: None,
         })
     }
 
-    pub fn packages(&self, name: &str) -> KernelResult<Vec<Package>> {
-        let py = self.interpreter(name)?;
-        let mut cmd = Command::new(&py);
-        cmd.args(["-I", "-c", LIST]);
-        let out = process::run(cmd, Duration::from_secs(60), "the package list")?;
-        if !out.success() {
-            return Err(KernelError::Python(out.tail()));
+    /// What a new environment is to have, from the packages of an old one.
+    fn wanted(record: &EnvRecord, own: &[String], same_versions: bool) -> Vec<String> {
+        if !same_versions {
+            return record.requested.clone();
         }
-        serde_json::from_str(out.stdout.trim()).map_err(|e| KernelError::Python(e.to_string()))
+        let asked: Vec<String> = record
+            .requested
+            .iter()
+            .map(|r| record::requirement_name(r))
+            .collect();
+        own.iter()
+            .filter(|p| {
+                let name = record::requirement_name(p);
+                name != "pip" && (!record::is_seed(&name) || asked.contains(&name))
+            })
+            .cloned()
+            .collect()
     }
 
-    /// Install wheel files, or the packages of a requirements file found in
-    /// the given folders. Nothing is downloaded and nothing is built from
-    /// source.
-    pub fn install_offline(
+    fn left_out(&self, name: &str, own: &[String]) -> Vec<String> {
+        let now: Vec<String> = packages_on_disk(&self.root.join(name))
+            .iter()
+            .map(|p| record::requirement_name(p))
+            .collect();
+        own.iter()
+            .filter(|p| {
+                let name = record::requirement_name(p);
+                !record::is_seed(&name) && !now.contains(&name)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Make the environment anew, for another Python or because it does not
+    /// work any more. The packages are found and checked first; then the
+    /// old one is moved to `.deleted`, and comes back when the new one
+    /// cannot be made.
+    pub fn recreate(
         &self,
         name: &str,
-        wheels: &[PathBuf],
-        requirements: Option<&Path>,
-        find_links: &[PathBuf],
-    ) -> KernelResult<String> {
-        if wheels.is_empty() && requirements.is_none() {
-            return Err(KernelError::Invalid(
-                "choose wheel files or a requirements file to install".into(),
-            ));
-        }
-        for w in wheels {
-            let is_wheel = w.extension().is_some_and(|e| e.eq_ignore_ascii_case("whl"));
-            if !is_wheel || !w.is_file() {
-                return Err(KernelError::Invalid(format!(
-                    "{} is not a wheel file",
-                    w.display()
-                )));
-            }
-        }
-        let py = self.interpreter(name)?;
-        // pip reads local paths relative to its working folder, so it runs
-        // in an empty private one, never in the app's own (a project folder
-        // or the home folder); the paths given to it are made absolute.
-        let mut builder = tempfile::Builder::new();
-        builder.prefix("hds-pip-");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(fs::Permissions::from_mode(0o700));
-        }
-        let workdir = builder
-            .tempdir()
-            .map_err(|e| KernelError::io(&self.root, e))?;
-        let absolute = |p: &Path| std::path::absolute(p).map_err(|e| KernelError::io(p, e));
-        let mut cmd = pip(&py);
-        cmd.current_dir(workdir.path());
-        cmd.args(["install", "--no-index", "--only-binary", ":all:"]);
-        for d in find_links {
-            if !d.is_dir() {
-                return Err(KernelError::Invalid(format!(
-                    "{} is not a folder",
-                    d.display()
-                )));
-            }
-            cmd.arg("--find-links").arg(absolute(d)?);
-        }
-        let wheels = wheels
-            .iter()
-            .map(|w| absolute(w))
-            .collect::<KernelResult<Vec<_>>>()?;
-        for w in &wheels {
-            if let Some(parent) = w.parent() {
-                cmd.arg("--find-links").arg(parent);
-            }
-        }
-        // Kept until pip has run, then removed.
-        let mut checked_file: Option<tempfile::NamedTempFile> = None;
-        if let Some(r) = requirements {
-            if !fs::metadata(r).is_ok_and(|m| m.is_file() && m.len() <= 1024 * 1024) {
-                return Err(KernelError::Invalid(format!(
-                    "{} is not a requirements file",
-                    r.display()
-                )));
-            }
-            let text = fs::read_to_string(r).map_err(|e| KernelError::io(r, e))?;
-            // pip reads the checked lines, not the user's file (F17).
-            let checked = normalise_requirements(&text)?;
-            let file = checked_file
-                .insert(tempfile::NamedTempFile::new().map_err(|e| KernelError::io(r, e))?);
-            {
-                use std::io::Write;
-                file.write_all(checked.as_bytes())
-                    .and_then(|()| file.flush())
-                    .map_err(|e| KernelError::io(file.path(), e))?;
-            }
-            cmd.arg("-r").arg(file.path());
-        }
-        cmd.args(&wheels);
-        let out = process::run(cmd, Duration::from_secs(600), "pip install")?;
-        drop(workdir);
-        if !out.success() {
-            return Err(KernelError::Python(format!(
-                "pip could not install them offline: {}",
-                out.tail()
-            )));
-        }
-        Ok(out.stdout.lines().last().unwrap_or("").to_string())
-    }
-
-    pub fn uninstall(&self, name: &str, package: &str) -> KernelResult<()> {
-        let ok = !package.is_empty()
-            && package
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
-        if !ok {
-            return Err(KernelError::Invalid(format!(
-                "{package:?} is not a package name"
-            )));
-        }
-        let py = self.interpreter(name)?;
-        let mut cmd = pip(&py);
-        cmd.args(["uninstall", "-y", package]);
-        let out = process::run(cmd, Duration::from_secs(120), "pip uninstall")?;
-        if out.success() {
-            Ok(())
-        } else {
-            Err(KernelError::Python(out.tail()))
-        }
-    }
-
-    /// `name==version` lines for the packages installed in the environment
-    /// itself (`pip list --format=freeze`, which, unlike `pip freeze`, does
-    /// not write the local file paths wheels were installed from).
-    pub fn export_requirements(&self, name: &str) -> KernelResult<String> {
-        let py = self.interpreter(name)?;
-        let mut cmd = pip(&py);
-        cmd.args(["list", "--local", "--format=freeze"]);
-        let out = process::run(cmd, Duration::from_secs(60), "pip list")?;
-        if out.success() {
-            Ok(out.stdout)
-        } else {
-            Err(KernelError::Python(out.tail()))
-        }
-    }
-
-    /// Move the environment to `.deleted/` instead of erasing it.
-    pub fn retire(&self, name: &str) -> KernelResult<PathBuf> {
+        how: &Rebuild,
+        source: &Source,
+        ctx: &mut OpCtx,
+    ) -> KernelResult<Recreated> {
         let dir = self.path(name)?;
-        if !dir.is_dir() {
+        self.check_root()?;
+        // A link, or something that is no folder, holds no environment.
+        if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
             return Err(KernelError::NotFound(format!("environment {name:?}")));
         }
+        let (base, info) = self.usable_base(&how.base, how.copy_runtime, ctx)?;
+        let _stage = self.use_stage();
+        let lock = EnvLock::exclusive(&self.root, name)?;
+        let _deleted = self.lock_deleted(false)?;
+        let old = EnvRecord::read_or_derive(&dir, name, &self.protected);
+        let own = match &old.change {
+            Some(change) => change.before.clone(),
+            None => packages_on_disk(&dir),
+        };
+        let stage = ops::private_folder(self.stage())?;
+        let new = Making {
+            base,
+            info,
+            inherit: how.inherit,
+            note: old.note.clone(),
+        };
+        let wanted = Self::wanted(&old, &own, how.same_versions);
+        let plan = self.prepare(&new, wanted, source, stage.path(), ctx)?;
+        ctx.check()?;
+        let aside = self.move_aside(name)?;
+        if let Err(e) = self.make_with(name, &new, &old.requested, plan, &lock, ctx) {
+            fs::rename(&aside, &dir).map_err(|back| {
+                KernelError::Python(format!(
+                    "{e}. The old environment could not be moved back ({back}): it is in {}, and \
+                     can be restored from the deleted environments",
+                    aside.display()
+                ))
+            })?;
+            return Err(e);
+        }
+        drop(lock);
+        Ok(Recreated {
+            env: self.describe(name),
+            replaced: aside.file_name().map(|n| n.to_string_lossy().into_owned()),
+            left_out: self.left_out(name, &own),
+        })
+    }
+
+    /// A new environment `to` with the same Python and the same versions of
+    /// the same packages as `from`.
+    pub fn duplicate(
+        &self,
+        from: &str,
+        to: &str,
+        source: &Source,
+        ctx: &mut OpCtx,
+    ) -> KernelResult<Recreated> {
+        self.check_free(to)?;
+        let dir = target::check_files(&self.root, from, &self.protected)?;
+        // Kernels may go on using it; nobody changes it meanwhile.
+        let _from = EnvLock::shared(&self.root, from)?;
+        let old = EnvRecord::read_or_derive(&dir, from, &self.protected);
+        if old.change.is_some() {
+            return Err(KernelError::Invalid(format!(
+                "the last change of {from:?} did not finish: repair or recreate it first"
+            )));
+        }
+        let (base, info) = self.usable_base(&python::interpreter_in(&dir), false, ctx)?;
+        let own = packages_on_disk(&dir);
+        let _stage = self.use_stage();
+        let stage = ops::private_folder(self.stage())?;
+        let new = Making {
+            base,
+            info,
+            inherit: old.inherit,
+            note: old.note.clone(),
+        };
+        let wanted = Self::wanted(&old, &own, true);
+        let plan = self.prepare(&new, wanted, source, stage.path(), ctx)?;
+        let lock = EnvLock::exclusive(&self.root, to)?;
+        self.make_with(to, &new, &old.requested, plan, &lock, ctx)?;
+        drop(lock);
+        Ok(Recreated {
+            env: self.describe(to),
+            replaced: None,
+            left_out: self.left_out(to, &own),
+        })
+    }
+
+    /// Every package a kernel of the environment sees.
+    pub fn packages(&self, name: &str) -> KernelResult<Vec<Package>> {
+        let env = self.readable(name)?;
+        ops::list_packages(&env.python)
+    }
+
+    /// Change the environment's note. Kernels may go on using it.
+    pub fn set_note(&self, name: &str, note: &str) -> KernelResult<()> {
+        self.change_record(name, |r| r.note = note.trim().to_string())
+    }
+
+    /// The person has seen that the base Python was updated
+    /// ([`EnvState::BaseChanged`]).
+    pub fn accept_base(&self, name: &str) -> KernelResult<()> {
+        let dir = target::check_files(&self.root, name, &self.protected)?;
+        let interpreter = python::interpreter_in(&dir);
+        let version = python::probe(&interpreter)?.version;
+        let runtime = self.protected.runtime_of(&interpreter);
+        self.change_record(name, |r| {
+            r.base.version = version;
+            r.base.runtime = runtime.and_then(|d| integrity::id(&d));
+        })
+    }
+
+    fn change_record(&self, name: &str, edit: impl FnOnce(&mut EnvRecord)) -> KernelResult<()> {
+        let dir = target::check_files(&self.root, name, &self.protected)?;
+        let _lock = EnvLock::shared(&self.root, name)?;
+        let mut record = EnvRecord::read_or_derive(&dir, name, &self.protected);
+        edit(&mut record);
+        record.write(&dir)
+    }
+
+    /// Move the environment to `.deleted/` instead of erasing it. A broken
+    /// one, or a link, can be moved away too: only the folder's entry (the
+    /// link itself) moves, and nothing inside it changes.
+    pub fn retire(&self, name: &str) -> KernelResult<PathBuf> {
+        let dir = self.path(name)?;
+        if !dir.is_dir() && !dir.is_symlink() {
+            return Err(KernelError::NotFound(format!("environment {name:?}")));
+        }
+        self.check_root()?;
+        let _lock = EnvLock::exclusive(&self.root, name)?;
+        self.move_aside(name)
+    }
+
+    fn move_aside(&self, name: &str) -> KernelResult<PathBuf> {
+        let dir = self.path(name)?;
         let bin = self.root.join(DELETED);
         fs::create_dir_all(&bin).map_err(|e| KernelError::io(&bin, e))?;
         let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
         let mut dest = bin.join(format!("{name}-{stamp}"));
         let mut n = 1;
-        while dest.exists() {
+        while fs::symlink_metadata(&dest).is_ok() {
             n += 1;
             dest = bin.join(format!("{name}-{stamp}-{n}"));
         }
         fs::rename(&dir, &dest).map_err(|e| KernelError::io(&dir, e))?;
         Ok(dest)
+    }
+
+    /// For what is in `.deleted`: `only` one may restore or erase, while
+    /// others count on what they moved there.
+    fn lock_deleted(&self, only: bool) -> KernelResult<EnvLock> {
+        if only {
+            EnvLock::exclusive(&self.root, DELETED)
+        } else {
+            EnvLock::shared(&self.root, DELETED)
+        }
+        .map_err(|e| match e {
+            KernelError::Busy(_) => KernelError::Busy(
+                "the deleted environments are being changed; try again when that has finished."
+                    .into(),
+            ),
+            other => other,
+        })
+    }
+
+    /// The environments that were moved to `.deleted`, the latest first.
+    pub fn deleted(&self) -> KernelResult<Vec<DeletedEnv>> {
+        let bin = self.root.join(DELETED);
+        let entries = match fs::read_dir(&bin) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(KernelError::io(&bin, e)),
+        };
+        let mut out = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| KernelError::io(&bin, e))?;
+            let id = entry.file_name().to_string_lossy().into_owned();
+            // Only what the app put there.
+            if let Some((name, removed_at)) = deleted_name(&id) {
+                out.push(DeletedEnv {
+                    bytes: bytes_below(&entry.path()),
+                    id,
+                    name,
+                    removed_at,
+                });
+            }
+        }
+        out.sort_by(|a, b| b.removed_at.cmp(&a.removed_at).then(a.id.cmp(&b.id)));
+        Ok(out)
+    }
+
+    /// The name and folder of an entry of `.deleted`.
+    fn deleted_entry(&self, id: &str) -> KernelResult<(String, PathBuf)> {
+        let missing = || KernelError::NotFound(format!("deleted environment {id:?}"));
+        // Such a name has no separator and no `..`: it is directly in the
+        // folder.
+        let (name, _) = deleted_name(id).ok_or_else(missing)?;
+        self.check_root()?;
+        let bin = self.root.join(DELETED);
+        if !fs::symlink_metadata(&bin).is_ok_and(|m| m.is_dir()) {
+            return Err(missing());
+        }
+        let path = bin.join(id);
+        fs::symlink_metadata(&path).map_err(|_| missing())?;
+        Ok((name, path))
+    }
+
+    /// Bring a deleted environment back under its name, at its old place,
+    /// where it works as before.
+    pub fn restore(&self, id: &str) -> KernelResult<EnvInfo> {
+        let (name, path) = self.deleted_entry(id)?;
+        let _deleted = self.lock_deleted(true)?;
+        let lock = EnvLock::exclusive(&self.root, &name)?;
+        let dir = self.path(&name)?;
+        if fs::symlink_metadata(&dir).is_ok() {
+            return Err(KernelError::Exists(format!("environment {name:?}")));
+        }
+        fs::rename(&path, &dir).map_err(|e| KernelError::io(&path, e))?;
+        drop(lock);
+        Ok(self.describe(&name))
+    }
+
+    /// Delete one deleted environment for good. `typed_name` is its name as
+    /// the person typed it. A link is removed, not what it leads to.
+    /// Returns the bytes that are free now.
+    pub fn erase(&self, id: &str, typed_name: &str) -> KernelResult<u64> {
+        let (name, path) = self.deleted_entry(id)?;
+        if typed_name.trim() != name {
+            return Err(KernelError::Invalid(format!(
+                "type {name:?} to delete it for good"
+            )));
+        }
+        let _deleted = self.lock_deleted(true)?;
+        let bytes = bytes_below(&path);
+        let is_dir = fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());
+        if is_dir {
+            fs::remove_dir_all(&path)
+        } else {
+            fs::remove_file(&path)
+        }
+        .map_err(|e| KernelError::io(&path, e))?;
+        Ok(bytes)
+    }
+
+    /// The private copies of the bundled Python, and which environments
+    /// need them.
+    pub fn runtime_copies(&self) -> KernelResult<Vec<runtime_copy::RuntimeCopy>> {
+        let Some(copies) = self.protected.copies() else {
+            return Ok(Vec::new());
+        };
+        let mut environments = Vec::new();
+        for folder in [self.root.clone(), self.root.join(DELETED)] {
+            let entries = match fs::read_dir(&folder) {
+                Ok(e) => e,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                // They may need a copy that would look unused.
+                Err(e) => return Err(KernelError::io(&folder, e)),
+            };
+            for e in entries {
+                let e = e.map_err(|e| KernelError::io(&folder, e))?;
+                environments.push((e.file_name().to_string_lossy().into_owned(), e.path()));
+            }
+        }
+        runtime_copy::list(copies, &environments, &self.protected)
+    }
+
+    /// Delete a private copy of the bundled Python that no environment
+    /// needs. Returns the bytes that are free now.
+    pub fn remove_runtime_copy(&self, id: &str) -> KernelResult<u64> {
+        let find = || {
+            self.runtime_copies()?
+                .into_iter()
+                .find(|c| c.id == id)
+                .ok_or_else(|| KernelError::NotFound(format!("the copy {id:?} of Python")))
+        };
+        let _lock = runtime_copy::lock_one(&find()?.path)?;
+        // Who needs it may have changed before the lock was taken.
+        let copy = find()?;
+        if !copy.used_by.is_empty() {
+            return Err(KernelError::Busy(format!(
+                "environments still need this Python: {}",
+                copy.used_by.join(", ")
+            )));
+        }
+        runtime_copy::remove(&copy)?;
+        Ok(copy.bytes)
     }
 }
 
@@ -545,10 +1218,51 @@ impl EnvStore {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn a_runtime_copy_in_use_is_not_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let copy = dir.path().join("runtimes/python/0a1b");
+        let python = copy.join("bin/python3");
+        fs::create_dir_all(copy.join("bin")).expect("bin");
+        fs::write(&python, "").expect("python");
+        let envs = dir.path().join("python-envs");
+        fs::create_dir_all(envs.join("etl")).expect("env");
+        let home = format!("home = {}\n", copy.join("bin").display());
+        fs::write(envs.join("etl/pyvenv.cfg"), home).expect("cfg");
+        let store = EnvStore::new(&envs, Protected::new(None, dir.path()));
+
+        // Who needs it cannot be seen.
+        fs::set_permissions(&envs, fs::Permissions::from_mode(0o000)).expect("mode");
+        let hidden = store.remove_runtime_copy("0a1b");
+        fs::set_permissions(&envs, fs::Permissions::from_mode(0o700)).expect("mode");
+        hidden.expect_err("the environments cannot be read");
+        assert!(python.is_file());
+
+        // A kernel, or an environment being made, runs on the copy itself.
+        fs::remove_dir_all(envs.join("etl")).expect("rm");
+        lock::prepare(&dir.path().join("runtimes/python")).expect("locks");
+        let lease = lock::for_kernel(&python).expect("lock");
+        let e = store.remove_runtime_copy("0a1b").expect_err("in use");
+        assert!(matches!(e, KernelError::Busy(_)), "{e:?}");
+        assert!(python.is_file());
+        drop(lease);
+        store.remove_runtime_copy("0a1b").expect("free");
+        assert!(!copy.exists());
+    }
+
     #[test]
     fn names_are_plain_folder_names() {
         for ok in ["analysis", "py3.12", "team-env_2"] {
             assert!(validate_name(ok).is_ok(), "{ok}");
+        }
+        for new in ["con", "NUL.txt", "com1", "lpt9.old", "etl."] {
+            assert!(validate_name(new).is_ok(), "{new} may exist already");
+            assert!(validate_new_name(new).is_err(), "{new}");
+        }
+        for ok in ["console", "com", "com10", "etl.v2"] {
+            assert!(validate_new_name(ok).is_ok(), "{ok}");
         }
         for bad in [
             "",
@@ -566,9 +1280,30 @@ mod tests {
     }
 
     #[test]
+    fn deleted_folders_say_what_they_were() {
+        let name = |id: &str| deleted_name(id).map(|(n, t)| (n, t.to_rfc3339()));
+        let at = "2026-12-25T10:11:12+00:00".to_string();
+        assert_eq!(
+            name("etl-20261225-101112"),
+            Some(("etl".into(), at.clone()))
+        );
+        assert_eq!(name("a-b-20261225-101112-2"), Some(("a-b".into(), at)));
+        for other in [
+            "etl",
+            "etl-2026",
+            "-20261225-101112",
+            "a/b-20261225-101112",
+            "..",
+            "é",
+        ] {
+            assert_eq!(name(other), None, "{other}");
+        }
+    }
+
+    #[test]
     fn listing_a_missing_root_is_empty() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let s = EnvStore::new(dir.path().join("none"));
+        let s = EnvStore::new(dir.path().join("none"), Protected::default());
         assert!(s.list().expect("list").is_empty());
         assert!(s.interpreter("x").is_err());
         assert!(s.retire("x").is_err());
@@ -582,17 +1317,30 @@ mod tests {
     fn pip_runs_in_an_empty_private_folder() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tempdir");
-        let store = EnvStore::new(dir.path().join("envs"));
-        let bin = dir.path().join("envs").join("work").join("bin");
+        let store = EnvStore::new(dir.path().join("envs"), Protected::default());
+        let env = dir.path().join("envs").join("work");
+        let bin = env.join("bin");
         fs::create_dir_all(&bin).expect("bin");
-        // A stand-in interpreter that records where it was started (GNU
-        // stat, or the one of macOS).
+        fs::write(env.join("pyvenv.cfg"), "home = /usr/bin\n").expect("cfg");
+        // A stand-in interpreter that says it is the environment's own, that
+        // it has no packages, that no wheel is refused, and that nothing is
+        // to be installed. As pip
+        // it records where it was started (GNU stat, or the one of macOS).
         let record = dir.path().join("record");
+        let places = serde_json::json!({
+            "prefix": env,
+            "base_prefix": "/usr",
+            "installs": [env.join("lib"), env.join("bin"), env],
+        });
         let fake = bin.join("python3");
         fs::write(
             &fake,
             format!(
-                "#!/bin/sh\n{{ pwd -P; ls -A; stat -c %a . 2>/dev/null || stat -f %Lp .; }} > '{}'\necho done\n",
+                "#!/bin/sh\ncase \"$*\" in *' -m pip '*) ;; \
+                 *'# hds: scan'*) echo '{{\"refused\":[],\"left_out\":[]}}' > \"$6\"; exit;; \
+                 *'# hds: '*) echo '[]'; exit;; \
+                 *) echo '{places}'; exit;; esac\n\
+                 {{ pwd -P; ls -A; stat -c %a . 2>/dev/null || stat -f %Lp .; }} > '{}'\necho done\n",
                 record.display()
             ),
         )

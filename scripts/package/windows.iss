@@ -8,7 +8,7 @@
 AppId={{6C1F8E0A-3C6B-4B7E-9D1E-1A2B3C4D5E6F}
 AppName=handuFORGE
 AppVersion={#AppVersion}
-AppPublisher=Handu Corporation
+AppPublisher=handuFORGE contributors
 DefaultDirName={autopf}\handuFORGE
 DefaultGroupName=handuFORGE
 DisableProgramGroupPage=yes

@@ -5,6 +5,7 @@ import 'package:design_system/design_system.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/app.dart';
 import 'package:handu_forge/src/app/app_controller.dart';
+import 'package:handu_forge/src/app/document_saver.dart';
 import 'package:handu_forge/src/app/layout_prefs.dart';
 import 'package:handu_forge/src/app/scope.dart';
 import 'package:handu_forge/src/engine/engine.dart';
@@ -44,14 +45,197 @@ Future<AppScope> pumpApp(
   return AppScope.of(tester.element(find.byType(Shell)));
 }
 
+/// Holds the answer to opening a project, which is open by then, and counts
+/// the changes that run at once.
+class _SlowProjects extends FakeEngine {
+  Completer<void>? openGate;
+  int changing = 0;
+  int most = 0;
+
+  @override
+  Future<ProjectSummary> openProject(String path) async {
+    changing++;
+    most = changing > most ? changing : most;
+    try {
+      if (path.startsWith('/nowhere')) {
+        await openGate?.future;
+        throw Exception('there is no project at $path');
+      }
+      final p = await super.openProject(path);
+      await openGate?.future;
+      return p;
+    } finally {
+      changing--;
+    }
+  }
+}
+
+/// A document of the open project, as the pages keep one.
+class _Document {
+  _Document(this.app, this.engine) {
+    app
+      ..addBeforeProjectChange(save)
+      ..addListener(_onApp);
+    _project = app.project?.path;
+    _saver.opened(text);
+  }
+
+  final AppController app;
+  final FakeEngine engine;
+  String? text = 'saved';
+  String? _project;
+
+  /// The project each save went into, with the text.
+  final List<(String, String)> writes = <(String, String)>[];
+  Completer<void>? gate;
+  void Function()? onWrite;
+  late final DocumentSaver _saver = DocumentSaver(
+    delay: const Duration(milliseconds: 1),
+    current: () => app.project == null ? null : text,
+    write: (String t) async {
+      await gate?.future;
+      writes.add((engine.project!.path, t));
+      onWrite?.call();
+    },
+    onError: (_) {},
+    changed: () {},
+  );
+
+  void edit(String t) {
+    text = t;
+    _saver.schedule();
+  }
+
+  Future<void> save() async {
+    if (!await _saver.flush()) {
+      throw const ProjectChangeCancelled();
+    }
+  }
+
+  void _onApp() {
+    if (app.project?.path != _project) {
+      _project = app.project?.path;
+      text = null;
+      _saver.opened(null);
+    }
+  }
+}
+
 void main() {
+  group('project change', () {
+    Future<(AppController, _SlowProjects)> start() async {
+      final engine = _SlowProjects();
+      final app = AppController(engine);
+      addTearDown(app.dispose);
+      await app.start();
+      await app.openProject('/home/projects/first.hdw');
+      return (app, engine);
+    }
+
+    test('saves again what was edited while another document was being saved', () async {
+      final (app, engine) = await start();
+      final a = _Document(app, engine);
+      final b = _Document(app, engine)..gate = Completer<void>();
+      b.edit('b');
+      final closing = app.closeProject();
+      await pumpEventQueue();
+      a.text = 'edited late';
+      b.gate!.complete();
+      await closing;
+      expect(app.project, isNull);
+      expect(a.writes.map(((String, String) w) => w.$2), <String>['edited late']);
+      expect(b.writes.map(((String, String) w) => w.$2), <String>['b']);
+    });
+
+    test('is called off when the edits do not come to an end', () async {
+      final (app, engine) = await start();
+      var n = 0;
+      final a = _Document(app, engine);
+      final b = _Document(app, engine);
+      // Each is clean when its own save ends, and dirty when the other's does.
+      a.onWrite = () => scheduleMicrotask(() => b.text = 'edit ${++n}');
+      b.onWrite = () => scheduleMicrotask(() => a.text = 'edit ${++n}');
+      a.text = 'edit';
+      await app.closeProject();
+      expect(app.project, isNotNull);
+      expect(app.busy, isFalse);
+      expect(app.changingProject, isFalse);
+      expect(app.notifications.records.map((r) => r.notice.message), contains(startsWith('The project stays open')));
+    });
+
+    test('an autosave never writes into the project that opens', () async {
+      final (app, engine) = await start();
+      final a = _Document(app, engine);
+      engine.openGate = Completer<void>();
+      final opening = app.openProject('/home/projects/second.hdw');
+      await pumpEventQueue();
+      expect(app.changingProject, isTrue);
+      a.edit('too late');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(a.writes, isEmpty);
+      engine.openGate!.complete();
+      expect(await opening, isTrue);
+      await pumpEventQueue();
+      expect(a.writes, isEmpty);
+    });
+
+    test('one that fails lets the document be saved where it belongs', () async {
+      final (app, engine) = await start();
+      final a = _Document(app, engine);
+      engine.openGate = Completer<void>();
+      final opening = app.openProject('/nowhere/missing.hdw');
+      await pumpEventQueue();
+      a.edit('kept');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      engine.openGate!.complete();
+      expect(await opening, isFalse);
+      await pumpEventQueue();
+      expect(app.changingProject, isFalse);
+      expect(a.writes, <(String, String)>[('/home/projects/first.hdw', 'kept')]);
+      a.edit('and later');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(a.writes.last.$2, 'and later');
+    });
+
+    test('a new name asked for in one project is not given to the next', () async {
+      final (app, engine) = await start();
+      engine.openGate = Completer<void>();
+      final opening = app.openProject('/home/projects/second.hdw');
+      await pumpEventQueue();
+      final renaming = app.renameProject('First, renamed');
+      await pumpEventQueue();
+      engine.openGate!.complete();
+      await opening;
+      await renaming;
+      expect(engine.project!.path, '/home/projects/second.hdw');
+      expect(engine.project!.name, isNot('First, renamed'));
+      expect(app.project!.name, engine.project!.name);
+      expect(app.notifications.records.map((r) => r.notice.message), contains(contains('was not renamed')));
+      await app.renameProject('Second, renamed');
+      expect(app.project!.name, 'Second, renamed');
+    });
+
+    test('two at once run one after the other', () async {
+      final (app, engine) = await start();
+      engine.openGate = Completer<void>();
+      final second = app.openProject('/home/projects/second.hdw');
+      final third = app.openProject('/home/projects/third.hdw');
+      await pumpEventQueue();
+      engine.openGate!.complete();
+      await Future.wait(<Future<bool>>[second, third]);
+      expect(engine.most, 1);
+      expect(app.project!.path, '/home/projects/third.hdw');
+      expect(engine.project!.path, '/home/projects/third.hdw');
+    });
+  });
+
   testWidgets('starts on the home workspace with primary actions', (WidgetTester tester) async {
     final engine = FakeEngine();
     await pumpApp(tester, engine);
     expect(engine.calls, contains('init'));
-    expect(find.text('New Project'), findsOneWidget);
-    expect(find.text('Open Data File'), findsWidgets);
-    expect(find.text('Model. Connect. Explore.'), findsOneWidget);
+    expect(find.text('New project'), findsOneWidget);
+    expect(find.text('Open data file'), findsWidgets);
+    expect(find.text('Welcome to ${FakeEngine.info.name}'), findsOneWidget);
     // No update traffic when the launch check is disabled.
     expect(engine.calls.where((String c) => c.startsWith('checkUpdates')), isEmpty);
   });
@@ -323,7 +507,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(engine.calls, contains('sql:SELECT 42 AS answer'));
     expect(find.text('42'), findsOneWidget);
-    expect(find.textContaining('1 rows'), findsOneWidget);
+    expect(find.textContaining(RegExp(r'\b1 row\b')), findsOneWidget);
 
     tab.editor.text = 'SELECT boom';
     await tab.run();
@@ -365,12 +549,12 @@ void main() {
     await pumpApp(tester, engine, checkUpdates: true);
     await tester.pumpAndSettle();
     expect(engine.calls, contains('checkUpdates:false'));
-    expect(find.text('Download Update'), findsOneWidget);
-    expect(find.text('View Release Notes'), findsOneWidget);
-    expect(find.text('Remind Me Later'), findsOneWidget);
-    expect(find.text('Skip This Version'), findsOneWidget);
+    expect(find.text('Download update'), findsOneWidget);
+    expect(find.text('View release notes'), findsOneWidget);
+    expect(find.text('Remind me later'), findsOneWidget);
+    expect(find.text('Skip this version'), findsOneWidget);
 
-    await tester.tap(find.text('Skip This Version'));
+    await tester.tap(find.text('Skip this version'));
     await tester.pumpAndSettle();
     expect(engine.calls, contains('skip:0.2.0'));
     expect(engine.calls.where((String c) => c.startsWith('install')), isEmpty);

@@ -1,0 +1,19 @@
+#!/bin/sh
+# After an upgrade, end the background runtimes that still run the replaced
+# program. prerm stops them before dpkg unpacks, but systemd starts the unit
+# again after 10 seconds, and unpacking a large package can take longer: the
+# old program is then started once more. On SIGTERM it lets runs in progress
+# finish, and systemd starts the new program. Other processes are left alone.
+set -e
+if [ "$1" = configure ] && [ -n "${2:-}" ]; then
+  for exe in /proc/[0-9]*/exe; do
+    program="$(readlink "$exe" 2>/dev/null)" || continue
+    case "$program" in
+      "${DPKG_ROOT:-}/opt/handu-forge/lib/hds-runtime"*" (deleted)")
+        pid="${exe#/proc/}"
+        kill -TERM "${pid%/exe}" 2>/dev/null || true
+        ;;
+    esac
+  done
+fi
+exit 0

@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `check_from`, `count`, `dialect_for`, `load_rules`, `one_rule`, `open_source`, `profiles_named`, `quality_approve_unaudited`, `quality_delete_rule_unaudited`, `quality_save_rule_unaudited`, `result_dto`, `rule_dto`, `sample_dto`, `text`, `threshold_from`, `to_i64`, `trimmed`, `with_project`, `with`, `with`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `AppSession`, `AppSources`, `Running`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `columns`, `columns`, `dialect`, `dialect`, `drop`, `python`, `read`, `read`, `source`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `columns`, `columns`, `drop`, `python`, `read`, `read`, `source`, `sql`, `sql`
 
 /// The project's rules, all or those about `asset`, each with its latest
 /// result when that is about the rule as it is now.

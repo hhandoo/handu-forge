@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use hds_core::AppPaths;
 use hds_kernel::{Cell, CellType, Notebook, TrustStore};
 use hds_runtime::{Activity, ActivityContext, ActivityHost, ActivityKind, CancelToken, Pipeline};
 use hds_service::quality::{WarehouseHandle, WarehouseWork, Warehouses};
@@ -93,7 +94,8 @@ struct Fixture {
 impl Fixture {
     fn new(python: PathBuf) -> Self {
         let dir = tempfile::tempdir().expect("tmp");
-        let data = dir.path().join("data");
+        let paths = AppPaths::rooted_at(dir.path());
+        let data = paths.data_dir.clone();
         let project = dir.path().join("p");
         std::fs::create_dir_all(project.join("notebooks")).expect("dirs");
         let wh = WarehouseStore::new(data.join("warehouses"))
@@ -107,10 +109,11 @@ impl Fixture {
         .expect("fixture");
         drop(wh);
         let setup = NotebookSetup {
-            data_dir: data.clone(),
+            paths,
             base_python: Ok(python),
             limits: Default::default(),
             spark: None,
+            protected: Default::default(),
         };
         Self {
             _dir: dir,
@@ -352,7 +355,7 @@ fn a_failing_cell_input_and_cancelling_end_the_run() {
     );
 
     // Staged files and kernels are gone.
-    let kernels = f.data.join("kernels");
+    let kernels = f.setup.paths.kernels_dir();
     let left: Vec<_> = std::fs::read_dir(&kernels)
         .map(|d| d.flatten().map(|e| e.file_name()).collect())
         .unwrap_or_default();
@@ -472,10 +475,11 @@ fn python_quality_rules_check_a_warehouse_table() {
     .expect("table");
     drop(w);
     let setup = NotebookSetup {
-        data_dir: dir.path().join("data"),
+        paths: AppPaths::rooted_at(dir.path()),
         base_python: Ok(python),
         limits: Default::default(),
         spark: None,
+        protected: Default::default(),
     };
     let warehouses: Arc<dyn Warehouses> = Arc::new(Writable(whs));
     let run = |code: &str| {
@@ -679,8 +683,8 @@ fn a_spark_activity_reads_and_writes_the_warehouse_with_local_spark() {
     );
     assert_eq!(r.result.rows[0][1].as_deref(), Some("3"));
     drop(wh);
-    // Nothing of Spark's is left in the data folder but its private scratch.
-    assert!(f.data.join("spark").is_dir());
+    // Nothing of Spark's is left but its private scratch.
+    assert!(f.setup.paths.spark_scratch_dir().is_dir());
 
     // Cut off from the network: Spark is refused with the reason.
     f.setup.limits.block_network = true;
@@ -744,4 +748,149 @@ fn a_notebook_in_a_pipeline_raises_custom_events() {
         )
         .expect_err("bad name");
     assert!(e.contains("name the event"), "{e}");
+}
+
+/// Runs of the background runtime, on the app's folders in `f`.
+fn scheduled(f: &Fixture, chosen: Option<&std::path::Path>) -> Arc<dyn ActivityHost> {
+    let paths = &f.setup.paths;
+    let (store, _) = hds_metadata::AppStore::open(&paths.app_database(), &paths.backups_dir())
+        .expect("app store");
+    if let Some(python) = chosen {
+        store
+            .set_pref(hds_service::notebook::PREF_PYTHON, &python)
+            .expect("pref");
+    }
+    let hosts = hds_service::daemon::RuntimeHosts::new(
+        Arc::new(Mutex::new(store)),
+        Arc::new(hds_credentials::SessionVault::default()),
+        paths,
+    );
+    let target = hds_scheduler::TargetRow {
+        pipeline_id: "nightly".into(),
+        snapshot_id: 1,
+        project_path: f.project.display().to_string(),
+        max_concurrent: 1,
+    };
+    hds_runtime::JobHost::host_for(&hosts, 7, &target)
+}
+
+/// A scheduled notebook runs in the environment chosen for its project, and
+/// holds the environment's shared lock until its kernel has stopped.
+#[test]
+fn a_scheduled_notebook_holds_the_environment_of_its_project() {
+    let Some(py) = python() else { return };
+    let f = Fixture::new(py.clone());
+    let envs = hds_service::python_setup::env_store(&f.setup.paths, Default::default());
+    envs.create("etl-sales", &py, true).expect("environment");
+    // A real environment can be described for the project.
+    let info = envs.list().expect("list").remove(0);
+    let packages = envs.packages("etl-sales").expect("packages");
+    let own = hds_service::ProjectEnvironment::describe(&info, &packages).expect("describe");
+    let version = &info.python.as_ref().expect("python").version;
+    assert!(own.inherit && own.allows_python(version), "{own:?}");
+    assert!(own.to_install().is_empty(), "{own:?}");
+
+    let host = scheduled(&f, Some(&py));
+    let started = f.project.join("started");
+    let mut nb = notebook(
+        &[
+            "import os, sys, time, hds\nopen('../started', 'w').close()",
+            "while not os.path.exists('../go'): time.sleep(0.05)\nhds.output(prefix=sys.prefix)",
+        ],
+        json!({}),
+    );
+    nb.metadata["hds"]["environment"] = json!("etl");
+    f.save("notebooks/daily.ipynb", &nb, true);
+    let nightly = activity("notebooks/daily.ipynb", json!({}), "");
+
+    // The project's name for it means nothing here yet.
+    let e = host
+        .run(&nightly, &ctx(CancelToken::new()))
+        .expect_err("no such environment");
+    assert!(e.starts_with("Python environment etl: "), "{e}");
+    assert!(!e.contains("describes"), "{e}");
+    let folder = f.project.join("python/environments");
+    std::fs::create_dir_all(&folder).expect("dir");
+    let described = json!({"schema": 1, "name": "etl", "requirements": ["polars"]});
+    std::fs::write(folder.join("etl.json"), described.to_string()).expect("describe");
+    let e = host
+        .run(&nightly, &ctx(CancelToken::new()))
+        .expect_err("only described");
+    assert!(e.contains("can be created from the project"), "{e}");
+
+    hds_service::Bindings::new(&f.setup.paths)
+        .bind(&f.project, "etl", Some("etl-sales"))
+        .expect("bind");
+    let cancel = CancelToken::new();
+    let out = std::thread::scope(|s| {
+        let run = s.spawn(|| host.run(&nightly, &ctx(cancel.clone())));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !started.exists() && !run.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let refused = envs.retire("etl-sales");
+        let listed = envs.list();
+        // Let the cell end before anything can fail here.
+        std::fs::write(f.project.join("go"), "").expect("go");
+        if !started.exists() {
+            cancel.cancel();
+        }
+        let out = run.join().expect("no panic").expect("the notebook runs");
+        let e = refused.expect_err("in use");
+        assert!(matches!(e, hds_kernel::KernelError::Busy(_)), "{e:?}");
+        assert!(listed.expect("list")[0].in_use);
+        out
+    });
+    let env = std::fs::canonicalize(envs.root().join("etl-sales")).expect("real");
+    let prefix = out["outputs"]["prefix"].as_str().expect("prefix");
+    assert_eq!(std::fs::canonicalize(prefix).expect("real"), env);
+    envs.retire("etl-sales").expect("free after the run");
+}
+
+/// The background runtime of an AppImage has no Python beside it. It runs
+/// notebooks on the private copy that was made for environments.
+#[cfg(unix)]
+#[test]
+fn a_scheduled_notebook_runs_on_the_private_copy_of_an_appimage() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt;
+    let Some(py) = python() else { return };
+    let f = Fixture::new(py.clone());
+    // A small runtime whose interpreter hands over to the real one.
+    let mount = f._dir.path().join(".mount_forge/python");
+    let program = format!(
+        "#!/bin/sh\nHDS_TEST_COPY=\"$0\" exec '{}' \"$@\"\n",
+        py.display()
+    );
+    std::fs::create_dir_all(mount.join("bin")).expect("bin");
+    let file = mount.join("bin/python3");
+    std::fs::write(&file, &program).expect("python");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let sha = hex::encode(Sha256::digest(&program));
+    let line = format!("file\tbin/python3\t{}\t{sha}\n", program.len());
+    let manifest = json!({
+        "schema": 1, "id": hex::encode(Sha256::digest(line)), "links": {},
+        "files": {"bin/python3": [program.len(), sha]},
+    });
+    std::fs::write(mount.join("hds-manifest.json"), manifest.to_string()).expect("manifest");
+    let copies = f.setup.paths.runtimes_dir().join("python");
+    let copy = hds_kernel::runtime_copy::ensure(&mount, &copies, &mut Default::default())
+        .expect("private copy");
+    // The app is closed.
+    std::fs::remove_dir_all(f._dir.path().join(".mount_forge")).expect("unmount");
+
+    let nb = notebook(
+        &["import os, hds\nhds.output(python=os.environ['HDS_TEST_COPY'])"],
+        json!({}),
+    );
+    f.save("notebooks/daily.ipynb", &nb, true);
+    let host = scheduled(&f, None);
+    let out = host
+        .run(
+            &activity("notebooks/daily.ipynb", json!({}), ""),
+            &ctx(CancelToken::new()),
+        )
+        .expect("runs without the AppImage");
+    let used = copy.join("bin/python3").display().to_string();
+    assert_eq!(out["outputs"]["python"], json!(used));
 }

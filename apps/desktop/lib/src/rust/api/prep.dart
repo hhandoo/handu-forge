@@ -62,13 +62,16 @@ Future<void> deleteRecipe({required String id}) =>
 Future<String> importRecipeFile({required String path}) =>
     RustLib.instance.api.crateApiPrepImportRecipeFile(path: path);
 
-/// Write the recipe to a file outside the project. Never replaces a file.
+/// Write the recipe to a file outside the project. An existing file is refused
+/// unless `overwrite` says that the person agreed to replace it.
 Future<void> exportRecipeFile({
   required String recipeJson,
   required String path,
+  required bool overwrite,
 }) => RustLib.instance.api.crateApiPrepExportRecipeFile(
   recipeJson: recipeJson,
   path: path,
+  overwrite: overwrite,
 );
 
 /// Check every step: the columns after each one, and the first failure.

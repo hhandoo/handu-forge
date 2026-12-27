@@ -73,7 +73,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(engine.calls.where((c) => c == 'componentVersions'), hasLength(1));
-    for (final text in <String>['DuckDB', 'fake-duckdb  ·  test value', 'Python', '—  ·  not bundled in this build', 'Flutter', 'Dart']) {
+    for (final text in <String>['DuckDB', 'fake-duckdb (test value)', 'Python', '— (not bundled in this build)', 'Flutter', 'Dart']) {
       expect(
         find.descendant(of: section, matching: find.text(text)),
         findsWidgets,
@@ -83,6 +83,8 @@ void main() {
     expect(find.descendant(of: section, matching: find.textContaining('THIRD_PARTY_NOTICES.txt')), findsOneWidget);
     expect(find.text('Licenses and about…'), findsOneWidget);
 
+    await tester.ensureVisible(copy);
+    await tester.pumpAndSettle();
     await tester.tap(copy);
     await tester.pump();
     expect(copied, isNotNull);

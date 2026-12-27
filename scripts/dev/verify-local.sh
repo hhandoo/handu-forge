@@ -3,7 +3,7 @@
 # so a pull request is only opened once everything passes here.
 #
 #   scripts/dev/verify-local.sh            # every step
-#   scripts/dev/verify-local.sh quick      # version, fmt, clippy, Rust tests
+#   scripts/dev/verify-local.sh quick      # version, names, icons, fmt, clippy, Rust tests
 #   scripts/dev/verify-local.sh rust       # quick + databases + MSRV
 #   scripts/dev/verify-local.sh app        # Dart, licences, audit, e2e, build, smoke
 #
@@ -34,6 +34,9 @@ MARIAURL="host=127.0.0.1 port=3307 user=hds password=hds-test-pw dbname=hds_test
 
 if want quick; then
   step version; scripts/check_version.sh && ok version PASS || ok version FAIL
+  step names; scripts/ci/check-identity.sh && ok names PASS || ok names FAIL
+  step icons; python3 scripts/brand/test_make_icons.py && ok icons PASS || ok icons FAIL
+  step deb-upgrade; scripts/ci/test-deb-upgrade.sh && ok deb-upgrade PASS || ok deb-upgrade FAIL
   step fmt; cargo fmt --all -- --check && ok fmt PASS || ok fmt FAIL
   step clippy; cargo clippy --workspace --all-targets --locked -- -D warnings && ok clippy PASS || ok clippy FAIL
   step rust-tests; cargo test --workspace --locked --no-fail-fast && ok rust-tests PASS || ok rust-tests FAIL
@@ -46,12 +49,12 @@ if want rust; then
   chmod 644 "$tls/server.crt"; chmod 600 "$tls/server.key"
   docker rm -f hds-local-pg hds-local-mysql hds-local-maria >/dev/null 2>&1
   # The postgres image runs as uid 999; give it the key through a copy it owns.
-  docker run -d --name hds-local-pg -p 5432:5432 -e POSTGRES_USER=hds -e POSTGRES_PASSWORD=hds-test-pw -e POSTGRES_DB=hds_test \
+  docker run -d --name hds-local-pg -p 127.0.0.1:5432:5432 -e POSTGRES_USER=hds -e POSTGRES_PASSWORD=hds-test-pw -e POSTGRES_DB=hds_test \
     -v "$tls:/tls-src:ro" --entrypoint sh postgres:16 -c \
     'mkdir -p /tls && cp /tls-src/* /tls/ && chown postgres /tls/* && chmod 600 /tls/server.key && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tls/server.key' >/dev/null
-  docker run -d --name hds-local-mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root-test-pw -e MYSQL_DATABASE=hds_test \
+  docker run -d --name hds-local-mysql -p 127.0.0.1:3306:3306 -e MYSQL_ROOT_PASSWORD=root-test-pw -e MYSQL_DATABASE=hds_test \
     -e MYSQL_USER=hds -e MYSQL_PASSWORD=hds-test-pw mysql:8.4 >/dev/null
-  docker run -d --name hds-local-maria -p 3307:3306 -e MARIADB_ROOT_PASSWORD=root-test-pw -e MARIADB_DATABASE=hds_test \
+  docker run -d --name hds-local-maria -p 127.0.0.1:3307:3306 -e MARIADB_ROOT_PASSWORD=root-test-pw -e MARIADB_DATABASE=hds_test \
     -e MARIADB_USER=hds -e MARIADB_PASSWORD=hds-test-pw mariadb:11.4 >/dev/null
   for _ in $(seq 1 90); do docker exec hds-local-pg pg_isready -U hds -d hds_test >/dev/null 2>&1 && break; sleep 2; done
   for _ in $(seq 1 90); do docker exec hds-local-mysql mysql -uroot -proot-test-pw -e "SELECT 1" >/dev/null 2>&1 && break; sleep 2; done
@@ -63,26 +66,26 @@ if want rust; then
   step connectors-postgres-mysql8
   HDS_TEST_PG="$PGURL" HDS_TEST_MYSQL="$MYURL" bash -c '
     cargo test -p hds-connectors --locked -- --include-ignored &&
-    cargo test -p hds-modeler --locked --test migrate &&
+    cargo test -p hds-modeler --locked --test migrate --test types &&
     cargo test -p hds-governance --locked --test quality --test catalog &&
     cargo test -p hds-service --locked --test runtime --test scenario_a' \
     && ok connectors-postgres-mysql8 PASS || ok connectors-postgres-mysql8 FAIL
   step connectors-mariadb
   HDS_TEST_MYSQL="$MARIAURL" bash -c '
     cargo test -p hds-connectors --locked mysql -- --include-ignored &&
-    cargo test -p hds-modeler --locked --test migrate mysql &&
+    cargo test -p hds-modeler --locked --test migrate --test types mysql &&
     cargo test -p hds-governance --locked --test quality mysql' \
     && ok connectors-mariadb PASS || ok connectors-mariadb FAIL
   docker rm -f hds-local-pg hds-local-mysql hds-local-maria >/dev/null 2>&1; rm -rf "$tls"
 
   # Its own build folder, as in CI, so it never invalidates the main build.
-  step msrv; CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$R/target}-msrv" cargo +1.89 check --workspace --locked && ok msrv PASS || ok msrv FAIL
+  step msrv; CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$R/target}/msrv" cargo +1.89 check --workspace --locked && ok msrv PASS || ok msrv FAIL
 fi
 
 if want app; then
   step dart
   dfail=0
-  for p in packages/design_system packages/data_grid packages/sql_editor apps/desktop; do
+  for p in packages/design_system packages/data_grid packages/code_editor packages/sql_editor apps/desktop; do
     echo "--- $p"
     (cd "$p" && flutter pub get >/dev/null) || dfail=1
     (cd "$p" && find lib test -name '*.dart' -not -path 'lib/src/rust/*' -print0 2>/dev/null | xargs -0 dart format -l 140 --output=none --set-exit-if-changed) || dfail=1

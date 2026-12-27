@@ -2,11 +2,21 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:handu_forge/src/app/app.dart';
 import 'package:handu_forge/src/app/app_controller.dart';
 import 'package:handu_forge/src/app/scope.dart';
+import 'package:handu_forge/src/engine/engine.dart';
 import 'package:handu_forge/src/shell/shell.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fake_engine.dart';
 import 'prep_test.dart' show QueueDialogs, settle;
+
+class _UnreadableAudit extends FakeEngine {
+  bool fails = true;
+
+  @override
+  Future<List<AuditEntryDto>> auditList({String? category, String? text, int? beforeId, int limit = 200}) async => fails
+      ? throw Exception('the audit log is locked')
+      : super.auditList(category: category, text: text, beforeId: beforeId, limit: limit);
+}
 
 FakeEngine seeded() {
   final engine = FakeEngine();
@@ -20,8 +30,8 @@ FakeEngine seeded() {
   return engine;
 }
 
-Future<QueueDialogs> openAuditLog(WidgetTester tester, FakeEngine engine) async {
-  tester.view.physicalSize = const Size(1600, 2600);
+Future<QueueDialogs> openAuditLog(WidgetTester tester, FakeEngine engine, {Size size = const Size(1600, 2600)}) async {
+  tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   final dialogs = QueueDialogs();
@@ -82,5 +92,41 @@ void main() {
     await settle(tester);
     expect(engine.calls, contains('auditExport:/tmp/does-not-exist-hds/audit.jsonl:false'));
     expect(find.textContaining('Exported 253 audit entries'), findsOneWidget);
+  });
+
+  testWidgets('in the smallest window the list and the actions are reachable, and Close closes', (WidgetTester tester) async {
+    await openAuditLog(tester, seeded(), size: const Size(800, 560));
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const ValueKey<String>('audit.entry.253')).hitTestable(), findsOneWidget);
+    await tester.tap(find.byKey(const Key('audit.verify')));
+    await settle(tester);
+    expect(find.text('All 253 entries are intact').hitTestable(), findsOneWidget);
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Close'));
+    await settle(tester);
+    expect(find.byKey(const Key('audit.search')), findsNothing);
+  });
+
+  testWidgets('the two filters stand on one line and are equally high', (WidgetTester tester) async {
+    await openAuditLog(tester, seeded());
+    Rect box(String key) => tester.getRect(find.descendant(of: find.byKey(Key(key)), matching: find.byType(InputDecorator)));
+    final category = box('audit.category');
+    final search = box('audit.search');
+    expect(search.top, category.top);
+    expect(search.height, category.height);
+  });
+
+  testWidgets('a log that cannot be read is not called empty, and can be read again', (WidgetTester tester) async {
+    final engine = _UnreadableAudit()..addAudit('git', 'pushed', 'origin/main');
+    await openAuditLog(tester, engine);
+    expect(find.text('the audit log is locked'), findsOneWidget);
+    expect(find.text('No entries'), findsNothing);
+    engine.fails = false;
+    await tester.tap(find.text('Try again'));
+    await settle(tester);
+    expect(find.text('the audit log is locked'), findsNothing);
+    expect(find.byKey(const ValueKey<String>('audit.entry.1')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('audit.verify')));
+    await settle(tester);
+    expect(find.text('1 entry is intact'), findsOneWidget);
   });
 }

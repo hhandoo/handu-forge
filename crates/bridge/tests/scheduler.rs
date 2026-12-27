@@ -314,6 +314,11 @@ fn triggers_run_pinned_pipelines_from_the_scheduler_loop() {
         .iter()
         .any(|e| e.kind == "removed"));
 
+    // The databases are whole without their logs then.
+    let data = std::path::PathBuf::from(app::startup_paths(None).expect("paths").data_dir);
+    let logged = |name: &str| std::fs::metadata(data.join(name)).map_or(0, |m| m.len()) > 0;
+    assert!(logged("app.sqlite-wal"), "or this shows nothing");
     sch::scheduler_stop().expect("stop");
     assert!(!sch::scheduler_status().expect("status").running);
+    assert!(!logged("app.sqlite-wal") && !logged("runtime.sqlite-wal"));
 }

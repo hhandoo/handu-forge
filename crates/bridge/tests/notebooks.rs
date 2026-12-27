@@ -4,7 +4,7 @@
 //! pyarrow and pandas (see crates/kernel/tests/kernel.rs); skipped otherwise.
 
 use hds_bridge::api::notebooks::{self as nb, CellEventDto};
-use hds_bridge::api::{app, projects, warehouse as wh};
+use hds_bridge::api::{app, projects, python, warehouse as wh};
 use serde_json::Value;
 
 fn run(id: i64, code: &str, warehouse: Option<&str>, reply: Option<&str>) -> Vec<CellEventDto> {
@@ -62,9 +62,10 @@ fn notebooks_run_with_trust_the_sdk_and_sql_cells() {
 
     // No Python is assumed: it is chosen, and checked when chosen.
     assert!(
-        nb::python_set_interpreter(Some(dir.path().join("nope").display().to_string())).is_err()
+        python::python_set_interpreter(Some(dir.path().join("nope").display().to_string()))
+            .is_err()
     );
-    let status = nb::python_set_interpreter(Some(py.clone())).expect("python");
+    let status = python::python_set_interpreter(Some(py.clone())).expect("python");
     assert_eq!(status.source, "configured");
     assert!(status.ipykernel.is_some() && status.problem.is_none());
 
@@ -118,6 +119,8 @@ fn notebooks_run_with_trust_the_sdk_and_sql_cells() {
     let d = done(&ev);
     assert_eq!(d.status.as_deref(), Some("ok"), "{}", text(d));
     assert_eq!(text(d), "3 2 2\n");
+    let hash = d.source_hash.as_deref().expect("the hash of what ran");
+    assert_eq!(hash.len(), 64);
     assert_eq!(
         d.run_outputs_json.as_deref(),
         Some(r#"{"read":3,"written":2}"#)
@@ -170,6 +173,7 @@ fn notebooks_run_with_trust_the_sdk_and_sql_cells() {
     let table = &outs[0]["data"]["application/vnd.dataresource+json"];
     assert_eq!(table["data"].as_array().expect("rows").len(), 3);
     assert_eq!(table["schema"]["fields"][0]["name"], "id");
+    assert!(outs[0]["metadata"]["hds"]["source_sha256"].is_string());
     let bad = nb::notebook_run_sql(
         doc.path.clone(),
         Some("sales".into()),
@@ -212,7 +216,7 @@ fn notebooks_run_with_trust_the_sdk_and_sql_cells() {
     doc.cells[0].outputs_json =
         r#"[{"output_type":"stream","name":"stdout","text":"saved\n"}]"#.into();
     doc.warehouse = Some("sales".into());
-    assert!(nb::notebook_save(doc).expect("save").trusted);
+    assert!(nb::notebook_save(doc, false).expect("save").trusted);
     let doc = nb::notebook_open("notebooks/Clean orders.ipynb".into()).expect("open");
     assert!(doc.trusted);
     assert_eq!(doc.warehouse.as_deref(), Some("sales"));
@@ -237,7 +241,7 @@ fn notebooks_run_with_trust_the_sdk_and_sql_cells() {
         nb::notebook_run_sql(doc.path.clone(), Some("sales".into()), "SELECT 1".into()).is_err()
     );
     // Saving an untrusted notebook does not trust it.
-    assert!(!nb::notebook_save(doc).expect("save").trusted);
+    assert!(!nb::notebook_save(doc, false).expect("save").trusted);
     assert!(
         !nb::notebook_open("notebooks/Clean orders.ipynb".into())
             .expect("open")
@@ -253,7 +257,7 @@ fn notebooks_run_with_trust_the_sdk_and_sql_cells() {
     changed.write(&on_disk).expect("write");
     let e = nb::notebook_trust(shown).expect_err("changed since it was shown");
     assert!(e.to_string().contains("changed on disk"), "{e}");
-    nb::notebook_save(shown_to_save).expect("save what was shown");
+    nb::notebook_save(shown_to_save, true).expect("save what was shown");
     nb::notebook_trust(shown_to_trust).expect("trust");
     assert_eq!(text(done(&run(k.id, "'again'", None, None))), "'again'");
 
@@ -272,9 +276,29 @@ fn notebooks_run_with_trust_the_sdk_and_sql_cells() {
         .expect("untrusted");
     assert!(e.to_string().contains("Trust"), "{e}");
 
-    // Restart forgets variables; shutdown stops the process.
+    // Restart forgets variables; shutdown stops the process. A cell that was
+    // running then was stopped by the person: no error is reported.
     run(k.id, "kept = 1", None, None);
+    let busy = std::thread::spawn(move || {
+        run(
+            k.id,
+            "import time\nprint('on', flush=True)\ntime.sleep(60)",
+            None,
+            None,
+        )
+    });
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(!busy.is_finished(), "the cell is running");
     nb::kernel_restart(k.id).expect("restart");
+    let events = busy.join().expect("join");
+    let d = done(&events);
+    assert_eq!(d.status.as_deref(), Some("aborted"));
+    assert_eq!(d.message, None, "the kernel did not stop unexpectedly");
+    // One that dies by itself still is.
+    let died = run(k.id, "import os\nos._exit(3)", None, None);
+    assert_eq!(done(&died).status.as_deref(), Some("error"));
+    assert!(done(&died).message.is_some());
+    nb::kernel_restart(k.id).expect("restart after a crash");
     let d = run(k.id, "kept", None, None);
     assert!(text(done(&d)).contains("not defined"));
     nb::kernel_shutdown(k.id).expect("shutdown");
@@ -286,10 +310,22 @@ fn notebooks_run_with_trust_the_sdk_and_sql_cells() {
     assert_eq!(nb::notebooks_list().expect("list").len(), 2);
 
     // Environments: made from the chosen Python, offline.
-    let env = nb::python_env_create("bare".into(), false).expect("env");
-    assert!(env.ipykernel.is_none());
-    assert_eq!(nb::python_envs().expect("envs").len(), 1);
-    assert!(nb::python_env_packages("bare".into())
+    let spec = python::PythonNewEnvDto {
+        name: "bare".into(),
+        base: None,
+        inherit: false,
+        note: String::new(),
+        copy_runtime: false,
+        project_name: None,
+    };
+    let mut end = None;
+    python::python_env_create_with(1, spec, &mut |e| end = Some(e));
+    assert_eq!(end.expect("end").kind, "done");
+    let envs = python::python_envs().expect("envs");
+    assert_eq!(envs.len(), 1);
+    assert!(envs[0].ipykernel.is_none());
+    assert_eq!(envs[0].state, "no_kernel");
+    assert!(python::python_env_packages("bare".into())
         .expect("pkgs")
         .iter()
         .any(|p| p.name == "pip"));
@@ -298,11 +334,19 @@ fn notebooks_run_with_trust_the_sdk_and_sql_cells() {
         .expect("no ipykernel");
     assert!(e.to_string().contains("ipykernel"), "{e}");
     let out = dir.path().join("req.txt");
-    nb::python_env_export("bare".into(), out.display().to_string()).expect("export");
-    assert!(out.is_file());
-    nb::python_env_retire("bare".into()).expect("retire");
-    assert!(nb::python_envs().expect("envs").is_empty());
+    std::fs::write(&out, "mine").expect("write");
+    let export =
+        |overwrite| python::python_env_export("bare".into(), out.display().to_string(), overwrite);
+    assert!(export(false).is_err());
+    assert_eq!(std::fs::read_to_string(&out).expect("read"), "mine");
+    export(true).expect("agreed to");
+    assert_ne!(std::fs::read_to_string(&out).expect("read"), "mine");
+    python::python_env_retire("bare".into()).expect("retire");
+    assert!(python::python_envs().expect("envs").is_empty());
 
-    nb::python_set_interpreter(None).expect("clear");
-    assert_ne!(nb::python_status().expect("status").source, "configured");
+    python::python_set_interpreter(None).expect("clear");
+    assert_ne!(
+        python::python_status().expect("status").source,
+        "configured"
+    );
 }

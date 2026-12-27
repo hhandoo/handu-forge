@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../tokens.dart';
+import 'focus_ring.dart';
 
 /// Icon button for dense toolbars. Disabled when [onPressed] is null.
 class ToolbarIconButton extends StatelessWidget {
@@ -15,26 +16,18 @@ class ToolbarIconButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.hds;
-    return Tooltip(
-      message: tooltip,
-      child: Semantics(
-        button: true,
-        label: tooltip,
-        enabled: onPressed != null,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(HdsSize.radius),
-          hoverColor: c.hover,
-          onTap: onPressed,
-          child: Container(
-            width: 28,
-            height: 28,
-            decoration: active ? BoxDecoration(color: c.selection, borderRadius: BorderRadius.circular(HdsSize.radius)) : null,
-            child: Icon(
-              icon,
-              size: HdsSize.iconMd,
-              color: onPressed == null ? c.textSubtle.withValues(alpha: 0.6) : (color ?? (active ? c.accent : c.textMuted)),
-            ),
-          ),
+    return HdsPressable(
+      onPressed: onPressed,
+      tooltip: tooltip,
+      semanticsLabel: tooltip,
+      selected: active,
+      hoverColor: c.hover,
+      child: SizedBox.square(
+        dimension: HdsSize.iconButton,
+        child: Icon(
+          icon,
+          size: HdsSize.iconMd,
+          color: onPressed == null ? c.textMuted.withValues(alpha: 0.6) : (color ?? (active ? c.accent : c.textMuted)),
         ),
       ),
     );
@@ -53,7 +46,7 @@ class ToolbarSeparator extends StatelessWidget {
   );
 }
 
-/// Horizontal toolbar strip.
+/// Horizontal toolbar strip: 30 px controls with 5 px above and below.
 class HdsToolbar extends StatelessWidget {
   const HdsToolbar({super.key, required this.children});
 

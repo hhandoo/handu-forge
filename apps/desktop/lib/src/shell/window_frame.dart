@@ -1,64 +1,127 @@
 // window_manager 0.7 keeps its earlier `windowManager` API as a deprecated
 // bridge over nativeapi. The bridge is used here because it finds the Flutter
 // window while it is still hidden on Windows, so the system title bar is
-// removed before the first frame and never shows (ADR-0033).
+// removed before the first frame and never shows (ADR-0033). On Linux the
+// runner removes the frame itself (ADR-0061) and the bridge only moves,
+// resizes, minimizes, maximizes and closes the window: its title bar style
+// and shadow calls must not be used there, they would add a second frame.
 // ignore_for_file: deprecated_member_use
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show AppExitType;
 
 import 'package:design_system/design_system.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:nativeapi/nativeapi.dart' as nativeapi show Point, Window, WindowManager;
 import 'package:window_manager/legacy.dart';
+
+import 'window_launch.dart';
+
+/// The colors of the window buttons. They are the platforms' own, which
+/// people know them by, so they are not part of the theme. White on
+/// [closeHover] is 5.66:1.
+abstract final class _ButtonColors {
+  static const Color closeHover = Color(0xFFC42B1C);
+  static const Color onClose = Colors.white;
+
+  static const Color macClose = Color(0xFFFF5F57);
+  static const Color macMinimize = Color(0xFFFEBC2E);
+  static const Color macZoom = Color(0xFF28C840);
+
+  /// All three while the window is in the background.
+  static const Color macInactive = Color(0xFFD1D1D6);
+  static const Color macEdge = Color(0x1F000000);
+  static const Color macGlyph = Color(0x8C000000);
+}
 
 /// Where the app draws the window's buttons (ADR-0033).
 enum WindowButtons {
   /// The operating system's frame is shown, or there is no window (tests, mobile).
   none,
 
-  /// Minimize, maximize or restore, and close at the right (Windows).
+  /// Minimize, maximize or restore, and close at the right (Windows, Linux).
   trailing,
 
   /// Close, minimize and zoom at the left (macOS).
   leading,
 }
 
-/// Who draws the window's title bar and its buttons (ADR-0057).
+/// Who draws the window's title bar and its buttons (ADR-0061).
 enum FramePolicy {
   /// The operating system or window manager: the app draws no window buttons
   /// and no drag or resize areas.
   system,
 
-  /// The app, with the system title bar hidden (Windows and macOS).
+  /// The app, with the system title bar hidden.
   app,
 }
 
 /// The one rule that decides who draws the window frame, so there is never
 /// more than one title bar or set of window buttons.
 ///
-/// - **Linux: always the system.** Window managers decorate windows in
-///   different ways (KWin and Mutter server- or client-side, tiling managers
-///   not at all), and on Wayland an app cannot tell whether its request to
-///   drop the decorations was honoured: on KDE Plasma it was not, and the app
-///   drew a second title bar under KWin's. The native frame also keeps the
-///   desktop's own move, resize, snap, window menu and theme.
+/// - **Linux: what the [runner] did.** It removes the frame before the window
+///   exists (or leaves it, when the user chose the system's), and Dart cannot
+///   ask the desktop who won. Without its word the system frame is assumed:
+///   two title bars are worse than none of ours.
 /// - **Windows and macOS: the app**, as ADR-0033 decided, unless
 ///   `HDS_SYSTEM_FRAME=1` asks for the system's.
 /// - **Anything else** (Android, iOS, Fuchsia): there is no window frame.
-FramePolicy framePolicy(String operatingSystem, Map<String, String> environment) {
-  switch (operatingSystem) {
-    case 'windows':
-    case 'macos':
-      return environment['HDS_SYSTEM_FRAME'] == '1' ? FramePolicy.system : FramePolicy.app;
-    default:
-      return FramePolicy.system;
+FramePolicy framePolicy(String operatingSystem, Map<String, String> environment, {FramePolicy? runner}) => switch (operatingSystem) {
+  'linux' => runner ?? FramePolicy.system,
+  'windows' || 'macos' => environment['HDS_SYSTEM_FRAME'] == '1' ? FramePolicy.system : FramePolicy.app,
+  _ => FramePolicy.system,
+};
+
+/// Counts the open dialogs: routes that darken the rest of the window. Menus
+/// and drop-downs have no visible barrier and do not count.
+class ModalDepthObserver extends NavigatorObserver {
+  final ValueNotifier<int> _depth = ValueNotifier<int>(0);
+  bool _disposed = false;
+
+  ValueListenable<int> get depth => _depth;
+
+  bool _isModal(Route<Object?>? route) => route is PopupRoute<Object?> && route.barrierColor != null;
+
+  void _change(int by) {
+    if (by == 0) {
+      return;
+    }
+    // The navigator may report a route while it is being built, and the
+    // listeners are above it: they are told once that is done.
+    scheduleMicrotask(() {
+      if (!_disposed) {
+        _depth.value += by;
+      }
+    });
   }
+
+  void dispose() {
+    _disposed = true;
+    _depth.dispose();
+  }
+
+  @override
+  void didPush(Route<Object?> route, Route<Object?>? previousRoute) => _change(_isModal(route) ? 1 : 0);
+
+  @override
+  void didPop(Route<Object?> route, Route<Object?>? previousRoute) => _change(_isModal(route) ? -1 : 0);
+
+  @override
+  void didRemove(Route<Object?> route, Route<Object?>? previousRoute) => _change(_isModal(route) ? -1 : 0);
+
+  @override
+  void didReplace({Route<Object?>? newRoute, Route<Object?>? oldRoute}) =>
+      _change((_isModal(newRoute) ? 1 : 0) - (_isModal(oldRoute) ? 1 : 0));
 }
 
-/// The app's window, without the operating system's title bar or buttons:
-/// the app draws them and asks the window to move, resize, minimize,
-/// maximize and close (ADR-0033).
+/// The app's window: which buttons it draws, its state, and what it is asked
+/// to do. The system frame is hidden on Windows, macOS and Linux, so the app
+/// draws the title bar and asks the window to move, resize, minimize,
+/// maximize and close (ADR-0033, ADR-0061).
 abstract class WindowFrame extends ChangeNotifier {
   WindowButtons get buttons;
   bool get maximized;
@@ -75,8 +138,130 @@ abstract class WindowFrame extends ChangeNotifier {
   /// Moves the window with the pointer that is down now.
   Future<void> startDragging();
 
+  /// Opens the desktop's window menu at [position] in the window. Must be
+  /// called while the button that asks for it is down. Does nothing where the
+  /// desktop offers no such menu to apps.
+  Future<void> showWindowMenu(Offset position) async {}
+
+  /// Whether the user can choose between the app's frame and the system's
+  /// (Linux).
+  bool get canChooseFrame => false;
+
+  /// Whether the next start uses the system's frame.
+  bool get systemFrameNext => false;
+
+  /// Whether `HDS_SYSTEM_FRAME` decides, whatever was chosen.
+  bool get frameForcedByEnvironment => false;
+
+  /// Chooses the frame of the next start. Throws if it cannot be saved; the
+  /// choice is then unchanged.
+  Future<void> setSystemFrameNext(bool value) async {}
+
+  /// Writes a size that is still waiting to be saved (the app is closing).
+  Future<void> flush() async {}
+
+  /// Wraps everything the app shows, dialogs included: the window's buttons
+  /// are painted above it, so they work while a dialog is open. While
+  /// [modalDepth] is above zero the title bar's height moves the window too.
+  ///
+  /// [chromeOverride] is the brightness of the screen underneath when it does
+  /// not follow the theme (the splash).
+  ///
+  /// The tree keeps one shape in every state: a changed parent above the app
+  /// would rebuild the whole workbench and lose its state.
+  Widget frame(Widget child, {ValueListenable<int>? modalDepth, Brightness? chromeOverride}) {
+    if (buttons == WindowButtons.none) {
+      return child;
+    }
+    return _FrameLayer(window: this, modalDepth: modalDepth, chromeOverride: chromeOverride, child: child);
+  }
+
   /// Adds resize handles and a border where the system draws none.
-  Widget frame(Widget child) => child;
+  @protected
+  Widget edges(Widget child, Color border) => child;
+}
+
+/// See [WindowFrame.frame].
+class _FrameLayer extends StatelessWidget {
+  const _FrameLayer({required this.window, required this.child, this.modalDepth, this.chromeOverride});
+
+  final WindowFrame window;
+  final Widget child;
+  final ValueListenable<int>? modalDepth;
+  final Brightness? chromeOverride;
+
+  static final ThemeData _dark = buildHdsTheme(Brightness.dark);
+  static final ThemeData _light = buildHdsTheme(Brightness.light);
+
+  @override
+  Widget build(BuildContext context) {
+    final depth = modalDepth;
+    final theme = switch (chromeOverride) {
+      Brightness.dark => _dark,
+      Brightness.light => _light,
+      null => Theme.of(context),
+    };
+    final leading = window.buttons == WindowButtons.leading;
+    return ListenableBuilder(
+      listenable: Listenable.merge(<Listenable?>[window, depth]),
+      child: child,
+      builder: (BuildContext context, Widget? child) => window.edges(
+        Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            child!,
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              height: HdsSize.titleBarHeight,
+              // Drags move the window; clicks go on to the dialog or its
+              // barrier below.
+              child: IgnorePointer(
+                ignoring: (depth?.value ?? 0) <= 0,
+                child: WindowDragArea(
+                  key: const ValueKey<String>('modal-drag'),
+                  window: window,
+                  behavior: HitTestBehavior.translucent,
+                  child: const SizedBox.expand(),
+                ),
+              ),
+            ),
+            Positioned(
+              top: 0,
+              left: leading ? 0 : null,
+              right: leading ? null : 0,
+              height: HdsSize.titleBarHeight - 1,
+              child: Theme(
+                data: theme,
+                child: WindowControls(window: window, height: HdsSize.titleBarHeight - 1),
+              ),
+            ),
+          ],
+        ),
+        theme.extension<HdsColors>()!.borderStrong,
+      ),
+    );
+  }
+}
+
+/// Room for the window's buttons at one end of a title bar, so nothing is
+/// drawn under them (they are painted by [WindowFrame.frame]). Zero wide when
+/// the buttons are at the other end or the system draws them.
+class WindowControlsSpace extends StatelessWidget {
+  const WindowControlsSpace({super.key, required this.window, required this.leading});
+
+  final WindowFrame window;
+
+  /// True for the start of the bar, where macOS has its buttons.
+  final bool leading;
+
+  @override
+  Widget build(BuildContext context) => switch (window.buttons) {
+    WindowButtons.leading when leading => const SizedBox(width: _TrafficLights.width),
+    WindowButtons.trailing when !leading => const SizedBox(width: _CaptionButton.width * 3),
+    _ => const SizedBox.shrink(),
+  };
 }
 
 /// No window to control: the system's frame, if any, stays.
@@ -99,14 +284,27 @@ class NoWindowFrame extends WindowFrame {
   Future<void> startDragging() async {}
 }
 
-/// The desktop window, through `window_manager`: the system title bar is
-/// hidden on Windows and macOS, and its buttons too (never on Linux: see
-/// [framePolicy]).
+/// The desktop window, through `window_manager`. On Windows and macOS the
+/// system title bar and buttons are hidden here; on Linux the runner did that
+/// already, or left the system's frame (see [framePolicy]).
 class NativeWindowFrame extends WindowFrame with WindowListener {
-  NativeWindowFrame._(this.buttons);
+  NativeWindowFrame._(this.buttons, {this.store, this.forced = false});
 
   @override
   final WindowButtons buttons;
+
+  /// The runner's settings file (Linux).
+  final WindowSettingsStore? store;
+
+  /// Whether `HDS_SYSTEM_FRAME` decided the frame.
+  final bool forced;
+
+  /// Whether the plugin found the window. If not, the buttons still have to
+  /// close the app: there may be no other way.
+  bool _attached = false;
+  bool _systemFrameNext = false;
+  Timer? _saveLater;
+  Future<void> _saving = Future<void>.value();
   bool _maximized = false;
   bool _focused = true;
   bool _fullScreen = false;
@@ -118,15 +316,26 @@ class NativeWindowFrame extends WindowFrame with WindowListener {
   @override
   bool get fullScreen => _fullScreen;
 
-  /// Hides the system title bar and buttons before the first frame. Returns
-  /// a [NoWindowFrame], leaving the system frame and its buttons, where the
-  /// [framePolicy] keeps the system frame, there is no desktop window, or it
+  @override
+  bool get canChooseFrame => store != null;
+  @override
+  bool get systemFrameNext => _systemFrameNext;
+  @override
+  bool get frameForcedByEnvironment => forced;
+
+  /// Takes over the window's title bar and buttons before the first frame.
+  /// Returns a [NoWindowFrame], leaving the system frame and its buttons,
+  /// where the [framePolicy] keeps it, there is no desktop window, or it
   /// cannot be changed.
-  static Future<WindowFrame> start() async {
+  static Future<WindowFrame> start(WindowLaunch launch) async {
     if (kIsWeb) {
       return NoWindowFrame();
     }
-    if (framePolicy(Platform.operatingSystem, Platform.environment) == FramePolicy.system) {
+    final policy = framePolicy(Platform.operatingSystem, Platform.environment, runner: launch.frame);
+    if (Platform.isLinux) {
+      return _startLinux(launch, policy);
+    }
+    if (policy == FramePolicy.system) {
       return NoWindowFrame();
     }
     final f = NativeWindowFrame._(Platform.isMacOS ? WindowButtons.leading : WindowButtons.trailing);
@@ -140,15 +349,45 @@ class NativeWindowFrame extends WindowFrame with WindowListener {
       // has drawn it, so the system title bar is gone before it is seen.
       await windowManager.setTitleBarStyle(TitleBarStyle.hidden, windowButtonVisibility: false);
       await windowManager.setMinimumSize(const Size(800, 560));
-      windowManager.addListener(f);
-      f._maximized = await windowManager.isMaximized();
-      f._fullScreen = await windowManager.isFullScreen();
+      await f._attach();
       return f;
     } on Object catch (e) {
       // The system frame stays; nothing else depends on this.
       debugPrint('The window frame could not be changed: ${e.runtimeType}');
       return NoWindowFrame();
     }
+  }
+
+  /// The runner has made the window: this only listens to it. Whatever fails,
+  /// a window without a system frame keeps the app's buttons.
+  static Future<WindowFrame> _startLinux(WindowLaunch launch, FramePolicy policy) async {
+    final file = launch.file;
+    if (policy == FramePolicy.system && file == null) {
+      return NoWindowFrame();
+    }
+    final forced = Platform.environment['HDS_SYSTEM_FRAME'];
+    final f = NativeWindowFrame._(
+      policy == FramePolicy.app ? WindowButtons.trailing : WindowButtons.none,
+      store: file == null ? null : WindowSettingsStore(file),
+      forced: forced == '1' || forced == '0',
+    );
+    f._systemFrameNext = (await f.store?.load())?.systemFrame ?? false;
+    try {
+      await windowManager.ensureInitialized();
+      if (await windowManager.getId() != 0) {
+        await f._attach();
+      }
+    } on Object catch (e) {
+      debugPrint('The window could not be found: ${e.runtimeType}');
+    }
+    return f;
+  }
+
+  Future<void> _attach() async {
+    windowManager.addListener(this);
+    _attached = true;
+    _maximized = await windowManager.isMaximized();
+    _fullScreen = await windowManager.isFullScreen();
   }
 
   void _set({bool? maximized, bool? focused, bool? fullScreen}) {
@@ -165,9 +404,19 @@ class NativeWindowFrame extends WindowFrame with WindowListener {
   }
 
   @override
-  void onWindowMaximize() => _set(maximized: true);
+  void onWindowMaximize() {
+    _set(maximized: true);
+    _rememberLater();
+  }
+
   @override
-  void onWindowUnmaximize() => _set(maximized: false);
+  void onWindowUnmaximize() {
+    _set(maximized: false);
+    _rememberLater();
+  }
+
+  @override
+  void onWindowResized() => _rememberLater();
   @override
   void onWindowFocus() => _set(focused: true);
   @override
@@ -177,64 +426,177 @@ class NativeWindowFrame extends WindowFrame with WindowListener {
   @override
   void onWindowLeaveFullScreen() => _set(fullScreen: false);
 
-  @override
-  Future<void> minimize() => windowManager.minimize();
+  /// Saves the size once the window has been left alone for a moment.
+  void _rememberLater() {
+    if (store == null) {
+      return;
+    }
+    _saveLater?.cancel();
+    _saveLater = Timer(const Duration(milliseconds: 500), () {
+      _saveLater = null;
+      unawaited(_save());
+    });
+  }
+
+  Future<void> _save() => _saving = _guard('save', _remember);
+
+  Future<void> _remember() async {
+    final view = PlatformDispatcher.instance.implicitView;
+    final maximized = _maximized;
+    int? width;
+    int? height;
+    if (!maximized && !_fullScreen && view != null) {
+      final size = view.physicalSize / view.devicePixelRatio;
+      if (size.width >= WindowSettings.minWidth && size.height >= WindowSettings.minHeight) {
+        width = size.width.round();
+        height = size.height.round();
+      }
+    }
+    await store?.update((WindowSettings s) => s.copyWith(width: width, height: height, maximized: maximized));
+  }
 
   @override
-  Future<void> toggleMaximize() async {
-    if (await windowManager.isMaximized()) {
-      await windowManager.unmaximize();
-    } else {
-      await windowManager.maximize();
+  Future<void> flush() async {
+    if (_saveLater != null) {
+      _saveLater?.cancel();
+      _saveLater = null;
+      unawaited(_save());
+    }
+    // Also one that has already begun.
+    await _saving;
+  }
+
+  @override
+  Future<void> setSystemFrameNext(bool value) async {
+    final s = store;
+    if (s == null) {
+      return;
+    }
+    try {
+      await s.update((WindowSettings saved) => saved.copyWith(systemFrame: value));
+      _systemFrameNext = value;
+    } finally {
+      notifyListeners();
+    }
+  }
+
+  /// A window request that fails must not stop the app.
+  Future<void> _guard(String what, Future<void> Function() action) async {
+    try {
+      await action();
+    } on Object catch (e) {
+      debugPrint('Window $what failed: ${e.runtimeType}');
     }
   }
 
   @override
-  Future<void> close() async {
+  Future<void> minimize() => _guard('minimize', windowManager.minimize);
+
+  @override
+  Future<void> toggleMaximize() => _guard('maximize', () async {
+    if (Platform.isLinux && await windowManager.isFullScreen()) {
+      await windowManager.setFullScreen(false);
+    } else if (await windowManager.isMaximized()) {
+      await windowManager.unmaximize();
+    } else {
+      await windowManager.maximize();
+    }
+  });
+
+  @override
+  Future<void> close() => _guard('close', () async {
     // Asks the window to close, as the system's close button does (WM_CLOSE,
     // GTK delete-event, NSWindow close): the engine then asks the app's exit
     // handler, which stops schedules first. Calling exitApplication from
-    // here instead made the Linux engine exit while a frame was being drawn.
-    await windowManager.close();
+    // here instead made the Linux engine exit while a frame was being drawn,
+    // so it is only the way out when the plugin has no window to close.
+    if (_attached) {
+      await windowManager.close();
+    } else {
+      await ServicesBinding.instance.exitApplication(AppExitType.cancelable);
+    }
+  });
+
+  @override
+  Future<void> startDragging() => _guard('move', windowManager.startDragging);
+
+  @override
+  Future<void> showWindowMenu(Offset position) => _guard('menu', () async {
+    // Not `popUpWindowMenu`: it asks for the pointer's place on the screen,
+    // which Wayland does not tell.
+    if (Platform.isLinux && nativeapi.Window.isSystemMenuSupported()) {
+      nativeapi.WindowManager.instance.getCurrent()?.showSystemMenu(nativeapi.Point(x: position.dx, y: position.dy));
+    }
+  });
+
+  @override
+  Widget edges(Widget child, Color border) {
+    if (Platform.isWindows) {
+      return VirtualWindowFrame(child: child);
+    }
+    if (!Platform.isLinux) {
+      return child;
+    }
+    final filling = _maximized || _fullScreen;
+    return DragToResizeArea(
+      resizeEdgeSize: 6,
+      enableResizeEdges: filling ? const <ResizeEdge>[] : null,
+      child: DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: filling ? const BoxDecoration() : BoxDecoration(border: Border.all(color: border)),
+        child: child,
+      ),
+    );
   }
 
   @override
-  Future<void> startDragging() => windowManager.startDragging();
-
-  @override
-  Widget frame(Widget child) => buttons == WindowButtons.trailing ? VirtualWindowFrame(child: child) : child;
-
-  @override
   void dispose() {
-    windowManager.removeListener(this);
+    _saveLater?.cancel();
+    if (_attached) {
+      windowManager.removeListener(this);
+    }
     super.dispose();
   }
 }
 
-/// Moves the window when dragged and maximizes or restores it on a double
-/// click. Children that handle the pointer themselves keep it.
+/// Moves the window when dragged, maximizes or restores it on a double click
+/// and opens the desktop's window menu on a right click. Children that handle
+/// the pointer themselves keep it.
 class WindowDragArea extends StatelessWidget {
-  const WindowDragArea({super.key, required this.window, required this.child});
+  const WindowDragArea({super.key, required this.window, required this.child, this.behavior = HitTestBehavior.opaque});
 
   final WindowFrame window;
   final Widget child;
+  final HitTestBehavior behavior;
 
   @override
   Widget build(BuildContext context) {
     if (window.buttons == WindowButtons.none) {
       return child;
     }
-    return GestureDetector(
-      key: const ValueKey<String>('window-drag'),
-      behavior: HitTestBehavior.opaque,
-      onPanStart: (_) => unawaited(window.startDragging()),
-      onDoubleTap: () => unawaited(window.toggleMaximize()),
-      child: child,
+    return Listener(
+      behavior: behavior,
+      // On the press, not the release: a Wayland desktop opens its menu only
+      // while the button is down.
+      onPointerDown: (PointerDownEvent e) {
+        if (e.kind == PointerDeviceKind.mouse && e.buttons == kSecondaryButton) {
+          unawaited(window.showWindowMenu(e.position));
+        }
+      },
+      child: GestureDetector(
+        key: const ValueKey<String>('window-drag'),
+        behavior: behavior,
+        onPanStart: (_) => unawaited(window.startDragging()),
+        onDoubleTap: () => unawaited(window.toggleMaximize()),
+        child: child,
+      ),
     );
   }
 }
 
-/// The window's buttons, drawn by the app in the style of the platform.
+/// The window's buttons, drawn by the app in the style of the platform. They
+/// are above the navigator (see [WindowFrame.frame]), where there is no
+/// overlay for tooltips; their names are read by assistive technology.
 class WindowControls extends StatelessWidget {
   const WindowControls({super.key, required this.window, this.height = HdsSize.titleBarHeight});
 
@@ -251,21 +613,21 @@ class WindowControls extends StatelessWidget {
         children: <Widget>[
           _CaptionButton(
             key: const ValueKey<String>('window-minimize'),
-            tooltip: 'Minimize',
+            label: 'Minimize',
             icon: _CaptionIcon.minimize,
             height: height,
             onPressed: window.minimize,
           ),
           _CaptionButton(
             key: const ValueKey<String>('window-maximize'),
-            tooltip: window.maximized ? 'Restore' : 'Maximize',
+            label: window.maximized ? 'Restore' : 'Maximize',
             icon: window.maximized ? _CaptionIcon.restore : _CaptionIcon.maximize,
             height: height,
             onPressed: window.toggleMaximize,
           ),
           _CaptionButton(
             key: const ValueKey<String>('window-close'),
-            tooltip: 'Close',
+            label: 'Close',
             icon: _CaptionIcon.close,
             height: height,
             danger: true,
@@ -284,18 +646,20 @@ enum _CaptionIcon { minimize, maximize, restore, close }
 class _CaptionButton extends StatefulWidget {
   const _CaptionButton({
     super.key,
-    required this.tooltip,
+    required this.label,
     required this.icon,
     required this.height,
     required this.onPressed,
     this.danger = false,
   });
 
-  final String tooltip;
+  final String label;
   final _CaptionIcon icon;
   final double height;
   final Future<void> Function() onPressed;
   final bool danger;
+
+  static const double width = 46;
 
   @override
   State<_CaptionButton> createState() => _CaptionButtonState();
@@ -305,47 +669,41 @@ class _CaptionButtonState extends State<_CaptionButton> {
   bool _hover = false;
   bool _down = false;
 
-  static const Color _closeRed = Color(0xFFC42B1C);
-
   @override
   Widget build(BuildContext context) {
     final c = context.hds;
     final background = widget.danger && (_hover || _down)
-        ? (_down ? _closeRed.withValues(alpha: 0.85) : _closeRed)
+        ? (_down ? _ButtonColors.closeHover.withValues(alpha: 0.85) : _ButtonColors.closeHover)
         : _down
         ? c.chromeHover.withValues(alpha: 0.9)
         : _hover
         ? c.chromeHover
         : Colors.transparent;
-    final ink = widget.danger && (_hover || _down) ? Colors.white : c.chromeText;
+    final ink = widget.danger && (_hover || _down) ? _ButtonColors.onClose : c.chromeText;
     return Semantics(
       button: true,
-      label: widget.tooltip,
-      child: Tooltip(
-        message: widget.tooltip,
-        waitDuration: const Duration(milliseconds: 600),
-        child: MouseRegion(
-          onEnter: (_) => setState(() => _hover = true),
-          onExit: (_) => setState(() {
-            _hover = false;
-            _down = false;
-          }),
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTapDown: (_) => setState(() => _down = true),
-            onTapCancel: () => setState(() => _down = false),
-            onTap: () {
-              setState(() => _down = false);
-              unawaited(widget.onPressed());
-            },
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 90),
-              width: 46,
-              height: widget.height,
-              color: background,
-              alignment: Alignment.center,
-              child: CustomPaint(size: const Size(10, 10), painter: _CaptionIconPainter(widget.icon, ink)),
-            ),
+      label: widget.label,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() {
+          _hover = false;
+          _down = false;
+        }),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (_) => setState(() => _down = true),
+          onTapCancel: () => setState(() => _down = false),
+          onTap: () {
+            setState(() => _down = false);
+            unawaited(widget.onPressed());
+          },
+          child: AnimatedContainer(
+            duration: HdsMotion.of(context, HdsMotion.fast),
+            width: _CaptionButton.width,
+            height: widget.height,
+            color: background,
+            alignment: Alignment.center,
+            child: CustomPaint(size: const Size(10, 10), painter: _CaptionIconPainter(widget.icon, ink)),
           ),
         ),
       ),
@@ -402,6 +760,11 @@ class _TrafficLights extends StatefulWidget {
 
   final WindowFrame window;
 
+  static const double _light = 12;
+  static const double _gap = 8;
+  static const double _glyph = 8;
+  static const double width = 3 * _light + 2 * _gap + 2 * HdsSpace.md;
+
   @override
   State<_TrafficLights> createState() => _TrafficLightsState();
 }
@@ -421,15 +784,15 @@ class _TrafficLightsState extends State<_TrafficLights> {
         behavior: HitTestBehavior.opaque,
         onTap: () => unawaited(onTap()),
         child: Container(
-          width: 12,
-          height: 12,
+          width: _TrafficLights._light,
+          height: _TrafficLights._light,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            color: active ? color : const Color(0xFFD1D1D6),
-            border: Border.all(color: Colors.black.withValues(alpha: 0.12), width: 0.5),
+            color: active ? color : _ButtonColors.macInactive,
+            border: Border.all(color: _ButtonColors.macEdge, width: 0.5),
           ),
           alignment: Alignment.center,
-          child: _hover ? Icon(glyph, size: 8, color: Colors.black.withValues(alpha: 0.55)) : null,
+          child: _hover ? Icon(glyph, size: _TrafficLights._glyph, color: _ButtonColors.macGlyph) : null,
         ),
       ),
     );
@@ -441,14 +804,14 @@ class _TrafficLightsState extends State<_TrafficLights> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            light('window-close', 'Close', const Color(0xFFFF5F57), Icons.close, w.close),
-            const SizedBox(width: 8),
-            light('window-minimize', 'Minimize', const Color(0xFFFEBC2E), Icons.remove, w.minimize),
-            const SizedBox(width: 8),
+            light('window-close', 'Close', _ButtonColors.macClose, Icons.close, w.close),
+            const SizedBox(width: _TrafficLights._gap),
+            light('window-minimize', 'Minimize', _ButtonColors.macMinimize, Icons.remove, w.minimize),
+            const SizedBox(width: _TrafficLights._gap),
             light(
               'window-maximize',
               w.maximized ? 'Restore' : 'Zoom',
-              const Color(0xFF28C840),
+              _ButtonColors.macZoom,
               w.maximized ? Icons.close_fullscreen : Icons.open_in_full,
               w.toggleMaximize,
             ),
@@ -460,7 +823,8 @@ class _TrafficLightsState extends State<_TrafficLights> {
 }
 
 /// A plain title bar for screens shown before the workbench (start-up and
-/// its failure): the product's name, a drag area and the window's buttons.
+/// its failure): the product's name, a drag area and room for the window's
+/// buttons.
 class PlainTitleBar extends StatelessWidget {
   const PlainTitleBar({super.key, required this.window, required this.title});
 
@@ -484,19 +848,21 @@ class PlainTitleBar extends StatelessWidget {
               child: ColoredBox(color: c.chrome),
             ),
           ),
-          Row(
-            children: <Widget>[
-              if (window.buttons == WindowButtons.leading) WindowControls(window: window),
-              const SizedBox(width: HdsSpace.md),
-              IgnorePointer(
-                child: Text(
-                  title,
-                  style: TextStyle(color: c.chromeText, fontSize: HdsType.body),
+          Positioned.fill(
+            child: Row(
+              children: <Widget>[
+                WindowControlsSpace(window: window, leading: true),
+                const SizedBox(width: HdsSpace.md),
+                IgnorePointer(
+                  child: Text(
+                    title,
+                    style: HdsFonts.sansStyle(size: HdsType.body, weight: FontWeight.w600, color: c.chromeText),
+                  ),
                 ),
-              ),
-              const Spacer(),
-              if (window.buttons == WindowButtons.trailing) WindowControls(window: window),
-            ],
+                const Spacer(),
+                WindowControlsSpace(window: window, leading: false),
+              ],
+            ),
           ),
         ],
       ),

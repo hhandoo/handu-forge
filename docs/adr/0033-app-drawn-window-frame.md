@@ -1,6 +1,6 @@
 # ADR-0033: An app-drawn window frame on Windows, Linux and macOS
 
-- **Status:** Accepted. The Linux part is superseded by [ADR-0057](0057-native-linux-frame-and-application-id.md): Linux keeps the desktop's own frame.
+- **Status:** Accepted. The Linux part is superseded by [ADR-0057](0057-native-linux-frame-and-application-id.md): Linux keeps the desktop's own frame. [ADR-0061](0061-one-title-bar-and-start-up-on-linux.md) has the app draw it on Linux again, in another way.
 - **Date:** 2026-12-20
 
 ## Context

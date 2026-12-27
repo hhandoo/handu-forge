@@ -180,12 +180,7 @@ pub(crate) fn changing_kinds(sql: &str) -> String {
     ];
     const CHANGES: &[&str] = &["insert", "update", "delete", "merge"];
     let mut kinds: Vec<String> = Vec::new();
-    for dialect in [
-        Dialect::DuckDb,
-        Dialect::Postgres,
-        Dialect::MySql,
-        Dialect::Sqlite,
-    ] {
+    for dialect in Dialect::COMMON {
         for stmt in split_statements_in(sql, dialect) {
             let kw = leading_keyword_in(&stmt, dialect);
             let words = words_in(&stmt, dialect);

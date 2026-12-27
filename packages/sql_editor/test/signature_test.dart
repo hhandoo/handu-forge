@@ -1,10 +1,14 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sql_editor/sql_editor.dart';
 
-SqlSignatureHelp? at(String marked, {String? driver = 'postgres', List<SqlFunctionSignature> extra = const <SqlFunctionSignature>[]}) {
+SqlSignatureHelp? at(
+  String marked, {
+  SqlDialect dialect = SqlDialect.postgres,
+  List<SqlFunctionSignature> extra = const <SqlFunctionSignature>[],
+}) {
   final offset = marked.indexOf('|');
   final text = marked.replaceFirst('|', '');
-  return signatureHelpAt(text, offset, <SqlFunctionSignature>[...builtinSqlFunctions(driver), ...extra]);
+  return signatureHelpAt(text, offset, <SqlFunctionSignature>[...builtinSqlFunctions(dialect), ...extra]);
 }
 
 void main() {
@@ -47,10 +51,10 @@ void main() {
   });
 
   test('dialects differ, and database functions from the catalog are included', () {
-    expect(at('SELECT date_trunc(|', driver: 'postgres'), isNotNull);
-    expect(at('SELECT date_trunc(|', driver: 'mysql'), isNull);
-    expect(at("SELECT strftime('%Y', |", driver: 'sqlite')!.best.parameters.first, 'format');
-    expect(at('SELECT strftime(ts, |', driver: 'duckdb')!.best.parameters.first, 'timestamp');
+    expect(at('SELECT date_trunc(|', dialect: SqlDialect.postgres), isNotNull);
+    expect(at('SELECT date_trunc(|', dialect: SqlDialect.mysql), isNull);
+    expect(at("SELECT strftime('%Y', |", dialect: SqlDialect.sqlite)!.best.parameters.first, 'format');
+    expect(at('SELECT strftime(ts, |', dialect: SqlDialect.duckdb)!.best.parameters.first, 'timestamp');
     final own = SqlFunctionSignature.fromDetail('Add_Tax', 'amount numeric, rate numeric DEFAULT 0.2');
     expect(own.parameters, <String>['amount numeric', 'rate numeric DEFAULT 0.2']);
     final h = at('SELECT add_tax(price, |', extra: <SqlFunctionSignature>[own])!;

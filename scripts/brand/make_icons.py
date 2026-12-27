@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """Make every platform icon from the handuFORGE icon package (ADR-0057).
 
-The source is the package the owner supplied, kept unchanged in
-branding/handuforge/. The largest image in it is 512 x 512, so:
+The source is the 512 x 512 image of the package the owner supplied, kept
+unchanged in branding/handuforge/. Every icon is made from that one image:
 
-- sizes up to 512 are scaled down from it (Lanczos), except that the
-  package's own 16, 32, 48 (favicon.ico), 180 and 192 images are used as
-  they are at those sizes, because they were drawn for them;
-- the two 1024 x 1024 slots (macOS and iOS) are scaled UP from 512. They
+- The shield fills the master's height, while handuLINK's logo has a margin,
+  so at the same nominal size it looked larger. OPTICAL_SCALE draws it at the
+  same visible size (16 px icons have no pixels to spare and stay full);
+  MAC_SCALE and ANDROID_ART_DP do the same on the platforms with their own
+  icon grids.
+- The package's own 16, 32, 48, 180 and 192 images have no margin either.
+  They are not used: mixed with the scaled sizes, the logo would jump in
+  size from one icon to the next.
+- The two 1024 x 1024 slots (macOS and iOS) are scaled UP from 512. They
   are only used by the App Store and Finder's largest views, neither of
   which is a supported target yet; replace them when a 1024 master exists.
 
@@ -27,9 +32,16 @@ ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "branding" / "handuforge"
 APP = ROOT / "apps" / "desktop"
 APP_ID = "com.handu.handuforge"
-# The navigation colour of the dark theme: the background of iOS icons
+# The canvas colour of the dark theme: the background of iOS icons
 # (which must be opaque) and of the Android adaptive icon.
-BACKGROUND = (0x0B, 0x12, 0x20, 0xFF)
+BACKGROUND = (0x0C, 0x0C, 0x0E, 0xFF)
+# The master's share of the icon's width and height.
+OPTICAL_SCALE = 0.92  # in-app, Linux, Windows, iOS and Android legacy icons
+SMALL_SCALE = 1.0  # the same icons at 16 px: with a margin, the rim and the eagle blur
+MAC_SCALE = 0.77  # the margins of the macOS icon grid
+# The master's size on the 108 dp canvas of Android's adaptive icon, inside
+# the 66 dp safe zone.
+ANDROID_ART_DP = 61
 
 
 def load(name: str) -> Image.Image:
@@ -37,23 +49,23 @@ def load(name: str) -> Image.Image:
 
 
 MASTER = load("android-chrome-512x512.png")
-EXACT = {
-    16: load("favicon-16x16.png"),
-    32: load("favicon-32x32.png"),
-    180: load("apple-touch-icon.png"),
-    192: load("android-chrome-192x192.png"),
-}
-with Image.open(SRC / "favicon.ico") as ico:
-    ico.size = (48, 48)
-    EXACT[48] = ico.convert("RGBA")
 
 
-def icon(size: int) -> Image.Image:
-    if size in EXACT:
-        return EXACT[size].copy()
-    if size == 512:
-        return MASTER.copy()
-    return MASTER.resize((size, size), Image.Resampling.LANCZOS)
+def art_size(size: int, scale: float) -> int:
+    """The whole number of pixels nearest to size * scale that leaves equal
+    margins on both sides (an odd remainder would put the art off centre)."""
+    return 2 * round((size * scale - size % 2) / 2) + size % 2
+
+
+def icon(size: int, scale: float | None = None) -> Image.Image:
+    """The logo, scaled and centred on a transparent square."""
+    if scale is None:
+        scale = SMALL_SCALE if size <= 16 else OPTICAL_SCALE
+    art = art_size(size, scale)
+    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    margin = (size - art) // 2
+    canvas.alpha_composite(MASTER.resize((art, art), Image.Resampling.LANCZOS), (margin, margin))
+    return canvas
 
 
 def save(img: Image.Image, path: Path) -> None:
@@ -87,9 +99,8 @@ def main() -> int:
 
     # macOS app icon set (alpha allowed).
     mac = APP / "macos" / "Runner" / "Assets.xcassets" / "AppIcon.appiconset"
-    for size in (16, 32, 64, 128, 256, 512):
-        save(icon(size), mac / f"app_icon_{size}.png")
-    save(MASTER.resize((1024, 1024), Image.Resampling.LANCZOS), mac / "app_icon_1024.png")
+    for size in (16, 32, 64, 128, 256, 512, 1024):
+        save(icon(size, MAC_SCALE), mac / f"app_icon_{size}.png")
 
     # iOS app icon set: opaque, as Apple requires.
     ios = APP / "ios" / "Runner" / "Assets.xcassets" / "AppIcon.appiconset"
@@ -98,8 +109,7 @@ def main() -> int:
         points = float(entry["size"].split("x")[0])
         scale = int(entry["scale"].rstrip("x"))
         px = round(points * scale)
-        img = MASTER.resize((1024, 1024), Image.Resampling.LANCZOS) if px == 1024 else icon(px)
-        save(opaque(img), ios / entry["filename"])
+        save(opaque(icon(px)), ios / entry["filename"])
 
     # Android: legacy launcher icons and an adaptive icon (API 26+), whose
     # foreground keeps the shield inside the 66 dp safe zone of 108 dp.
@@ -108,10 +118,7 @@ def main() -> int:
     for name, factor in densities.items():
         save(icon(round(48 * factor)), res / f"mipmap-{name}" / "ic_launcher.png")
         canvas = round(108 * factor)
-        art = round(66 * factor)
-        fg = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
-        fg.alpha_composite(icon(art), ((canvas - art) // 2, (canvas - art) // 2))
-        save(fg, res / f"mipmap-{name}" / "ic_launcher_foreground.png")
+        save(icon(canvas, ANDROID_ART_DP / 108), res / f"mipmap-{name}" / "ic_launcher_foreground.png")
     adaptive = res / "mipmap-anydpi-v26" / "ic_launcher.xml"
     adaptive.parent.mkdir(parents=True, exist_ok=True)
     adaptive.write_text(
