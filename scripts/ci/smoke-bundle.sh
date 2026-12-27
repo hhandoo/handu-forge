@@ -73,7 +73,10 @@ if [[ -d "$bundle/python" ]]; then
   manifest || fail "the bundled Python does not match its hds-manifest.json"
   mkdir "$home/pkg"
   printf '[project]\nname = "hds-smoke"\nversion = "1"\n' > "$home/pkg/pyproject.toml"
-  if out="$(HOME="$home" "$py" -I -B -m pip install --no-index --no-deps "$home/pkg" 2>&1)"; then
+  # Without pip's settings on this computer: GitHub's Ubuntu 24.04 sets
+  # break-system-packages in /etc/pip.conf, which tells pip to ignore the
+  # marker that is checked here (HDS-263).
+  if out="$(env -u PIP_BREAK_SYSTEM_PACKAGES PIP_CONFIG_FILE=/dev/null HOME="$home" "$py" -I -B -m pip install --no-index --no-deps "$home/pkg" 2>&1)"; then
     fail "pip could install into the bundled Python"
   fi
   [[ "$out" == *externally-managed-environment* ]] || fail "pip was refused for another reason: $out"

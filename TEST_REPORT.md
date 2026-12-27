@@ -2839,3 +2839,20 @@ As macOS had not run, the engine tests were run on Linux with a temporary folder
 | `flutter analyze` and `flutter test` of the app | pass: 904; no analyzer issues |
 
 The tests on database servers were not repeated: nothing in the connectors changed.
+
+### The fourth CI run and the first release run, 2026-12-27
+
+CI run [52032990616](https://github.com/hhandoo/handu-forge/actions/runs/52032990616) on `46b351c` **passed** all four jobs: Rust 24 minutes, App 43, Windows 65, macOS 53. At first macOS did not start, because GitHub had no free Mac within 15 minutes; that job alone was started again, on the same commit. The engine tests on macOS: 916 passed, 0 failed, 34 ignored. This was the first run of this version's tests on macOS, whole moves of old data among them. The installed app ran for 15 seconds there and on Windows; nobody has used either by hand.
+
+Pull request #28 was merged as `a98887c`. Release run [52054295963](https://github.com/hhandoo/handu-forge/actions/runs/52054295963) then **failed** at "Check the AppImage", before anything was published (HDS-263). The check was wrong, not the package.
+
+The rest of the release job was then run on the Linux computer, with the 0.3.0 app and a copy of the Python, Java and Spark of the installed 0.2.1, sealed again:
+
+| Check | Result |
+| --- | --- |
+| `smoke-bundle.sh` as it was, with GitHub's pip setting | failed with the same message |
+| The same, corrected: without a setting, with it as a file, with it as a variable | pass, three times |
+| The same without the marker of the bundled Python | fails, as it should |
+| `.deb` in a bare Ubuntu 24.04 container with GitHub's pip setting: install, `smoke-bundle.sh`, remove | pass, after the two missing dependencies were declared (HDS-264) |
+
+Not run here: the AppImage (its content was checked as a folder) and the upgrade of an installed 0.2.1 with systemd.

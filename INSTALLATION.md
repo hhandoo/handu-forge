@@ -4,7 +4,7 @@ handuFORGE is published on the repository's GitHub Releases page. Each release h
 
 | System | File | Notes |
 | --- | --- | --- |
-| Linux x86-64 | `handu-forge-<version>-linux-x64.deb` | Debian, Ubuntu and derivatives. Needs `libgtk-3-0` and `libsecret-1-0`. Built and checked on Ubuntu 24.04; older systems have not been tried. |
+| Linux x86-64 | `handu-forge-<version>-linux-x64.deb` | Debian, Ubuntu and derivatives. Needs `libgtk-3-0`, `libsecret-1-0`, `libegl1` and `libgles2`; `apt` installs them. Built and checked on Ubuntu 24.04; older systems have not been tried. |
 | Linux x86-64 | `handu-forge-<version>-linux-x64.AppImage` | Other distributions; make it executable and run it. |
 | Windows x64 | `handu-forge-<version>-windows-x64-setup.exe` | Installs per user or for all users. |
 | macOS (Apple Silicon) | `handu-forge-<version>-macos-arm64.dmg` | macOS 12 or later. There is no Intel version. |

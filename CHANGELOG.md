@@ -105,6 +105,7 @@ Developed and tried on Linux. On Windows and macOS the engine's tests and a star
 - Catalog: the overview no longer fails for a connection name with a percent sign beside a non-ASCII letter (HDS-190).
 - Home and the audit log say when something could not be read instead of showing it as empty.
 - Screen readers can press toolbar and progress buttons and move the divider between two panes.
+- **Linux package:** it now installs two graphics libraries (`libegl1` and `libgles2`) that the app needs to start and that a minimal system may lack (HDS-264).
 
 ## [0.2.1] - 2026-12-24
 
