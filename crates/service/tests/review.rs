@@ -437,7 +437,9 @@ const CORPUS: [(&str, &str); 18] = [
     ("", "SELECT 1"),
 ];
 
-fn corpus_pipeline() -> hds_runtime::Pipeline {
+/// The corpus with its destinations on `drive`: none, or `C:` as Windows
+/// needs for a full path (without a drive, no path there is inside a project).
+fn corpus_pipeline(drive: &str) -> hds_runtime::Pipeline {
     let mut p = hds_runtime::Pipeline::new("corpus", "Corpus");
     for (i, (conn, text)) in CORPUS.iter().enumerate() {
         let mut a = sql(conn, text);
@@ -452,7 +454,11 @@ fn corpus_pipeline() -> hds_runtime::Pipeline {
     .iter()
     .enumerate()
     {
-        let mut a = copy(conn, "SELECT * FROM orders", Path::new(dest));
+        let mut a = copy(
+            conn,
+            "SELECT * FROM orders",
+            Path::new(&format!("{drive}{dest}")),
+        );
         a.id = format!("c{i}");
         p.activities.push(a);
     }
@@ -540,12 +546,40 @@ const REVIEWED_BY_0_2_1: [(&str, &str, &str); 15] = [
     ),
 ];
 
+/// The same for the copies of the corpus on drive `C:`: a fingerprint covers
+/// the destination.
+const COPIES_ON_C_BY_0_2_1: [(&str, &str, &str); 2] = [
+    (
+        "c1",
+        "writes C:/elsewhere/x.csv, outside the project folder",
+        "dbaf9c44ed09d00b47af8c3fdce268d2397a114b6985654e098a8ec55f6bdef7",
+    ),
+    (
+        "c2",
+        "runs SQL on Local DuckDB, which can read and write your files",
+        "8a3dc9a895651d3723846b7f000f729b0d8d733f4149e7ad1cf4f479a9fc8e0d",
+    ),
+];
+
+/// What 0.2.1 answered for [`corpus_pipeline`] on `drive`.
+fn reviewed_by_0_2_1(drive: &str) -> Vec<(&'static str, &'static str, &'static str)> {
+    if drive.is_empty() {
+        return REVIEWED_BY_0_2_1.to_vec();
+    }
+    REVIEWED_BY_0_2_1
+        .into_iter()
+        .filter(|(id, ..)| id.starts_with('s'))
+        .chain(COPIES_ON_C_BY_0_2_1)
+        .collect()
+}
+
 #[test]
 fn the_review_of_0_2_1_pipelines_is_unchanged() {
+    let drive = if cfg!(windows) { "C:" } else { "" };
     let load = |_: &str| Err("missing".to_string());
     let items = review::review(
-        &corpus_pipeline(),
-        Some(Path::new("/p")),
+        &corpus_pipeline(drive),
+        Some(Path::new(&format!("{drive}/p"))),
         &load,
         &Driver::from_token,
     );
@@ -553,9 +587,21 @@ fn the_review_of_0_2_1_pipelines_is_unchanged() {
         .iter()
         .map(|i| (i.activity_id.as_str(), i.describe(), i.fingerprint.as_str()))
         .collect();
-    let want: Vec<_> = REVIEWED_BY_0_2_1
-        .iter()
-        .map(|(id, needs, print)| (*id, needs.to_string(), *print))
+    let want: Vec<_> = reviewed_by_0_2_1(drive)
+        .into_iter()
+        .map(|(id, needs, print)| (id, needs.to_string(), print))
         .collect();
     assert_eq!(got, want);
+}
+
+/// The fingerprints of both kinds of paths, on every system.
+#[test]
+fn the_fingerprints_of_0_2_1_are_the_same_on_every_system() {
+    for drive in ["", "C:"] {
+        let p = corpus_pipeline(drive);
+        for (id, _, print) in reviewed_by_0_2_1(drive) {
+            let a = p.activities.iter().find(|a| a.id == id).expect("activity");
+            assert_eq!(review::fingerprint(&a.kind), print, "{id} on '{drive}'");
+        }
+    }
 }
