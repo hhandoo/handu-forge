@@ -104,6 +104,8 @@ install_desktop_files "$deb/usr"
 # that folder, so it stays as a link to the new one.
 ln -s handu-forge "$deb/opt/handu-data-studio"
 deb_version="${version/-/\~}"
+# libegl1 and libgles2: Flutter opens them when the app starts, so neither the
+# linker nor ldd names them (HDS-264).
 cat > "$deb/DEBIAN/control" <<CTRL
 Package: handu-forge
 Version: $deb_version
@@ -114,7 +116,7 @@ Maintainer: handuFORGE contributors
 Replaces: handu-data-studio
 Conflicts: handu-data-studio
 Provides: handu-data-studio
-Depends: libgtk-3-0, libsecret-1-0
+Depends: libgtk-3-0, libsecret-1-0, libegl1, libgles2
 Description: handuFORGE - Model. Connect. Explore.
  Local-first data modeling, database connections, SQL and data exploration.
 CTRL
