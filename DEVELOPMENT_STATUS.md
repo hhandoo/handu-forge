@@ -1,6 +1,6 @@
 # Development status
 
-_Last updated: 2026-12-27 · version 0.3.0 (rounds A and B), ready on `dev`; the last published release is 0.2.1_
+_Last updated: 2026-12-27 · version 0.3.0 (rounds A and B), published_
 
 Legend: ✅ built and tested · 🟡 partial · ⏳ planned · ❌ not started
 
@@ -11,17 +11,17 @@ A new Claude session knows only what is in this repository. MASTER_PROMPT.md is 
 Where things stand (2026-12-27):
 - 0.2.0, the first stable release (Linux only), was published on 2026-12-24 from pull request #25; the published files were checked (TEST_REPORT.md, "Release 0.2.0").
 - 0.2.1 (Linux, Windows x64 and macOS Apple Silicon, ADR-0060) was published on 2026-12-25 from pull request #26, after its third CI run passed all four jobs; the published files were checked (TEST_REPORT.md, "Release 0.2.1"). Nobody has yet used the Windows or macOS app by hand.
-- 0.3.0 is round A (one title bar, the new design, edits that are kept) and round B (own folders and the move of old data, the Python page, the code editor, the Data Modeler rework). Its version number is set on `dev`. When this was written it was not pushed; the pull request, its CI run and the merge make the release.
+- 0.3.0 is round A (one title bar, the new design, edits that are kept) and round B (own folders and the move of old data, the Python page, the code editor, the Data Modeler rework). It was published on 2026-12-27 from pull requests #28 and #29; the published files were checked (TEST_REPORT.md, "Release 0.3.0"). Nobody has yet used it by hand on Windows or macOS.
 - WSL builds the Linux version. `scripts/dev/windows-tests.sh` also runs the Rust tests on the PC's Windows. A Windows build needs native Windows, and a macOS build needs a Mac or GitHub's macOS runners.
 
 ## 0.3.0: round B (2026-12-26, ADR-0062, 0067, 0070, 0072)
 
-Built and tested on Linux; compiled, but not run, for Windows and macOS. The runs are in TEST_REPORT.md, "Round B" and "Release checks of 0.3.0".
+Built and tried on Linux. On Windows and macOS the engine's tests and a 15-second start of the installed app pass in CI; nobody has tried it there by hand. The runs are in TEST_REPORT.md, "Round B" and "Release checks of 0.3.0".
 
 | Item | Status |
 | --- | --- |
 | Own folders for settings, data, state, logs, cache and projects; folder for new projects can be chosen (`hds_core::AppPaths`) | ✅ ; Windows and macOS places as unit tests on Linux only |
-| Move of an earlier install's data (`hds-relocate`), offered at the start, with Settings > Storage | ✅ on made-up data, on made folders used by the released 0.2.1 app, and on a private copy of real data; 0.2.1 opens the moved data. ❌ no move across two disks, none on Windows or macOS |
+| Move of an earlier install's data (`hds-relocate`), offered at the start, with Settings > Storage | ✅ on made-up data, on made folders used by the released 0.2.1 app, and on a private copy of real data; 0.2.1 opens the moved data. The tests of whole moves pass on Windows and macOS too. ❌ no move across two disks, none by hand on Windows or macOS |
 | Python page: find, environments, package changes with review, repair, restore, environments of a project | ✅ with a real Python, through the page too; ❌ private copy in a real AppImage; ⏳ package index |
 | Code editor in notebooks and SQL Studio, find and replace, collapsing, command keys, undo of a deleted cell (`packages/code_editor`) | ✅ widget tests; ❌ real input methods and screen readers; ⏳ completion, signature help, hover |
 | Data Modeler: format 2, native types, import by schema, refresh, conversion, text export, data check, large models | ✅ on SQLite and DuckDB, PostgreSQL 16, MySQL 8.4 and MariaDB 11.4 in the engine; through the app on SQLite |

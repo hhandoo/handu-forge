@@ -2856,3 +2856,16 @@ The rest of the release job was then run on the Linux computer, with the 0.3.0 a
 | `.deb` in a bare Ubuntu 24.04 container with GitHub's pip setting: install, `smoke-bundle.sh`, remove | pass, after the two missing dependencies were declared (HDS-264) |
 
 Not run here: the AppImage (its content was checked as a folder) and the upgrade of an installed 0.2.1 with systemd.
+
+## Release 0.3.0 (2026-12-27)
+
+CI run [52056281957](https://github.com/hhandoo/handu-forge/actions/runs/52056281957) on `0fc761a` passed all four jobs: Rust 28 minutes, App 54, Windows 48, macOS 69. Pull request #29 was merged as `1d473a2`, and release run [52087635510](https://github.com/hhandoo/handu-forge/actions/runs/52087635510) passed all four jobs. The release is public, marked latest, and its tag is on that commit. The files were downloaded again and checked on the Linux computer:
+
+| Check | Result |
+| --- | --- |
+| Expected files: AppImage, `.deb`, Windows installer, macOS disk image, SBOM, `SHA256SUMS` | all present |
+| `sha256sum -c SHA256SUMS` | 5 of 5 OK |
+| Provenance records on GitHub | each of the 5 files has one that names its checksum, `release.yml` on `main`, commit `1d473a2` and this run |
+| The published AppImage and `.deb`, both unpacked, with `smoke-bundle.sh` | pass: bundled Python sealed, components listed, the app ran 15 seconds |
+
+Not checked: the signatures of the provenance records, the `.deb` as an upgrade of an installed 0.2.1, and the apps by hand on Windows, macOS or Linux. No update signing key is set, so the in-app updater does not offer this release.

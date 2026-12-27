@@ -26,3 +26,25 @@ SHA256SUMS.sig.tmp
 *.swp
 __pycache__/
 **/test/failures/
+
+# Packages and folders made by the packaging scripts; releases carry them
+/dist/
+*.AppImage
+*.deb
+*.dmg
+*-setup.exe
+
+# Logs, dumps and profiles
+*.log
+core.[0-9]*
+*.profraw
+*.profdata
+heaptrack.*
+
+# Local settings and secrets
+.env
+.env.*
+.vscode/
+.claude/settings.local.json
+.ipynb_checkpoints/
+.venv/
