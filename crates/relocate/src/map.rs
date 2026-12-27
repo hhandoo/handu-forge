@@ -254,7 +254,8 @@ impl PathMap {
         let text = self.searchable(text);
         let forms = |m: &Move| {
             let plain = self.searchable(&m.text);
-            let encoded = percent_encoded(&plain);
+            // `searchable` made the text small, `%C3` too.
+            let encoded = self.searchable(&percent_encoded(&plain));
             if encoded == plain {
                 vec![plain]
             } else {
@@ -551,6 +552,23 @@ mod tests {
         ] {
             assert!(!m.mentions(no), "{no}");
         }
+    }
+
+    /// An address holds a letter outside ASCII, and a space, as `%C3%BC`.
+    #[test]
+    fn mentions_in_addresses_with_encoded_letters() {
+        let old = r"C:\Users\Alexandra Müller\AppData\Roaming\A Company\old";
+        let m = PathMap::new(Style::Windows, [(old, Some(r"C:\new"))]);
+        let user = "C:/Users/Alexandra%20M%C3%BCller/AppData/Roaming/A%20Company";
+        assert!(m.mentions(&format!("read('file:///{user}/old/x.csv')")));
+        assert!(m.mentions(&format!(
+            "read('file:///{}/OLD/x.csv')",
+            user.to_lowercase()
+        )));
+        assert!(m.mentions(&format!("read('{old}\\x.csv')")));
+        assert!(!m.mentions(&format!("read('file:///{user}/older/x.csv')")));
+        let m = PathMap::new(Style::Unix, [("/home/müller/old", Some("/new"))]);
+        assert!(m.mentions("read('file:///home/m%C3%BCller/old/x.csv')"));
     }
 
     /// Many made-up paths against the rule itself: a path moves only when

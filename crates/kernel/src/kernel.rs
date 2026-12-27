@@ -525,8 +525,22 @@ fn spawn_reader<S>(
     });
 }
 
+/// Windows opens a console window for a console program that an app without
+/// one starts. Closing it would end the kernel.
+fn without_a_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(crate::process::CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 fn log_tail(path: &Path) -> String {
-    let text = fs::read_to_string(path).unwrap_or_default();
+    // Python on Windows writes it in the code page of the system.
+    let bytes = fs::read(path).unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<&str> = text.trim_end().lines().collect();
     lines[lines.len().saturating_sub(10)..].join("\n")
 }
@@ -623,6 +637,7 @@ impl Kernel {
         for (k, v) in &spec.env {
             cmd.env(k, v);
         }
+        without_a_window(&mut cmd);
         let child = cmd.spawn().map_err(|e| {
             let _ = fs::remove_file(&conn_file);
             KernelError::Start(format!("could not run {}: {e}", spec.python.display()))
@@ -1184,6 +1199,18 @@ mod tests {
                 assert_eq!(value(&cmd, name), only_protected, "{name}");
             }
         }
+    }
+
+    /// Python on Windows names files in the code page of the system: `ü` is
+    /// one byte, which is not UTF-8.
+    #[test]
+    fn the_end_of_a_log_is_read_in_any_encoding() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let log = dir.path().join("kernel.log");
+        fs::write(&log, b"File C:\\Users\\M\xfcller\\x.py\nImportError: zmq\n").expect("write");
+        let text = log_tail(&log);
+        assert!(text.ends_with("ImportError: zmq"), "{text}");
+        assert_eq!(log_tail(&dir.path().join("none")), "");
     }
 
     #[test]

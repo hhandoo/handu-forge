@@ -14,8 +14,10 @@ use crate::files::{make_dirs, retry};
 
 /// How long to look again at what seems to be in use. Windows can take a
 /// moment to give back the locks of a process that ended, and a virus
-/// scanner reads a file for as long.
-const A_MOMENT: Duration = Duration::from_secs(if cfg!(windows) { 1 } else { 0 });
+/// scanner reads a file for as long. Elsewhere a program that another thread
+/// is starting carries our open files, and so a lock given back just now,
+/// until it runs its own code.
+const A_MOMENT: Duration = Duration::from_millis(if cfg!(windows) { 1000 } else { 500 });
 /// Windows: a sharing violation, a lock violation.
 const IN_USE: [i32; 2] = [32, 33];
 
@@ -193,5 +195,34 @@ pub(crate) fn runtime_lock(old: &Path) -> Result<RuntimeLock> {
         Ok(()) => Ok(RuntimeLock::Ours(file)),
         Err(TryLockError::WouldBlock) => Ok(RuntimeLock::Held),
         Err(TryLockError::Error(e)) => Err(RelocateError::io(&path, e)),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::process::{Command, Stdio};
+
+    use super::*;
+
+    /// A lock given back stays held for as long as a program that is being
+    /// started has the file. Here that is a program that ends soon.
+    #[test]
+    fn a_lock_that_a_starting_program_still_carries_is_waited_for() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let to = AppPaths::rooted_at(dir.path());
+        drop(moving(&to).expect("lock").expect("free"));
+        let file = File::open(to.state_dir.join("relocation.lock")).expect("file");
+        file.try_lock().expect("free");
+        let mut carries = Command::new("sleep")
+            .arg("0.1")
+            .stdin(Stdio::from(file))
+            .spawn()
+            .expect("sleep");
+        assert!(moving(&to).expect("lock").is_some(), "nobody moves data");
+        carries.wait().expect("wait");
+
+        // One that is really held stays held.
+        let _held = moving(&to).expect("lock").expect("free");
+        assert!(moving(&to).expect("lock").is_none());
     }
 }

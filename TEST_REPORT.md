@@ -2820,3 +2820,22 @@ CI run [52010743985](https://github.com/hhandoo/handu-forge/actions/runs/5201074
 Measured here: `tests/runtime.rs` of `hds-service` takes 1.38 GB with CI's settings and 0.24 GB without debugging data.
 
 Before the next push, all steps of the Rust job on the Linux computer, without debugging data: `scripts/dev/verify-local.sh rust`: pass. The workspace 924 passed and 0 failed; PostgreSQL 16 and MySQL 8.4 145 (connectors, modeler, governance, service); MariaDB 11.4 20; Rust 1.89.
+
+### The third CI run, 2026-12-27
+
+CI run [52018531289](https://github.com/hhandoo/handu-forge/actions/runs/52018531289) on `b057868`: `Rust` **passed** (26 minutes; HDS-253 is confirmed), `App` **passed** (42 minutes), `Windows` **failed** with one test, and macOS did not run. On Windows all other engine tests passed, among them those of whole moves of old data (HDS-244).
+
+The failed test was `the_review_of_0_2_1_pipelines_is_unchanged`. It was wrong, not the app: it used `/p/out/x.csv`, which on Windows is not a full path, so the app rightly asks for approval. The code that decides this is the same as in 0.2.1. The test now uses paths on `C:` there, with fingerprints calculated separately by a script that also gives those of 0.2.1, and checks the fingerprints of both kinds on every system.
+
+As macOS had not run, the engine tests were run on Linux with a temporary folder as long as the one of macOS and behind a link. This and a review of the code with the real folders of macOS and Windows found HDS-254 to HDS-262. Nothing of it was tried on a Mac or on Windows by hand.
+
+| Check on the Linux computer, on the final code | Result |
+| --- | --- |
+| The new tests of HDS-254, 255, 257 and 259, on the code before each fix | failed, as they should |
+| `cargo test --workspace --locked --no-fail-fast`, three times | pass: 930 passed, 0 failed, 34 ignored each time. An earlier run had one failure, which led to HDS-255 |
+| The same without `hds-relocate`, with a temporary folder as long as on macOS | pass: 874 passed, 0 failed |
+| `cargo clippy --workspace --all-targets`, `cargo +1.89 check --workspace`, `cargo fmt`, former names | pass |
+| `scripts/dev/cross-check.sh` (compile and lint only, Windows and macOS) | pass |
+| `flutter analyze` and `flutter test` of the app | pass: 904; no analyzer issues |
+
+The tests on database servers were not repeated: nothing in the connectors changed.

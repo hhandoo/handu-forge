@@ -23,6 +23,7 @@ What does not work yet, or works with limits, in the current version (0.3.0). Th
 
 - **0.1.0-alpha.4 and older do not offer 0.2.0-alpha.1 as an update**: release files are now named `handu-forge-…`. Download 0.2.0-alpha.1 once from the Releases page; it upgrades in place and keeps your data.
 - **Earlier installs keep their data in the old folder** until you let the app move it (ADR-0062, INSTALLATION.md). That is `handu Data Studio` for installs from before the rename and, on Windows and macOS, also the folder of 0.2.x.
+- **macOS, if you had an alpha of 0.1.0 and then 0.2.x:** some projects may still be used from the folder of macOS's sandbox (`~/Library/Containers/com.handu.datastudio`), and the move does not take them along. Look at where a project is before you delete that folder (HDS-256).
 - **Projects created by this version do not open in 0.2.0-alpha.1 or older**: their format tag is now `handuforge-project`. Projects created earlier keep their tag and open in both.
 - **The new icons were not seen on Windows, macOS or phones.** They are generated from the owner's icon package (largest image 512 px) by `scripts/brand/make_icons.py`; the 1024 px macOS and iOS icons are upscaled from it.
 
@@ -56,6 +57,7 @@ What does not work yet, or works with limits, in the current version (0.3.0). Th
 - **PostgreSQL:** when a result is cut off at the row limit, changes made by a function that the query called are undone (HDS-210).
 - **Data Modeler:** on PostgreSQL a comparison does not know views or foreign keys of tables outside the model, so a step can still be refused after earlier ones ran. One type that cannot be used, such as an enum value with `;`, stops DDL for the whole model.
 - **Python environments:** Repair, Recreate and Duplicate need the wheel files of the packages they install. A `pip` started in a terminal does not know that the app is changing the same environment.
+- **Kernel memory limit on macOS:** leave it empty. macOS probably refuses it, and then no kernel starts (HDS-260). **On Windows** a kernel goes on running if the app crashes or is ended in the Task Manager (HDS-261).
 - **Very large text** is cut off in the rows of data grids (HDS-194).
 - **Accessibility:** contrast, labels and target sizes are checked automatically on every workspace in both themes. Screen readers (NVDA, VoiceOver, Orca) have not been tried with the app.
 - **The Messages panel** keeps notices for the current session only.

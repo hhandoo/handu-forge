@@ -1003,6 +1003,8 @@ void main() {
       expect(key('storage-projects-change'), findsNothing);
       expect(find.textContaining('given when handuFORGE was started'), findsOneWidget);
       expect(find.text('/home/someone/.local/share/older'), findsOneWidget);
+      // It is not known whether projects are still used there (HDS-256).
+      expect(find.text('Folder of an earlier version, may still hold projects'), findsOneWidget);
     });
 
     testWidgets('a chosen folder that is gone is said at the start and here', (WidgetTester tester) async {

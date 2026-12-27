@@ -32,6 +32,20 @@ fn mode(p: &Path) -> u32 {
     std::fs::metadata(p).expect("meta").permissions().mode() & 0o777
 }
 
+/// Old data folders on macOS have paths longer than a socket's may be
+/// (HDS-254). No runtime can listen there, so none runs: an error would
+/// stop the move of that data.
+#[test]
+fn no_runtime_runs_where_the_path_is_too_long_for_a_socket() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let data = dir.path().join("long ".repeat(24)).join("data");
+    std::fs::create_dir_all(&data).expect("data");
+    let rt = RuntimeDir::new(&data);
+    let client = Client::new(rt.clone());
+    assert_eq!(client.call("status", json!({})), Err(IpcError::NotRunning));
+    assert!(matches!(Server::bind(&rt), Err(IpcError::Io(m)) if m.contains("too long")));
+}
+
 #[test]
 fn requests_need_the_token_and_the_files_are_private() {
     let dir = tempfile::tempdir().expect("tmp");

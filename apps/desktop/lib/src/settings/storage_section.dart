@@ -104,7 +104,7 @@ class _StorageSectionState extends State<StorageSection> {
           _projects(s, app),
           // Earlier versions kept several of them in one folder.
           for (final (i, (label, path)) in _folders(s).indexed) _folder(label, path, divider: i < _folders(s).length - 1),
-          for (final path in s.alsoFound) _folder('Data of an earlier version, not used', path),
+          for (final path in s.alsoFound) _folder('Folder of an earlier version, may still hold projects', path),
           const SizedBox(height: HdsSpace.sm),
           Text('Before the app upgrades its databases it makes a backup, and a failure never deletes the original.', style: muted),
           if (s.relocation case final RelocationReceiptDto r) ..._moved(context, r),

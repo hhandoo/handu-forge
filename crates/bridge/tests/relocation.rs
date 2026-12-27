@@ -18,11 +18,14 @@ use hds_project::Project;
 const PART: &str = "HDS_BRIDGE_TEST_PART";
 
 /// A made-up user with the data of an earlier version.
-struct Home(tempfile::TempDir);
+struct Home {
+    path: PathBuf,
+    _dir: tempfile::TempDir,
+}
 
 impl Home {
     fn path(&self) -> &Path {
-        self.0.path()
+        &self.path
     }
 
     fn old(&self) -> PathBuf {
@@ -30,7 +33,15 @@ impl Home {
     }
 
     fn new() -> Self {
-        let home = Self(tempfile::tempdir().expect("tmp"));
+        Self::below("")
+    }
+
+    /// The home folder is `below` a temporary folder.
+    fn below(below: &str) -> Self {
+        let dir = tempfile::tempdir().expect("tmp");
+        let path = dir.path().join(below);
+        std::fs::create_dir_all(&path).expect("home");
+        let home = Self { path, _dir: dir };
         let data = home.old();
         let sales = Project::create(&data.join("projects/Sales"), "Sales").expect("project");
         std::fs::write(sales.root().join("data.csv"), "a\n1\n").expect("data");
@@ -355,6 +366,16 @@ fn one_part() {
 #[test]
 fn data_moves_before_the_start_and_projects_are_found_after_it() {
     Home::new().run("moved", &[]);
+}
+
+/// The same where the path of the old folder is longer than that of a
+/// socket may be, as it is on macOS (HDS-254).
+#[test]
+fn data_moves_out_of_a_folder_with_a_long_path() {
+    let home = Home::below("a home folder with a rather long name/and another one below it");
+    let socket = hds_service::RuntimeDir::new(&home.old()).socket();
+    assert!(socket.as_os_str().len() > 108, "{}", socket.display());
+    home.run("moved", &[]);
 }
 
 #[test]
