@@ -32,6 +32,15 @@ cargo test --workspace
 
 The first build compiles DuckDB and SQLite from source (5–15 minutes); later builds are incremental.
 
+**Disk space.** Development builds carry no debugging data (`[profile.dev]` in `Cargo.toml`). A build of the workspace with all its tests still takes about 19 GB in `target/`, and old results stay there after each change. Everything in it can be made again, so delete it when it has grown:
+
+```bash
+cargo clean                              # target/
+(cd apps/desktop && flutter clean)       # the app's build/ and .dart_tool/
+```
+
+To step through code in a debugger, build with the data: `CARGO_PROFILE_DEV_DEBUG=2 cargo build`.
+
 ## Desktop app
 
 ```bash

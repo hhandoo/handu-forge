@@ -104,6 +104,13 @@ dbg_macro = "warn"
 todo = "warn"
 unwrap_used = "warn"
 
+# Without debugging data, as in CI: with it one test program takes 1.4 GB
+# instead of 0.24 GB and DuckDB is stored several times (HDS-253). Panics still
+# name file and line. To step through code in a debugger:
+# CARGO_PROFILE_DEV_DEBUG=2 cargo build
+[profile.dev]
+debug = false
+
 # Key derivation is deliberately slow; keep it usable in debug builds and tests.
 [profile.dev.package.argon2]
 opt-level = 3

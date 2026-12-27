@@ -162,7 +162,7 @@ Full details are in CHANGELOG.md, TEST_REPORT.md and ISSUE_REGISTER.md.
   - Linux build packages from `scripts/ci/linux-deps.sh`.
   - Optionally a Python 3.11+ with ipykernel, set as `HDS_TEST_PYTHON` so the notebook tests run.
 - **GitHub:** `gh auth login` is needed to read CI logs and open pull requests.
-- **Limits for a heavy build:** `systemd-run --user --wait --pipe --collect -p MemoryMax=16G -p Nice=10 <script>`, with `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0` to keep build folders small. Start it from a script that changes to the repository folder itself.
+- **Limits for a heavy build:** `systemd-run --user --wait --pipe --collect -p MemoryMax=16G -p Nice=10 <script>`, with `CARGO_INCREMENTAL=0` to keep build folders small (debugging data is off in `Cargo.toml`). Delete `target/` and `apps/desktop/build` after large work: they had reached 65 GB on 2026-12-27. Start it from a script that changes to the repository folder itself.
 - **One command runs CI's checks locally:** `scripts/dev/verify-local.sh` (all steps), or `quick` (fmt, clippy, Rust tests), `rust` (plus the databases in Docker and MSRV), or `app` (Dart, licences, audit, end-to-end, release build, smoke).
   - Build folders persist, so reruns after small changes are fast.
   - On a fast machine, a full run should take well under CI's hour (an estimate).

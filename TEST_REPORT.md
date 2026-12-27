@@ -2869,3 +2869,7 @@ CI run [52056281957](https://github.com/hhandoo/handu-forge/actions/runs/5205628
 | The published AppImage and `.deb`, both unpacked, with `smoke-bundle.sh` | pass: bundled Python sealed, components listed, the app ran 15 seconds |
 
 Not checked: the signatures of the provenance records, the `.deb` as an upgrade of an installed 0.2.1, and the apps by hand on Windows, macOS or Linux. No update signing key is set, so the in-app updater does not offer this release.
+
+## Development builds without debugging data (2026-12-27)
+
+`[profile.dev] debug = false` in `Cargo.toml`, as CI has done with a variable since HDS-253. On the Linux computer, from an empty `target/` and without that variable: `cargo test --workspace --locked --offline --no-fail-fast` passes, 930 passed, 0 failed, 34 ignored; `target/` then takes 19 GB. The same build with debugging data was not measured. Release builds are not changed.
